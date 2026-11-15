@@ -392,11 +392,7 @@ function relabelLatexEquations(mdxFile: string) {
     if (e) console.log(e);
   });
 }
-console.log(
-  findLatexIssues(
-    "./content/notes/remote_sensing/radar_imaging/pulse_compression.mdx",
-  ),
-);
+console.log(findLatexIssues("./content/notes/math/fourier_analysis.mdx"));
 
 //relabelLatexEquations("./content/notes/math/differential_geometry.mdx")
 //;(async () => {

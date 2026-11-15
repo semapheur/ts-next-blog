@@ -1772,7 +1772,136 @@ $$
 </details>
 </MathBox>
 
-<MathBox title='Convolution theorem' boxType="theorem">
+
+<MathBox title="Convolution" boxType="definition">
+The convolution is binary operation
+
+$$
+  *: L^1 (\R^n, \mathbb{C}) \times L^1 (\R^n, \mathbb{C}) \to L^1 (\R^n, \mathbb{C})
+$$ 
+
+defined for $f, g \in L^1 (\R^n, \mathbb{C})$ by
+
+$$
+  (f * g)(\mathbf{x}) :\eqae \int_{\R^n} f(\mathbf{x} - \mathbf{y}) g(\mathbf{y}) \;\d\mathbf{y}
+$$
+
+for almost every $\mathbf{x}\in\R^n$. Equivalently, by the change of variables $\mathbf{z} = \mathbf{x} - \mathbf{y}$
+
+$$
+  (f * g)(\mathbf{x}) \eqae \int_{\R^n} f(\mathbf{y}) g(\mathbf{x} - \mathbf{y}) \;\d\mathbf{y}
+$$
+</MathBox>
+
+<MathBox title="" boxType="proposition">
+For $f, g \in L^1 (\R^n, \mathbb{C})$, the convolution $f*g$ is absolutely convergent and satisfies
+
+$$
+  \norm{f * g}_{L^1} \leq \norm{f}_{L^1} \norm{g}_{L^1}
+$$
+
+<details>
+<summary>Proof</summary>
+
+**Almost-everywhere existence of the convolution integral**
+
+Define $\alpha(\mathbf{x}, \mathbf{y}) := |f(\mathbf{x} - \mathbf{y})g(\mathbf{y})|$. Since $f$ and $g$ are measurable and the map $(\mathbf{x}, \mathbf{y}) \mapsto \mathbf{x} - \mathbf{y}$ is continuous, then $\alpha$ is measurable and nonnegative.
+
+By Tonelli's theorem
+
+$$
+\begin{align*}
+  \int_{\R^n} \left(\int_{\R^n} |f(\mathbf{x} - \mathbf{y}) g(\mathbf{y})| \,\d\mathbf{y} \right) \;\d\mathbf{x} =& \int_{\R^n} \left(\int_{\R^n} |f(\mathbf{x} - \mathbf{y})| \cdot |g(\mathbf{y})| \;\d\mathbf{x} \right) \;\d\mathbf{y} \\
+  =& \int_{\R^n} |g(\mathbf{y})| \left(\int_{\R^n} |f(\mathbf{x} - \mathbf{y}) \;\d\mathbf{x} \right) \;\d\mathbf{y} \\
+\end{align*}
+$$
+
+For each fixed $\mathbf{y}\in\R^n$, translation invariance of the Lebesgue measure gives
+
+$$
+  \int_{\R^n} |f(\mathbf{x} - \mathbf{y})| \;\d\mathbf{x} =& \int_{\R^n} |f(\mathbf{x})| \;\d\mathbf{x} \\
+  =& \norm{f}_{L^1}
+$$
+
+Consequently
+
+$$
+\begin{align*}
+  \int_{\R^n} \left(\int_{\R^n} |f(\mathbf{x} - \mathbf{y}) g(\mathbf{y})| \,\d\mathbf{y} \right) \;\d\mathbf{x} \\
+  =& \norm{f}_{L^1} \underbrace{\int_{R^n} |g(\mathbf{y})| \;\d\mathbf{y}}_{= \norm{g}_{L^1}} \\
+  =& \norm{f}_{L^1} \cdot \norm{g}_{L^1} < \infty
+\end{align*}
+$$
+
+implying that
+
+$$
+  \int_{\R^n} |f(\mathbf{x} - \mathbf{y}) g(\mathbf{y})|\;\d\mathbf{y} < \infty
+$$
+
+for $\mathbf{x} \in\R^n$ almost everywhere. Thus, the convolution integral
+
+$$
+  (f * g)(\mathbf{x}) = \int_{\R^n} f(\mathbf{x} - \mathbf{y}) g(\mathbf{y}) \;\d\mathbf{y}
+$$
+
+is absolutely convergent and therefore well-defined for almost every $\mathbf{x}$.
+
+**Convolution inequality**
+
+For almost every $\mathbf{x} \in\R^n$, the triangle inequality for Lebesgue integrals yields
+
+$$
+\begin{align*}
+  |(f * g)(\mathbf{x})| =& \left|\int_{\R^n} f(\mathbf{x} - \mathbf{y}) g(\mathbf{y}) \;\d\mathbf{y} \right| \\
+  \leq& \int_{\R^n} |f(\mathbf{x} - \mathbf{y}) g(\mathbf{y})| \;\d\mathbf{y}
+\end{align*}
+$$
+
+Integrating both sides over $\R^n$ and applying Tonelli's theorem, we obtain
+
+$$
+\begin{align*}
+  \norm{f * g}_{L^1} =& \int_{\R^n} |(f * g)(\mathbf{x})| \;\d\mathbf{x} \\
+  \leq& \int_{\R^n} \int_{\R^n} |f(\mathbf{x} - \mathbf{y}) g(\mathbf{y})| \;\d\mathbf{y} \;\d\mathbf{x} \\
+  =& \norm{f}_{L^1} \norm{g}_{L^1} < \infty
+\end{align*}
+$$
+
+Hence, $f * g \in L^1 (\R^n, \mathbb{C})$ and the convolution inequality follows
+
+$$
+  \norm{f * g}_{L^1} \leq \norm{f}_{L^1} \norm{g}_{L^1}
+$$
+
+**Independence of representatives and symmetry of the convolution integral**
+
+Suppose that $f_1 = f_2$ and $g_1 = g_2$ almost everywhere. By the preceding argument, convolution with any $L^1$-function is well-defined almost everywhere. Furthermore, bilinearity of the absolutely convergent integral gives
+
+$$
+  f_1 * g_1 - f_2 * g_2 = (f_1 - f_2) * g_1 + f_2 * (g_1 - g_2) = 0
+$$
+
+almost everywhere. Thus, $f_1 * g_1 \eqae f_2 * g_2$ and the convolution is well-defined on equivalence classes in $L^1 (\R^n, \mathbb{C})$.
+
+Finally, for almost every $\mathbf{x}$, the substitution $\mathbf{z} = \mathbf{x} - \mathbf{y}$ in the absolutely convergent convolution gives
+
+$$
+\begin{align*}
+  (f * g)(\mathbf{x}) =& \int_{\R^n} f(\mathbf{x} - \mathbf{y}) g(\mathbf{y}) \;\d\mathbf{y} \\
+  =& \int_{\R^n} f(\mathbf{z}) g(\mathbf{x} - \mathbf{z}) \;\d\mathbf{z}
+\end{align*}
+$$
+
+Relabelling $\mathbf{z}$ as $\mathbf{y}$, we conclude that
+
+$$
+  (f * g)(\mathbf{x}) \eqae \int_{\R^n} f(\mathbf{y}) g(\mathbf{x} - \mathbf{y}) \;\d\mathbf{y}
+$$
+</details>
+</MathBox>
+
+<MathBox title="Convolution theorem" boxType="theorem">
 Let $f, g \in L^1(\R)$ be integrable functions. The Fourier transform of the convolution
 
 $$
@@ -2164,7 +2293,7 @@ $$
 <details>
 <summary>Proof</summary>
 
-The Fourier transform maps the Schwartz space continuously into itself. By the Fourier inversion theorem, for every $f\in S(\R^n;\mathbb{C}),
+The Fourier transform maps the Schwartz space continuously into itself. By the Fourier inversion theorem, for every $f\in S(\R^n;\mathbb{C})$,
 
 $$
   \mathcal{F}^{-1}(\mathcal{F} f) = f,
