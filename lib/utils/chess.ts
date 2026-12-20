@@ -83,36 +83,36 @@ export enum Color {
 }
 
 export interface Piece {
-  type: Pieces
-  color: Color
+  type: Pieces;
+  color: Color;
 }
 
 interface BoardPosition {
-  pieces: bigint[][]
-  occupancies: [bigint, bigint]
-  squares: Piece[]
+  pieces: bigint[][];
+  occupancies: [bigint, bigint];
+  squares: Piece[];
 }
 
 function prettyPrintPiece(piece: Piece) {
-  let pretty = Pieces[piece.type]
+  let pretty = Pieces[piece.type];
   if (pretty === "Knight") {
-    pretty = "N"
+    pretty = "N";
   } else {
-    pretty = pretty[0]
+    pretty = pretty[0];
   }
 
   if (piece.color) {
-    pretty = pretty.toLowerCase()
+    pretty = pretty.toLowerCase();
   }
-  return pretty
+  return pretty;
 }
 
 export default class Chess {
   constructor() {
-    this.initialize()
+    this.initialize();
   }
 
-  private readonly squareBB: bigint[] = []
+  private readonly squareBB: bigint[] = [];
 
   private readonly SquareBigInt = [
     0n,
@@ -180,7 +180,7 @@ export default class Chess {
     62n,
     63n,
     64n,
-  ]
+  ];
 
   private readonly CharToPiece = new Map<string, Piece>([
     ["P", { type: Pieces.Pawn, color: Color.White }],
@@ -195,39 +195,41 @@ export default class Chess {
     ["r", { type: Pieces.Rook, color: Color.Black }],
     ["q", { type: Pieces.Queen, color: Color.Black }],
     ["k", { type: Pieces.King, color: Color.Black }],
-  ])
+  ]);
 
   private readonly board: BoardPosition = {
     pieces: [],
     occupancies: [0n, 0n],
     squares: [],
-  }
+  };
 
   private setBit(board: bigint, square: Square) {
-    board |= 1n << this.SquareBigInt[square]
-    return board
+    board |= 1n << this.SquareBigInt[square];
+    return board;
   }
 
   private getBit(board: bigint, square: Square) {
-    return board & (1n << this.SquareBigInt[square])
+    return board & (1n << this.SquareBigInt[square]);
   }
 
   private removeBit(board: bigint, square: Square) {
-    board &= ~(1n << this.SquareBigInt[square])
-    return board
+    board &= ~(1n << this.SquareBigInt[square]);
+    return board;
   }
 
   public loadFEN(fen: string) {
     this.board.pieces = [
       [0n, 0n, 0n, 0n, 0n, 0n],
       [0n, 0n, 0n, 0n, 0n, 0n],
-    ]
+    ];
+    this.board.occupancies = [0n, 0n];
+    this.board.squares = [];
 
-    const pieces = fen.split(" ")[0].split("")
+    const pieces = fen.split(" ")[0].split("");
 
-    let square = 0
+    let square = 0;
     for (let i = 0; i < pieces.length; i++) {
-      const char = pieces[i]
+      const char = pieces[i];
 
       switch (char.toLowerCase()) {
         case "p":
@@ -236,10 +238,10 @@ export default class Chess {
         case "r":
         case "q":
         case "k": {
-          const piece = this.CharToPiece.get(char)!
-          this.placePiece(piece.type, piece.color, square)
-          square++
-          break
+          const piece = this.CharToPiece.get(char)!;
+          this.placePiece(piece.type, piece.color, square);
+          square++;
+          break;
         }
         case "1":
         case "2":
@@ -249,14 +251,14 @@ export default class Chess {
         case "6":
         case "7":
         case "8": {
-          square += Number.parseInt(char)
-          break
+          square += Number.parseInt(char);
+          break;
         }
         case "/": {
-          break
+          break;
         }
         default: {
-          throw new Error(`Unable to parse FEN character: ${char}`)
+          throw new Error(`Unable to parse FEN character: ${char}`);
         }
       }
     }
@@ -266,29 +268,174 @@ export default class Chess {
     this.board.pieces[color][piece] = this.setBit(
       this.board.pieces[color][piece],
       square,
-    )
+    );
     this.board.occupancies[color] = this.setBit(
       this.board.occupancies[color],
       square,
-    )
-    this.board.squares[square] = { type: piece, color: color }
+    );
+    this.board.squares[square] = { type: piece, color: color };
   }
 
   public getPieceMap() {
-    const result = new Map<number, string>()
+    const result = new Map<number, string>();
 
     for (let i = 0; i < this.board.squares.length; i++) {
       if (this.board.squares[i] !== undefined) {
-        const piece = prettyPrintPiece(this.board.squares[i])
-        result.set(i, piece)
+        const piece = prettyPrintPiece(this.board.squares[i]);
+        result.set(i, piece);
       }
     }
-    return result
+    return result;
+  }
+
+  public getCoveredSquares(): { white: Set<number>; black: Set<number> } {
+    const white = new Set<number>();
+    const black = new Set<number>();
+
+    const isOnBoard = (x: number, y: number) =>
+      x >= 0 && x < 8 && y >= 0 && y < 8;
+
+    const isEmpty = (x: number, y: number) =>
+      isOnBoard(x, y) && this.board.squares[y * 8 + x] === undefined;
+
+    const hasEnemy = (x: number, y: number, color: Color) => {
+      if (!isOnBoard(x, y)) return false;
+      const occupant = this.board.squares[y * 8 + x];
+      return occupant !== undefined && occupant.color !== color;
+    };
+
+    const addIfValid = (
+      target: Set<number>,
+      color: Color,
+      x: number,
+      y: number,
+    ) => {
+      if (!isOnBoard(x, y)) return;
+      const sq = y * 8 + x;
+      const occupant = this.board.squares[sq];
+      if (occupant === undefined || occupant.color !== color) {
+        target.add(sq);
+      }
+    };
+
+    const addRay = (
+      target: Set<number>,
+      color: Color,
+      x: number,
+      y: number,
+      dx: number,
+      dy: number,
+    ) => {
+      let nx = x + dx;
+      let ny = y + dy;
+      while (isOnBoard(nx, ny)) {
+        const sq = ny * 8 + nx;
+        const occupant = this.board.squares[sq];
+        if (occupant === undefined) {
+          target.add(sq);
+        } else {
+          if (occupant.color !== color) {
+            target.add(sq);
+          }
+          break;
+        }
+        nx += dx;
+        ny += dy;
+      }
+    };
+
+    const knightOffsets: readonly [number, number][] = [
+      [-2, -1],
+      [-2, 1],
+      [-1, -2],
+      [-1, 2],
+      [1, -2],
+      [1, 2],
+      [2, -1],
+      [2, 1],
+    ];
+    const bishopDirs: readonly [number, number][] = [
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+    ];
+    const rookDirs: readonly [number, number][] = [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+    ];
+    const queenDirs: readonly [number, number][] = [...bishopDirs, ...rookDirs];
+
+    for (let sq = 0; sq < 64; sq++) {
+      const piece = this.board.squares[sq];
+      if (!piece) continue;
+
+      const target = piece.color === Color.White ? white : black;
+      const x = sq % 8;
+      const y = Math.floor(sq / 8);
+
+      switch (piece.type) {
+        case Pieces.Pawn: {
+          const isWhite = piece.color === Color.White;
+          const dy = isWhite ? -1 : 1;
+          const startRank = isWhite ? 6 : 1;
+
+          if (isEmpty(x, y + dy)) {
+            target.add((y + dy) * 8 + x);
+            if (y === startRank && isEmpty(x, y + 2 * dy)) {
+              target.add((y + 2 * dy) * 8 + x);
+            }
+          }
+
+          if (hasEnemy(x - 1, y + dy, piece.color)) {
+            target.add((y + dy) * 8 + (x - 1));
+          }
+          if (hasEnemy(x + 1, y + dy, piece.color)) {
+            target.add((y + dy) * 8 + (x + 1));
+          }
+          break;
+        }
+        case Pieces.Knight: {
+          for (const [dx, dy] of knightOffsets) {
+            addIfValid(target, piece.color, x + dx, y + dy);
+          }
+          break;
+        }
+        case Pieces.Bishop: {
+          for (const [dx, dy] of bishopDirs) {
+            addRay(target, piece.color, x, y, dx, dy);
+          }
+          break;
+        }
+        case Pieces.Rook: {
+          for (const [dx, dy] of rookDirs) {
+            addRay(target, piece.color, x, y, dx, dy);
+          }
+          break;
+        }
+        case Pieces.Queen: {
+          for (const [dx, dy] of queenDirs) {
+            addRay(target, piece.color, x, y, dx, dy);
+          }
+          break;
+        }
+        case Pieces.King: {
+          for (const [dx, dy] of queenDirs) {
+            addIfValid(target, piece.color, x + dx, y + dy);
+          }
+          break;
+        }
+      }
+    }
+
+    return { white, black };
   }
 
   private initialize() {
     for (let square = Square.a8; square <= Square.h1; square++) {
-      this.squareBB[square] = this.setBit(0n, square)
+      this.squareBB[square] = this.setBit(0n, square);
     }
   }
 }

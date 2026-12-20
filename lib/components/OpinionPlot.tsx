@@ -3,7 +3,9 @@
 import { useEffect, useRef } from "react";
 import { observer } from "mobx-react-lite";
 
-import SVGTernaryPlot, { Opinion } from "lib/components/SvgTernary";
+import SvgTernaryPlot, {
+  Opinion,
+} from "lib/controller/svgTernaryPlotController";
 import StaticSvgPlot from "lib/components/StaticSvgPlot";
 
 const initialState = {
@@ -15,12 +17,12 @@ const opinion = new Opinion(initialState.point, initialState.director);
 
 function OpinionPlot() {
   const wrapRef = useRef<HTMLDivElement>(null);
-  const ternaryPlot = useRef<SVGTernaryPlot | null>(null);
+  const ternaryPlot = useRef<SvgTernaryPlot | null>(null);
 
   useEffect(() => {
     const wrapper = wrapRef.current;
     if (!ternaryPlot.current && wrapper) {
-      ternaryPlot.current = new SVGTernaryPlot(wrapper, initialState);
+      ternaryPlot.current = new SvgTernaryPlot(wrapper, initialState);
       ternaryPlot.current.grid();
       ternaryPlot.current.axis();
       ternaryPlot.current.director(undefined, opinion);

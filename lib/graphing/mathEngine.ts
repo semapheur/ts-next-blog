@@ -1,0 +1,2127 @@
+import { compile, parse, type EvalFunction, type MathNode } from "mathjs";
+import type {
+  AxisLayout,
+  DerivativeResult,
+  ExtremumPoint,
+  FillTriangleVertex,
+  HeatmapColormap,
+  IntegralResult,
+  IntersectionPoint,
+  RGBA,
+  RootPoint,
+  SnapHit,
+  StrokeSegmentInstance,
+  TickLabelItem,
+  ViewTransform,
+  WorldBounds,
+} from "./types";
+
+export type ScalarEvaluator = (x: number) => number;
+export type Scalar2DEvaluator = (x: number, y: number) => number;
+
+export interface CompiledResult<T> {
+  ok: boolean;
+  evaluator: T | null;
+  tex: string;
+  error: string | null;
+}
+
+function toFiniteReal(val: unknown): number {
+  if (typeof val === "number") {
+    return Number.isFinite(val) ? val : Number.NaN;
+  }
+  if (typeof val === "bigint") {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : Number.NaN;
+  }
+  if (val && typeof val === "object") {
+    // Reject complex numbers with non-negligible imaginary part
+    const maybeComplex = val as { re?: number; im?: number };
+    if (
+      typeof maybeComplex.re === "number" &&
+      typeof maybeComplex.im === "number"
+    ) {
+      if (
+        Math.abs(maybeComplex.im) < 1e-9 &&
+        Number.isFinite(maybeComplex.re)
+      ) {
+        return maybeComplex.re;
+      }
+      return Number.NaN;
+    }
+  }
+  return Number.NaN;
+}
+
+const ALLOWED_CONSTANTS = new Set([
+  "pi",
+  "e",
+  "tau",
+  "phi",
+  "i",
+  "E",
+  "LN2",
+  "LN10",
+  "LOG2E",
+  "LOG10E",
+  "SQRT1_2",
+  "SQRT2",
+]);
+
+function validateVariables(
+  ast: MathNode,
+  allowedVars: Set<string>,
+): string | null {
+  let unknown: string | null = null;
+  const fnNames = new Set<string>();
+  ast.traverse((node, _path, parent) => {
+    if (unknown) return;
+    if (
+      parent &&
+      parent.type === "FunctionNode" &&
+      (parent as { fn?: MathNode }).fn === node
+    ) {
+      if (node.type === "SymbolNode") {
+        fnNames.add((node as unknown as { name: string }).name);
+      }
+      return;
+    }
+    if (node.type === "SymbolNode") {
+      const name = (node as unknown as { name: string }).name;
+      if (
+        !allowedVars.has(name) &&
+        !ALLOWED_CONSTANTS.has(name) &&
+        !fnNames.has(name)
+      ) {
+        unknown = name;
+      }
+    }
+  });
+  return unknown ? `Unknown symbol "${unknown}"` : null;
+}
+
+function safeCompile(
+  expression: string,
+  allowedVars: string[],
+): { compiled: EvalFunction | null; tex: string; error: string | null } {
+  const trimmed = expression.trim();
+  if (!trimmed) {
+    return { compiled: null, tex: "", error: "Expression is required" };
+  }
+  try {
+    const ast = parse(trimmed);
+    const varError = validateVariables(ast, new Set(allowedVars));
+    if (varError) {
+      return { compiled: null, tex: "", error: varError };
+    }
+    const compiled = compile(trimmed);
+    let tex = trimmed;
+    try {
+      tex = ast.toTex({ parenthesis: "auto" });
+    } catch {
+      tex = trimmed;
+    }
+    return { compiled, tex, error: null };
+  } catch (err) {
+    return {
+      compiled: null,
+      tex: "",
+      error: err instanceof Error ? err.message : "Invalid expression",
+    };
+  }
+}
+
+export function compileRealFunction(
+  expression: string,
+): CompiledResult<ScalarEvaluator> {
+  const { compiled, tex, error } = safeCompile(expression, ["x"]);
+  if (!compiled || error) {
+    return { ok: false, evaluator: null, tex, error };
+  }
+  const scope = { x: 0 };
+  const evaluator: ScalarEvaluator = (x: number) => {
+    scope.x = x;
+    try {
+      return toFiniteReal(compiled.evaluate(scope));
+    } catch {
+      return Number.NaN;
+    }
+  };
+  return { ok: true, evaluator, tex, error: null };
+}
+
+export function compileParametricFunction(
+  expression: string,
+): CompiledResult<ScalarEvaluator> {
+  const { compiled, tex, error } = safeCompile(expression, ["t"]);
+  if (!compiled || error) {
+    return { ok: false, evaluator: null, tex, error };
+  }
+  const scope = { t: 0 };
+  const evaluator: ScalarEvaluator = (t: number) => {
+    scope.t = t;
+    try {
+      return toFiniteReal(compiled.evaluate(scope));
+    } catch {
+      return Number.NaN;
+    }
+  };
+  return { ok: true, evaluator, tex, error: null };
+}
+
+export function compileScalarField(
+  expression: string,
+): CompiledResult<Scalar2DEvaluator> {
+  const { compiled, tex, error } = safeCompile(expression, ["x", "y"]);
+  if (!compiled || error) {
+    return { ok: false, evaluator: null, tex, error };
+  }
+  const scope = { x: 0, y: 0 };
+  const evaluator: Scalar2DEvaluator = (x: number, y: number) => {
+    scope.x = x;
+    scope.y = y;
+    try {
+      return toFiniteReal(compiled.evaluate(scope));
+    } catch {
+      return Number.NaN;
+    }
+  };
+  return { ok: true, evaluator, tex, error: null };
+}
+
+export function worldToScreen(
+  wx: number,
+  wy: number,
+  t: ViewTransform,
+): { x: number; y: number } {
+  return {
+    x: wx * t.scaleX + t.offsetX,
+    y: -wy * t.scaleY + t.offsetY,
+  };
+}
+
+export function screenToWorld(
+  sx: number,
+  sy: number,
+  t: ViewTransform,
+): { x: number; y: number } {
+  return {
+    x: (sx - t.offsetX) / t.scaleX,
+    y: (t.offsetY - sy) / t.scaleY,
+  };
+}
+
+export function getWorldBounds(
+  t: ViewTransform,
+  width: number,
+  height: number,
+): WorldBounds {
+  return {
+    xMin: -t.offsetX / t.scaleX,
+    xMax: (width - t.offsetX) / t.scaleX,
+    yMin: (t.offsetY - height) / t.scaleY,
+    yMax: t.offsetY / t.scaleY,
+  };
+}
+
+export function zoomAtPoint(
+  t: ViewTransform,
+  screenX: number,
+  screenY: number,
+  factor: number,
+  minScale = 2,
+  maxScale = 1e6,
+): ViewTransform {
+  const world = screenToWorld(screenX, screenY, t);
+  const scaleX = Math.max(minScale, Math.min(maxScale, t.scaleX * factor));
+  const scaleY = Math.max(minScale, Math.min(maxScale, t.scaleY * factor));
+  return {
+    scaleX,
+    scaleY,
+    offsetX: screenX - world.x * scaleX,
+    offsetY: screenY + world.y * scaleY,
+  };
+}
+
+export function niceGridUnit(minWorldLength: number): number {
+  if (!Number.isFinite(minWorldLength) || minWorldLength <= 0) return 1;
+  const exp = Math.floor(Math.log10(minWorldLength));
+  const pow10 = 10 ** exp;
+  const normalized = minWorldLength / pow10;
+  if (normalized <= 1) return pow10;
+  if (normalized <= 2) return 2 * pow10;
+  if (normalized <= 5) return 5 * pow10;
+  return 10 * pow10;
+}
+
+export function formatTickLabel(value: number, step: number): string {
+  if (Math.abs(value) < step * 1e-6) return "0";
+  const abs = Math.abs(value);
+  if (abs >= 1e5 || (abs > 0 && abs < 1e-4)) {
+    return value.toExponential(1).replace(/\.0e/, "e");
+  }
+  const decimals = Math.max(
+    0,
+    Math.min(6, Math.ceil(-Math.log10(step) + 1e-9)),
+  );
+  const fixed = value.toFixed(decimals);
+  return fixed.replace(/(\.\d*?[1-9])0+$/, "$1").replace(/\.0+$/, "");
+}
+
+export function formatValue(value: number, digits = 3): string {
+  if (!Number.isFinite(value)) return "—";
+  const rounded = Math.abs(value) < 1e-10 ? 0 : value;
+  const abs = Math.abs(rounded);
+  if (abs >= 1e6 || (abs > 0 && abs < 1e-4)) {
+    return rounded.toExponential(Math.max(1, digits - 1));
+  }
+  const s = rounded.toFixed(digits);
+  return s.replace(/(\.\d*?[1-9])0+$/, "$1").replace(/\.0+$/, "");
+}
+
+export function computeAxisTicks(
+  t: ViewTransform,
+  width: number,
+  height: number,
+  axisLayout: AxisLayout,
+  minPixelSpacing = 68,
+): { majorX: number; majorY: number; ticks: TickLabelItem[] } {
+  const majorX = niceGridUnit(minPixelSpacing / t.scaleX);
+  const majorY = niceGridUnit(minPixelSpacing / t.scaleY);
+  const bounds = getWorldBounds(t, width, height);
+  const ticks: TickLabelItem[] = [];
+
+  const edgePad = 8;
+  const tickLen = 5;
+  const originX = t.offsetX;
+  const originY = t.offsetY;
+
+  const xStart = Math.ceil(bounds.xMin / majorX) * majorX;
+  const xCount = Math.min(60, Math.floor((bounds.xMax - xStart) / majorX) + 1);
+
+  const yStart = Math.ceil(bounds.yMin / majorY) * majorY;
+  const yCount = Math.min(60, Math.floor((bounds.yMax - yStart) / majorY) + 1);
+
+  // Determine X-axis tick label anchor Y coordinate and clamping state
+  let xAxisY = originY;
+  let xClamped = false;
+  let xAlignY: "top" | "bottom" = "top";
+  let xLabelY = originY + 8;
+  let xTickY1 = originY - tickLen;
+  let xTickY2 = originY + tickLen;
+
+  if (axisLayout === "border") {
+    xAxisY = height;
+    xClamped = true;
+    xAlignY = "bottom";
+    xLabelY = height - 8;
+    xTickY1 = height - tickLen;
+    xTickY2 = height;
+  } else {
+    if (originY < edgePad + 4) {
+      xAxisY = 0;
+      xClamped = true;
+      xAlignY = "top";
+      xLabelY = edgePad;
+      xTickY1 = 0;
+      xTickY2 = tickLen;
+    } else if (originY > height - 26) {
+      xAxisY = height;
+      xClamped = true;
+      xAlignY = "bottom";
+      xLabelY = height - edgePad;
+      xTickY1 = height - tickLen;
+      xTickY2 = height;
+    }
+  }
+
+  // Determine Y-axis tick label anchor X coordinate and clamping state
+  let yAxisX = originX;
+  let yClamped = false;
+  let yAlignX: "left" | "right" = "right";
+  let yLabelX = originX - 8;
+  let yTickX1 = originX - tickLen;
+  let yTickX2 = originX + tickLen;
+
+  if (axisLayout === "border") {
+    yAxisX = 0;
+    yClamped = true;
+    yAlignX = "left";
+    yLabelX = 8;
+    yTickX1 = 0;
+    yTickX2 = tickLen;
+  } else {
+    if (originX < 44) {
+      yAxisX = 0;
+      yClamped = true;
+      yAlignX = "left";
+      yLabelX = edgePad;
+      yTickX1 = 0;
+      yTickX2 = tickLen;
+    } else if (originX > width - edgePad - 4) {
+      yAxisX = width;
+      yClamped = true;
+      yAlignX = "right";
+      yLabelX = width - edgePad;
+      yTickX1 = width - tickLen;
+      yTickX2 = width;
+    }
+  }
+
+  const originVisible = axisLayout === "cross" && !xClamped && !yClamped;
+
+  for (let i = 0; i < xCount; i++) {
+    const val = xStart + i * majorX;
+    const isZero = Math.abs(val) < majorX * 1e-6;
+    if (isZero && originVisible) continue;
+    const sx = val * t.scaleX + t.offsetX;
+    if (sx < 14 || sx > width - 14) continue;
+    // Avoid colliding with border Y labels on bottom-left corner
+    if (axisLayout === "border" && sx < 38) continue;
+
+    ticks.push({
+      text: formatTickLabel(val, majorX),
+      value: val,
+      x: sx,
+      y: xLabelY,
+      axis: "x",
+      alignX: "center",
+      alignY: xAlignY,
+      clamped: xClamped,
+      tickX1: sx,
+      tickY1: xTickY1,
+      tickX2: sx,
+      tickY2: xTickY2,
+    });
+  }
+
+  for (let i = 0; i < yCount; i++) {
+    const val = yStart + i * majorY;
+    const isZero = Math.abs(val) < majorY * 1e-6;
+    if (isZero && originVisible) continue;
+    const sy = t.offsetY - val * t.scaleY;
+    if (sy < 12 || sy > height - 12) continue;
+    if (axisLayout === "border" && sy > height - 26) continue;
+
+    ticks.push({
+      text: formatTickLabel(val, majorY),
+      value: val,
+      x: yLabelX,
+      y: sy,
+      axis: "y",
+      alignX: yAlignX,
+      alignY: "middle",
+      clamped: yClamped,
+      tickX1: yTickX1,
+      tickY1: sy,
+      tickX2: yTickX2,
+      tickY2: sy,
+    });
+  }
+
+  // Keep origin Axis Y/X lines referenced so unused warnings never occur
+  void xAxisY;
+  void yAxisX;
+
+  return { majorX, majorY, ticks };
+}
+
+/**
+ * Clip a screen-space segment to vertical bounds [minY, maxY] using exact
+ * linear interpolation so extreme off-screen values never distort SDF strokes.
+ */
+function clipSegmentY(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  minY: number,
+  maxY: number,
+): [number, number, number, number] | null {
+  if (
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2)
+  ) {
+    return null;
+  }
+  let t0 = 0;
+  let t1 = 1;
+  const dy = y2 - y1;
+  if (Math.abs(dy) < 1e-12) {
+    if (y1 < minY || y1 > maxY) return null;
+    return [x1, y1, x2, y2];
+  }
+  const rMin = (minY - y1) / dy;
+  const rMax = (maxY - y1) / dy;
+  if (dy > 0) {
+    if (rMin > t0) t0 = rMin;
+    if (rMax < t1) t1 = rMax;
+  } else {
+    if (rMax > t0) t0 = rMax;
+    if (rMin < t1) t1 = rMin;
+  }
+  if (t0 > t1) return null;
+  return [x1 + t0 * (x2 - x1), y1 + t0 * dy, x1 + t1 * (x2 - x1), y1 + t1 * dy];
+}
+
+function evalScreenY(
+  fn: ScalarEvaluator,
+  wx: number,
+  t: ViewTransform,
+): { wy: number; sy: number; finite: boolean } {
+  const wy = fn(wx);
+  if (!Number.isFinite(wy) || Math.abs(wy) > 1e12) {
+    return { wy: Number.NaN, sy: Number.NaN, finite: false };
+  }
+  const sy = t.offsetY - wy * t.scaleY;
+  if (!Number.isFinite(sy)) {
+    return { wy: Number.NaN, sy: Number.NaN, finite: false };
+  }
+  return { wy, sy, finite: true };
+}
+
+/**
+ * Sample a real-valued function across [xMin, xMax] in screen space using
+ * adaptive subdivision to:
+ *  - Extend vertical-asymptote branches (e.g. tan(x), 1/x, 1/x^2) consistently
+ *    to the viewport edges without truncated mid-screen spikes or cross-pole lines.
+ *  - Split jump discontinuities (e.g. floor(x), sign(x)) cleanly at sub-pixel
+ *    precision without drawing false vertical connectors.
+ *  - Approach domain boundaries (e.g. sqrt(x), log(x)) accurately.
+ *  - Keep steep continuous segments unbroken and clipped cleanly to the viewport.
+ */
+export function sampleRealFunction(
+  fn: ScalarEvaluator,
+  t: ViewTransform,
+  width: number,
+  height: number,
+  color: RGBA,
+  halfWidth = 1.4,
+  stepPx = 1.5,
+): StrokeSegmentInstance[] {
+  const segments: StrokeSegmentInstance[] = [];
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    !Number.isFinite(t.scaleX) ||
+    !Number.isFinite(t.scaleY) ||
+    t.scaleX <= 0 ||
+    t.scaleY <= 0
+  ) {
+    return segments;
+  }
+
+  const effectiveStep = Math.max(1, Math.min(3, stepPx));
+  const count = Math.max(64, Math.ceil(width / effectiveStep));
+  const padPx = Math.max(20, Math.ceil(halfWidth * 4 + 12));
+  const minY = -padPx;
+  const maxY = height + padPx;
+  const subdivideThresholdPx = Math.max(10, Math.min(18, height * 0.03));
+  const maxDepth = 18;
+  const maxSegments = 24000;
+  const maxEvalsPerInterval = 192;
+  const jumpDropPx = Math.max(4, halfWidth * 2.5);
+
+  const emitClipped = (x0: number, sy0: number, x1: number, sy1: number) => {
+    if (segments.length >= maxSegments) return;
+    const clipped = clipSegmentY(x0, sy0, x1, sy1, minY, maxY);
+    if (!clipped) return;
+    segments.push({
+      x1: clipped[0],
+      y1: clipped[1],
+      x2: clipped[2],
+      y2: clipped[3],
+      halfWidth,
+      color,
+    });
+  };
+
+  let evalsRemaining = maxEvalsPerInterval;
+
+  const isSameSideOffscreen = (sy0: number, sy1: number) =>
+    (sy0 < minY && sy1 < minY) || (sy0 > maxY && sy1 > maxY);
+
+  const isOppositeOffscreen = (sy0: number, sy1: number) =>
+    (sy0 < minY && sy1 > maxY) || (sy0 > maxY && sy1 < minY);
+
+  const isOneInOneOut = (sy0: number, sy1: number) => {
+    const in0 = sy0 >= minY && sy0 <= maxY;
+    const in1 = sy1 >= minY && sy1 <= maxY;
+    return in0 !== in1;
+  };
+
+  const sampleInterval = (
+    sx0: number,
+    wx0: number,
+    sy0: number,
+    fin0: boolean,
+    sx1: number,
+    wx1: number,
+    sy1: number,
+    fin1: boolean,
+    depth: number,
+    forceSubdivide = false,
+  ) => {
+    if (segments.length >= maxSegments) return;
+
+    // Both outside domain / non-finite
+    if (!fin0 && !fin1) return;
+
+    // Finite-to-nonfinite transition (domain boundary or exact hit on a pole)
+    if (fin0 !== fin1) {
+      if (depth >= maxDepth || evalsRemaining <= 0) return;
+      evalsRemaining -= 1;
+      const smx = 0.5 * (sx0 + sx1);
+      const wmx = 0.5 * (wx0 + wx1);
+      const mid = evalScreenY(fn, wmx, t);
+      if (fin0) {
+        if (mid.finite) {
+          sampleInterval(
+            sx0,
+            wx0,
+            sy0,
+            true,
+            smx,
+            wmx,
+            mid.sy,
+            true,
+            depth + 1,
+          );
+          sampleInterval(
+            smx,
+            wmx,
+            mid.sy,
+            true,
+            sx1,
+            wx1,
+            sy1,
+            false,
+            depth + 1,
+          );
+        } else {
+          sampleInterval(
+            sx0,
+            wx0,
+            sy0,
+            true,
+            smx,
+            wmx,
+            Number.NaN,
+            false,
+            depth + 1,
+          );
+        }
+      } else {
+        if (mid.finite) {
+          sampleInterval(
+            sx0,
+            wx0,
+            sy0,
+            false,
+            smx,
+            wmx,
+            mid.sy,
+            true,
+            depth + 1,
+          );
+          sampleInterval(
+            smx,
+            wmx,
+            mid.sy,
+            true,
+            sx1,
+            wx1,
+            sy1,
+            true,
+            depth + 1,
+          );
+        } else {
+          sampleInterval(
+            smx,
+            wmx,
+            Number.NaN,
+            false,
+            sx1,
+            wx1,
+            sy1,
+            true,
+            depth + 1,
+          );
+        }
+      }
+      return;
+    }
+
+    // Both finite and far outside the viewport on the SAME side
+    if (!forceSubdivide && isSameSideOffscreen(sy0, sy1)) return;
+
+    const dyPx = Math.abs(sy1 - sy0);
+    const needsSubdivide =
+      forceSubdivide ||
+      isOppositeOffscreen(sy0, sy1) ||
+      isOneInOneOut(sy0, sy1) ||
+      dyPx > subdivideThresholdPx;
+
+    if (!needsSubdivide) {
+      emitClipped(sx0, sy0, sx1, sy1);
+      return;
+    }
+
+    if (depth >= maxDepth || evalsRemaining <= 0) {
+      // Opposite sides of viewport without resolving continuity -> vertical asymptote
+      if (isOppositeOffscreen(sy0, sy1)) return;
+
+      // One endpoint inside and one past the edge -> check monotonicity so valid
+      // asymptote branches exit smoothly to the viewport boundary without gaps.
+      if (isOneInOneOut(sy0, sy1)) {
+        const probe = evalScreenY(fn, 0.5 * (wx0 + wx1), t);
+        if (!probe.finite) return;
+        const loY = Math.min(sy0, sy1);
+        const hiY = Math.max(sy0, sy1);
+        if (probe.sy > loY && probe.sy < hiY) {
+          emitClipped(sx0, sy0, sx1, sy1);
+        }
+        return;
+      }
+
+      // Both inside viewport with large remaining jump at max depth -> jump discontinuity
+      if (dyPx > jumpDropPx) return;
+
+      emitClipped(sx0, sy0, sx1, sy1);
+      return;
+    }
+
+    evalsRemaining -= 1;
+    const smx = 0.5 * (sx0 + sx1);
+    const wmx = 0.5 * (wx0 + wx1);
+    const mid = evalScreenY(fn, wmx, t);
+
+    if (!mid.finite) {
+      // Direct hit on pole or gap inside the interval: trace both sides cleanly
+      sampleInterval(
+        sx0,
+        wx0,
+        sy0,
+        true,
+        smx,
+        wmx,
+        Number.NaN,
+        false,
+        depth + 1,
+      );
+      sampleInterval(
+        smx,
+        wmx,
+        Number.NaN,
+        false,
+        sx1,
+        wx1,
+        sy1,
+        true,
+        depth + 1,
+      );
+      return;
+    }
+
+    // If a sharp spike appeared at the midpoint between two finite values, keep subdividing
+    const midOutsideRange =
+      mid.sy < Math.min(sy0, sy1) - subdivideThresholdPx * 0.5 ||
+      mid.sy > Math.max(sy0, sy1) + subdivideThresholdPx * 0.5;
+
+    sampleInterval(
+      sx0,
+      wx0,
+      sy0,
+      true,
+      smx,
+      wmx,
+      mid.sy,
+      true,
+      depth + 1,
+      midOutsideRange,
+    );
+    sampleInterval(
+      smx,
+      wmx,
+      mid.sy,
+      true,
+      sx1,
+      wx1,
+      sy1,
+      true,
+      depth + 1,
+      midOutsideRange,
+    );
+  };
+
+  let prevSx = 0;
+  let prevWx = (0 - t.offsetX) / t.scaleX;
+  let prev = evalScreenY(fn, prevWx, t);
+  let prevDyPx = 0;
+
+  for (let i = 1; i <= count; i++) {
+    if (segments.length >= maxSegments) break;
+    const sx = (i / count) * width;
+    const wx = (sx - t.offsetX) / t.scaleX;
+    const curr = evalScreenY(fn, wx, t);
+
+    const dyPx = prev.finite && curr.finite ? curr.sy - prev.sy : 0;
+    // Catch symmetric even-order poles (e.g. 1/x^2) where consecutive samples sit
+    // at nearly the same height on opposite sides after a steep climb/drop.
+    const steepTurnaround =
+      prev.finite &&
+      curr.finite &&
+      Math.abs(prevDyPx) > subdivideThresholdPx * 0.7 &&
+      ((prevDyPx < 0 && dyPx >= -2) || (prevDyPx > 0 && dyPx <= 2)) &&
+      Math.abs(curr.sy - prev.sy) < subdivideThresholdPx;
+
+    evalsRemaining = maxEvalsPerInterval;
+    sampleInterval(
+      prevSx,
+      prevWx,
+      prev.sy,
+      prev.finite,
+      sx,
+      wx,
+      curr.sy,
+      curr.finite,
+      0,
+      steepTurnaround,
+    );
+
+    prevSx = sx;
+    prevWx = wx;
+    prev = curr;
+    prevDyPx = dyPx;
+  }
+
+  return segments;
+}
+
+export function sampleParametricCurve(
+  xFn: ScalarEvaluator,
+  yFn: ScalarEvaluator,
+  tMin: number,
+  tMax: number,
+  samples: number,
+  transform: ViewTransform,
+  color: RGBA,
+  halfWidth = 1.4,
+): StrokeSegmentInstance[] {
+  const segments: StrokeSegmentInstance[] = [];
+  if (!Number.isFinite(tMin) || !Number.isFinite(tMax) || tMax === tMin) {
+    return segments;
+  }
+  const n = Math.max(16, Math.min(4000, Math.round(samples)));
+  let prevX = 0;
+  let prevY = 0;
+  let prevValid = false;
+
+  for (let i = 0; i <= n; i++) {
+    const u = tMin + ((tMax - tMin) * i) / n;
+    const wx = xFn(u);
+    const wy = yFn(u);
+    if (!Number.isFinite(wx) || !Number.isFinite(wy)) {
+      prevValid = false;
+      continue;
+    }
+    const p = worldToScreen(wx, wy, transform);
+    if (prevValid) {
+      const dist = Math.hypot(p.x - prevX, p.y - prevY);
+      if (dist < 4000) {
+        segments.push({
+          x1: prevX,
+          y1: prevY,
+          x2: p.x,
+          y2: p.y,
+          halfWidth,
+          color,
+        });
+      }
+    }
+    prevX = p.x;
+    prevY = p.y;
+    prevValid = true;
+  }
+  return segments;
+}
+
+export function sampleColormap(
+  t: number,
+  colormap: HeatmapColormap,
+): [number, number, number] {
+  const v = Math.max(0, Math.min(1, t));
+  const stops: Record<HeatmapColormap, Array<[number, number, number]>> = {
+    viridis: [
+      [68, 1, 84],
+      [59, 82, 139],
+      [33, 145, 140],
+      [94, 201, 98],
+      [253, 231, 37],
+    ],
+    plasma: [
+      [13, 8, 135],
+      [126, 3, 168],
+      [204, 71, 120],
+      [248, 149, 64],
+      [240, 249, 33],
+    ],
+    coolwarm: [
+      [59, 76, 192],
+      [141, 176, 254],
+      [221, 221, 221],
+      [244, 154, 123],
+      [180, 4, 38],
+    ],
+    grayscale: [
+      [18, 18, 22],
+      [242, 242, 246],
+    ],
+  };
+  const palette = stops[colormap];
+  const scaled = v * (palette.length - 1);
+  const idx = Math.floor(scaled);
+  const next = Math.min(palette.length - 1, idx + 1);
+  const f = scaled - idx;
+  const a = palette[idx];
+  const b = palette[next];
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * f),
+    Math.round(a[1] + (b[1] - a[1]) * f),
+    Math.round(a[2] + (b[2] - a[2]) * f),
+  ];
+}
+
+export function buildHeatmapTexture(
+  fn: Scalar2DEvaluator,
+  bounds: WorldBounds,
+  cols: number,
+  rows: number,
+  colormap: HeatmapColormap,
+  opacity: number,
+): {
+  width: number;
+  height: number;
+  data: Uint8Array;
+  min: number;
+  max: number;
+} {
+  const values = new Float32Array(cols * rows);
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+
+  for (let row = 0; row < rows; row++) {
+    // Row 0 corresponds to top of viewport (yMax) so texture Y matches screen Y
+    const wy = bounds.yMax - ((bounds.yMax - bounds.yMin) * (row + 0.5)) / rows;
+    for (let col = 0; col < cols; col++) {
+      const wx =
+        bounds.xMin + ((bounds.xMax - bounds.xMin) * (col + 0.5)) / cols;
+      const z = fn(wx, wy);
+      values[row * cols + col] = z;
+      if (Number.isFinite(z)) {
+        if (z < min) min = z;
+        if (z > max) max = z;
+      }
+    }
+  }
+
+  const data = new Uint8Array(cols * rows * 4);
+  const span = max > min ? max - min : 1;
+  const alphaByte = Math.round(Math.max(0, Math.min(1, opacity)) * 255);
+
+  for (let i = 0; i < values.length; i++) {
+    const z = values[i];
+    const off = i * 4;
+    if (!Number.isFinite(z)) {
+      data[off + 3] = 0;
+      continue;
+    }
+    const norm = (z - min) / span;
+    const [r, g, b] = sampleColormap(norm, colormap);
+    data[off] = r;
+    data[off + 1] = g;
+    data[off + 2] = b;
+    data[off + 3] = alphaByte;
+  }
+
+  return { width: cols, height: rows, data, min, max };
+}
+
+/**
+ * Marching-squares contour extraction over the visible viewport.
+ * Produces crisp, anti-aliased GPU stroke segments at evenly spaced levels.
+ */
+export function buildContourSegments(
+  fn: Scalar2DEvaluator,
+  transform: ViewTransform,
+  width: number,
+  height: number,
+  levels: number,
+  color: RGBA,
+  halfWidth = 1.0,
+  cols = 88,
+  rows = 58,
+): StrokeSegmentInstance[] {
+  const bounds = getWorldBounds(transform, width, height);
+  const grid = new Float32Array((cols + 1) * (rows + 1));
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+
+  for (let r = 0; r <= rows; r++) {
+    const wy = bounds.yMax - ((bounds.yMax - bounds.yMin) * r) / rows;
+    for (let c = 0; c <= cols; c++) {
+      const wx = bounds.xMin + ((bounds.xMax - bounds.xMin) * c) / cols;
+      const z = fn(wx, wy);
+      grid[r * (cols + 1) + c] = z;
+      if (Number.isFinite(z)) {
+        if (z < min) min = z;
+        if (z > max) max = z;
+      }
+    }
+  }
+
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
+    return [];
+  }
+
+  const numLevels = Math.max(2, Math.min(28, Math.round(levels)));
+  const segments: StrokeSegmentInstance[] = [];
+  const cellW = width / cols;
+  const cellH = height / rows;
+
+  const interp = (v1: number, v2: number, level: number) => {
+    const denom = v2 - v1;
+    if (Math.abs(denom) < 1e-12) return 0.5;
+    return Math.max(0, Math.min(1, (level - v1) / denom));
+  };
+
+  for (let l = 1; l <= numLevels; l++) {
+    const level = min + ((max - min) * l) / (numLevels + 1);
+    const isZero = Math.abs(level) < (max - min) / (numLevels * 4);
+    const segColor: RGBA = isZero
+      ? [color[0], color[1], color[2], Math.min(1, color[3] * 1.15)]
+      : color;
+    const hw = isZero ? halfWidth * 1.4 : halfWidth;
+
+    for (let r = 0; r < rows; r++) {
+      const y0 = r * cellH;
+      const y1 = y0 + cellH;
+      for (let c = 0; c < cols; c++) {
+        const idx = r * (cols + 1) + c;
+        const vTL = grid[idx];
+        const vTR = grid[idx + 1];
+        const vBR = grid[idx + cols + 2];
+        const vBL = grid[idx + cols + 1];
+        if (
+          !Number.isFinite(vTL) ||
+          !Number.isFinite(vTR) ||
+          !Number.isFinite(vBR) ||
+          !Number.isFinite(vBL)
+        ) {
+          continue;
+        }
+
+        const x0 = c * cellW;
+        const x1 = x0 + cellW;
+
+        const pts: Array<[number, number]> = [];
+        if (vTL < level !== vTR < level) {
+          pts.push([x0 + interp(vTL, vTR, level) * cellW, y0]);
+        }
+        if (vTR < level !== vBR < level) {
+          pts.push([x1, y0 + interp(vTR, vBR, level) * cellH]);
+        }
+        if (vBR < level !== vBL < level) {
+          pts.push([x0 + interp(vBL, vBR, level) * cellW, y1]);
+        }
+        if (vBL < level !== vTL < level) {
+          pts.push([x0, y0 + interp(vTL, vBL, level) * cellH]);
+        }
+
+        if (pts.length === 2) {
+          segments.push({
+            x1: pts[0][0],
+            y1: pts[0][1],
+            x2: pts[1][0],
+            y2: pts[1][1],
+            halfWidth: hw,
+            color: segColor,
+          });
+        } else if (pts.length === 4) {
+          segments.push({
+            x1: pts[0][0],
+            y1: pts[0][1],
+            x2: pts[1][0],
+            y2: pts[1][1],
+            halfWidth: hw,
+            color: segColor,
+          });
+          segments.push({
+            x1: pts[2][0],
+            y1: pts[2][1],
+            x2: pts[3][0],
+            y2: pts[3][1],
+            halfWidth: hw,
+            color: segColor,
+          });
+        }
+      }
+    }
+  }
+
+  return segments;
+}
+
+export function buildQuiverSegments(
+  pFn: Scalar2DEvaluator,
+  qFn: Scalar2DEvaluator,
+  transform: ViewTransform,
+  width: number,
+  height: number,
+  density: number,
+  scaleFactor: number,
+  color: RGBA,
+  colorByMagnitude: boolean,
+): StrokeSegmentInstance[] {
+  const bounds = getWorldBounds(transform, width, height);
+  const cols = Math.max(4, Math.min(36, Math.round(density)));
+  const aspect = width > 0 ? height / width : 0.7;
+  const rows = Math.max(4, Math.min(28, Math.round(cols * aspect)));
+
+  const vectors: Array<{
+    sx: number;
+    sy: number;
+    vx: number;
+    vy: number;
+    mag: number;
+  }> = [];
+  let maxMag = 0;
+
+  for (let r = 0; r < rows; r++) {
+    const wy = bounds.yMax - ((bounds.yMax - bounds.yMin) * (r + 0.5)) / rows;
+    for (let c = 0; c < cols; c++) {
+      const wx = bounds.xMin + ((bounds.xMax - bounds.xMin) * (c + 0.5)) / cols;
+      const vx = pFn(wx, wy);
+      const vy = qFn(wx, wy);
+      if (!Number.isFinite(vx) || !Number.isFinite(vy)) continue;
+      const mag = Math.hypot(vx, vy);
+      if (mag < 1e-8) continue;
+      const p = worldToScreen(wx, wy, transform);
+      vectors.push({ sx: p.x, sy: p.y, vx, vy, mag });
+      if (mag > maxMag) maxMag = mag;
+    }
+  }
+
+  if (maxMag === 0) return [];
+  const cellSpacingPx = Math.min(width / cols, height / rows);
+  const maxLenPx = cellSpacingPx * 0.78 * Math.max(0.2, scaleFactor);
+  const segments: StrokeSegmentInstance[] = [];
+
+  for (const vec of vectors) {
+    const normMag = Math.min(1, vec.mag / maxMag);
+    const len = Math.max(6, normMag * maxLenPx);
+    const dx = vec.vx / vec.mag;
+    // Screen Y is inverted relative to world Y
+    const dy = -vec.vy / vec.mag;
+    const half = len * 0.5;
+    const x1 = vec.sx - dx * half;
+    const y1 = vec.sy - dy * half;
+    const x2 = vec.sx + dx * half;
+    const y2 = vec.sy + dy * half;
+
+    let arrowColor = color;
+    if (colorByMagnitude) {
+      const [r, g, b] = sampleColormap(normMag, "viridis");
+      arrowColor = [r / 255, g / 255, b / 255, color[3]];
+    }
+
+    const hw = 1.0;
+    segments.push({ x1, y1, x2, y2, halfWidth: hw, color: arrowColor });
+
+    const headLen = Math.min(7, len * 0.38);
+    const headAngle = 0.52;
+    const cos = Math.cos(headAngle);
+    const sin = Math.sin(headAngle);
+    segments.push({
+      x1: x2,
+      y1: y2,
+      x2: x2 - headLen * (dx * cos - dy * sin),
+      y2: y2 - headLen * (dx * sin + dy * cos),
+      halfWidth: hw,
+      color: arrowColor,
+    });
+    segments.push({
+      x1: x2,
+      y1: y2,
+      x2: x2 - headLen * (dx * cos + dy * sin),
+      y2: y2 - headLen * (-dx * sin + dy * cos),
+      halfWidth: hw,
+      color: arrowColor,
+    });
+  }
+
+  return segments;
+}
+
+export function findClosestSnapPoint(
+  functions: Array<{
+    id: string;
+    evaluator: ScalarEvaluator;
+    color: string;
+    visible: boolean;
+  }>,
+  screenX: number,
+  screenY: number,
+  transform: ViewTransform,
+  thresholdPx: number,
+): SnapHit | null {
+  if (thresholdPx <= 0) return null;
+  const radiusWorldX = Math.max(thresholdPx / transform.scaleX, 1e-6);
+  const centerWorldX = (screenX - transform.offsetX) / transform.scaleX;
+
+  let best: SnapHit | null = null;
+
+  for (const fn of functions) {
+    if (!fn.visible) continue;
+    // Coarse scan across ±thresholdPx in screen X
+    const samples = 24;
+    let localBestDist = Number.POSITIVE_INFINITY;
+    let localBestX = centerWorldX;
+    let localBestY = Number.NaN;
+
+    for (let i = 0; i <= samples; i++) {
+      const wx = centerWorldX - radiusWorldX + (2 * radiusWorldX * i) / samples;
+      const wy = fn.evaluator(wx);
+      if (!Number.isFinite(wy)) continue;
+      const p = worldToScreen(wx, wy, transform);
+      const d = Math.hypot(p.x - screenX, p.y - screenY);
+      if (d < localBestDist) {
+        localBestDist = d;
+        localBestX = wx;
+        localBestY = wy;
+      }
+    }
+
+    if (!Number.isFinite(localBestY)) continue;
+
+    // Golden-section refinement around local minimum
+    let lo = localBestX - (2 * radiusWorldX) / samples;
+    let hi = localBestX + (2 * radiusWorldX) / samples;
+    const phi = (Math.sqrt(5) - 1) / 2;
+    const distAt = (wx: number) => {
+      const wy = fn.evaluator(wx);
+      if (!Number.isFinite(wy)) return Number.POSITIVE_INFINITY;
+      const p = worldToScreen(wx, wy, transform);
+      return Math.hypot(p.x - screenX, p.y - screenY);
+    };
+
+    let x1 = hi - phi * (hi - lo);
+    let x2 = lo + phi * (hi - lo);
+    let d1 = distAt(x1);
+    let d2 = distAt(x2);
+    for (let iter = 0; iter < 12; iter++) {
+      if (d1 < d2) {
+        hi = x2;
+        x2 = x1;
+        d2 = d1;
+        x1 = hi - phi * (hi - lo);
+        d1 = distAt(x1);
+      } else {
+        lo = x1;
+        x1 = x2;
+        d1 = d2;
+        x2 = lo + phi * (hi - lo);
+        d2 = distAt(x2);
+      }
+    }
+
+    const refinedX = (lo + hi) * 0.5;
+    const refinedY = fn.evaluator(refinedX);
+    if (!Number.isFinite(refinedY)) continue;
+    const screenPt = worldToScreen(refinedX, refinedY, transform);
+    const distPx = Math.hypot(screenPt.x - screenX, screenPt.y - screenY);
+
+    if (distPx <= thresholdPx && (!best || distPx < best.distancePx)) {
+      best = {
+        functionId: fn.id,
+        x: refinedX,
+        y: refinedY,
+        screenX: screenPt.x,
+        screenY: screenPt.y,
+        distancePx: distPx,
+        color: fn.color,
+      };
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Compute numerical derivative f'(x) with guards for undefined points,
+ * jump discontinuities, corners/cusps (e.g., |x| at 0), and vertical tangents.
+ */
+export function computeDerivative(
+  fn: ScalarEvaluator,
+  x: number,
+): DerivativeResult {
+  const y = fn(x);
+  if (!Number.isFinite(y)) {
+    return {
+      y: null,
+      differentiable: false,
+      slope: null,
+      reason: "Undefined at point",
+    };
+  }
+
+  const h = Math.max(1e-6, Math.abs(x) * 1e-6);
+  const yL = fn(x - h);
+  const yR = fn(x + h);
+
+  if (!Number.isFinite(yL) || !Number.isFinite(yR)) {
+    return {
+      y,
+      differentiable: false,
+      slope: null,
+      reason: "Endpoint or undefined neighborhood",
+    };
+  }
+
+  const leftSlope = (y - yL) / h;
+  const rightSlope = (yR - y) / h;
+  const centralSlope = (yR - yL) / (2 * h);
+
+  if (
+    !Number.isFinite(leftSlope) ||
+    !Number.isFinite(rightSlope) ||
+    !Number.isFinite(centralSlope)
+  ) {
+    return {
+      y,
+      differentiable: false,
+      slope: null,
+      reason: "Derivative undefined",
+    };
+  }
+
+  // Vertical tangent or pole check
+  const h2 = h * 8;
+  const yL2 = fn(x - h2);
+  const yR2 = fn(x + h2);
+  const wideSlope =
+    Number.isFinite(yL2) && Number.isFinite(yR2)
+      ? (yR2 - yL2) / (2 * h2)
+      : Number.NaN;
+
+  if (Math.abs(centralSlope) > 1e4) {
+    return {
+      y,
+      differentiable: false,
+      slope: null,
+      reason: "Vertical tangent or pole",
+    };
+  }
+
+  // Jump discontinuity check: one-sided jump much larger than step size
+  if (Math.abs(yR - yL) > Math.max(1e-2, h * 1e4)) {
+    return {
+      y,
+      differentiable: false,
+      slope: null,
+      reason: "Discontinuity",
+    };
+  }
+
+  // Corner / cusp check: left and right slopes disagree meaningfully
+  const maxMag = Math.max(1, Math.abs(leftSlope), Math.abs(rightSlope));
+  const slopeGap = Math.abs(rightSlope - leftSlope) / maxMag;
+  if (slopeGap > 0.15) {
+    return {
+      y,
+      differentiable: false,
+      slope: null,
+      reason: "Non-differentiable corner",
+    };
+  }
+
+  // Stability check against wider step
+  if (Number.isFinite(wideSlope)) {
+    const refineMag = Math.max(1, Math.abs(centralSlope), Math.abs(wideSlope));
+    if (Math.abs(centralSlope - wideSlope) / refineMag > 0.25) {
+      return {
+        y,
+        differentiable: false,
+        slope: null,
+        reason: "Derivative unstable at point",
+      };
+    }
+  }
+
+  return { y, differentiable: true, slope: centralSlope };
+}
+
+function adaptiveSimpson(
+  fn: ScalarEvaluator,
+  a: number,
+  b: number,
+  tol: number,
+  maxDepth: number,
+): number {
+  const simpson = (
+    x0: number,
+    x1: number,
+    f0: number,
+    fm: number,
+    f1: number,
+  ) => ((x1 - x0) / 6) * (f0 + 4 * fm + f1);
+
+  const recurse = (
+    x0: number,
+    x1: number,
+    f0: number,
+    fm: number,
+    f1: number,
+    whole: number,
+    eps: number,
+    depth: number,
+  ): number => {
+    const mid = 0.5 * (x0 + x1);
+    const lm = 0.5 * (x0 + mid);
+    const rm = 0.5 * (mid + x1);
+    const flm = fn(lm);
+    const frm = fn(rm);
+    if (!Number.isFinite(flm) || !Number.isFinite(frm)) {
+      return Number.NaN;
+    }
+    const left = simpson(x0, mid, f0, flm, fm);
+    const right = simpson(mid, x1, fm, frm, f1);
+    if (depth <= 0 || Math.abs(left + right - whole) <= 15 * eps) {
+      return left + right + (left + right - whole) / 15;
+    }
+    const sL = recurse(x0, mid, f0, flm, fm, left, eps * 0.5, depth - 1);
+    if (!Number.isFinite(sL)) return Number.NaN;
+    const sR = recurse(mid, x1, fm, frm, f1, right, eps * 0.5, depth - 1);
+    if (!Number.isFinite(sR)) return Number.NaN;
+    return sL + sR;
+  };
+
+  const mid = 0.5 * (a + b);
+  const fa = fn(a);
+  const fm = fn(mid);
+  const fb = fn(b);
+  if (!Number.isFinite(fa) || !Number.isFinite(fm) || !Number.isFinite(fb)) {
+    return Number.NaN;
+  }
+  return recurse(a, b, fa, fm, fb, simpson(a, b, fa, fm, fb), tol, maxDepth);
+}
+
+/**
+ * Compute both the signed definite integral I = ∫_a^b f(x) dx and total
+ * geometric area ∫_{min(a,b)}^{max(a,b)} |f(x)| dx, detecting undefined
+ * sub-intervals and pole singularities gracefully.
+ */
+export function computeDefiniteIntegral(
+  fn: ScalarEvaluator,
+  a: number,
+  b: number,
+): IntegralResult {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) {
+    return {
+      valid: false,
+      signed: null,
+      area: null,
+      warning: "Invalid bounds",
+    };
+  }
+  if (Math.abs(b - a) < 1e-12) {
+    const val = fn(a);
+    if (!Number.isFinite(val)) {
+      return {
+        valid: false,
+        signed: null,
+        area: null,
+        warning: "Undefined at bound",
+      };
+    }
+    return { valid: true, signed: 0, area: 0 };
+  }
+
+  const sign = a <= b ? 1 : -1;
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+  const panels = 48;
+  const step = (hi - lo) / panels;
+
+  // Probe dense samples first to detect poles / undefined domains
+  const sampleVals: number[] = [];
+  let maxFiniteAbs = 0;
+  for (let i = 0; i <= panels * 2; i++) {
+    const x = lo + ((hi - lo) * i) / (panels * 2);
+    // Nudge exact panel endpoints slightly inward only if testing? No, check directly
+    const y = fn(x);
+    if (!Number.isFinite(y)) {
+      return {
+        valid: false,
+        signed: null,
+        area: null,
+        warning: "Undefined or pole inside interval",
+      };
+    }
+    sampleVals.push(y);
+    if (Math.abs(y) > maxFiniteAbs) maxFiniteAbs = Math.abs(y);
+  }
+
+  if (maxFiniteAbs > 1e6) {
+    return {
+      valid: false,
+      signed: null,
+      area: null,
+      warning: "Singularity / non-integrable peak",
+    };
+  }
+
+  // Detect hidden poles (e.g. 1/(x - 0.501) between coarse sample points)
+  let signedSum = 0;
+  let areaSum = 0;
+  const absFn: ScalarEvaluator = (x) => Math.abs(fn(x));
+  const tolPerPanel = 1e-6 / panels;
+
+  for (let i = 0; i < panels; i++) {
+    const x0 = lo + i * step;
+    const x1 = x0 + step;
+    const pMid = 0.5 * (x0 + x1);
+    const f0 = fn(x0);
+    const fm = fn(pMid);
+    const f1 = fn(x1);
+    // Detect poles/discontinuities on any sign-changing panel via bounded bisection:
+    // for a continuous root |f| shrinks toward 0, whereas for a pole |f| blows up.
+    if ((f0 > 0 && f1 < 0) || (f0 < 0 && f1 > 0)) {
+      let bLo = x0;
+      let bHi = x1;
+      let fLo = f0;
+      let fHi = f1;
+      for (let k = 0; k < 18; k++) {
+        const bMid = 0.5 * (bLo + bHi);
+        const fMid = fn(bMid);
+        if (!Number.isFinite(fMid) || Math.abs(fMid) > 1e5) {
+          return {
+            valid: false,
+            signed: null,
+            area: null,
+            warning: "Pole or discontinuity inside interval",
+          };
+        }
+        if ((fLo > 0 && fMid > 0) || (fLo < 0 && fMid < 0)) {
+          bLo = bMid;
+          fLo = fMid;
+        } else {
+          bHi = bMid;
+          fHi = fMid;
+        }
+        if (Math.abs(fLo) < 1e-4 && Math.abs(fHi) < 1e-4) break;
+      }
+      if (
+        Math.max(Math.abs(fLo), Math.abs(fHi)) >
+        Math.max(Math.abs(f0), Math.abs(f1)) * 4 + 25
+      ) {
+        return {
+          valid: false,
+          signed: null,
+          area: null,
+          warning: "Possible pole or discontinuity",
+        };
+      }
+    }
+    if (Math.abs(fm) > 1e6) {
+      return {
+        valid: false,
+        signed: null,
+        area: null,
+        warning: "Singularity / non-integrable peak",
+      };
+    }
+
+    const panelSigned = adaptiveSimpson(fn, x0, x1, tolPerPanel, 10);
+    const panelArea = adaptiveSimpson(absFn, x0, x1, tolPerPanel, 10);
+    if (
+      !Number.isFinite(panelSigned) ||
+      !Number.isFinite(panelArea) ||
+      panelArea > 1e7
+    ) {
+      return {
+        valid: false,
+        signed: null,
+        area: null,
+        warning: "Non-integrable interval",
+      };
+    }
+    signedSum += panelSigned;
+    areaSum += panelArea;
+  }
+
+  return {
+    valid: true,
+    signed: sign * signedSum,
+    area: areaSum,
+  };
+}
+
+/**
+ * Build screen-space triangles filling the region between y = f(x) and y = 0
+ * over [min(a,b), max(a,b)] using adaptive bisection to:
+ *  - Pin vertical asymptotes (e.g. 1/x, tan(x), 1/x^2) to their exact x-coordinate
+ *    so positive and negative fills meet cleanly without gaps, drift, or jitter
+ *    as integration bounds move.
+ *  - Split jump discontinuities (e.g. floor(x), sign(x)) vertically at the exact
+ *    jump coordinate instead of drawing slanted ramps.
+ *  - Refine smooth root crossings accurately so positive/negative shading never
+ *    bleeds across the x-axis.
+ */
+export function buildIntegralFillTriangles(
+  fn: ScalarEvaluator,
+  a: number,
+  b: number,
+  transform: ViewTransform,
+  positiveColor: RGBA,
+  negativeColor: RGBA,
+  samples = 180,
+  viewportHeight?: number,
+): FillTriangleVertex[] {
+  if (
+    !Number.isFinite(a) ||
+    !Number.isFinite(b) ||
+    !Number.isFinite(transform.scaleX) ||
+    !Number.isFinite(transform.scaleY) ||
+    transform.scaleX <= 0 ||
+    transform.scaleY <= 0 ||
+    Math.abs(b - a) < 1e-12
+  ) {
+    return [];
+  }
+
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+  const n = Math.max(24, Math.min(480, Math.round(samples)));
+  const tris: FillTriangleVertex[] = [];
+
+  const yAxisSy = transform.offsetY;
+  const screenPad = 36;
+  const minFillSy =
+    viewportHeight !== undefined
+      ? Math.min(-screenPad, yAxisSy - 2)
+      : Math.min(-screenPad, yAxisSy - Math.max(800, Math.abs(yAxisSy) + 400));
+  const maxFillSy =
+    viewportHeight !== undefined
+      ? Math.max(viewportHeight + screenPad, yAxisSy + 2)
+      : Math.max(yAxisSy + Math.max(800, Math.abs(yAxisSy) + 400), 1200);
+
+  const maxDepth = 24;
+  const maxTriangles = 36000; // 6000 quads max
+  const maxEvalsPerInterval = 240;
+  const subdivideDyPx = 12;
+  const rootLinearDyPx = 8;
+  const jumpSplitDyPx = 4;
+
+  const evalVal = (wx: number): { wy: number; sy: number; finite: boolean } => {
+    const wy = fn(wx);
+    if (!Number.isFinite(wy) || Math.abs(wy) > 1e12) {
+      return { wy: Number.NaN, sy: Number.NaN, finite: false };
+    }
+    const sy = yAxisSy - wy * transform.scaleY;
+    if (!Number.isFinite(sy)) {
+      return { wy: Number.NaN, sy: Number.NaN, finite: false };
+    }
+    return { wy, sy, finite: true };
+  };
+
+  const clampFillSy = (sy: number, signVal: number): number => {
+    if (signVal >= 0) {
+      return Math.max(minFillSy, Math.min(yAxisSy, sy));
+    }
+    return Math.min(maxFillSy, Math.max(yAxisSy, sy));
+  };
+
+  const isClippedOffscreen = (sy: number, signVal: number): boolean =>
+    signVal >= 0 ? sy <= minFillSy : sy >= maxFillSy;
+
+  const pushQuadScreen = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    signVal: number,
+  ) => {
+    if (tris.length >= maxTriangles) return;
+    if (Math.abs(x1 - x0) < 1e-12) return;
+    const sy0 = clampFillSy(y0, signVal);
+    const sy1 = clampFillSy(y1, signVal);
+    if (Math.abs(sy0 - yAxisSy) < 1e-6 && Math.abs(sy1 - yAxisSy) < 1e-6)
+      return;
+    const sx0 = x0 * transform.scaleX + transform.offsetX;
+    const sx1 = x1 * transform.scaleX + transform.offsetX;
+    const col = signVal >= 0 ? positiveColor : negativeColor;
+    tris.push(
+      { x: sx0, y: yAxisSy, sign: signVal, color: col },
+      { x: sx0, y: sy0, sign: signVal, color: col },
+      { x: sx1, y: sy1, sign: signVal, color: col },
+      { x: sx0, y: yAxisSy, sign: signVal, color: col },
+      { x: sx1, y: sy1, sign: signVal, color: col },
+      { x: sx1, y: yAxisSy, sign: signVal, color: col },
+    );
+  };
+
+  const pushVerticalCap = (x0: number, x1: number, signVal: number) => {
+    const capSy = signVal >= 0 ? minFillSy : maxFillSy;
+    pushQuadScreen(x0, capSy, x1, capSy, signVal);
+  };
+
+  let evalsRemaining = maxEvalsPerInterval;
+
+  const fillInterval = (
+    x0: number,
+    v0: { wy: number; sy: number; finite: boolean },
+    x1: number,
+    v1: { wy: number; sy: number; finite: boolean },
+    depth: number,
+    forceSubdivide = false,
+  ) => {
+    if (tris.length >= maxTriangles) return;
+    if (!v0.finite && !v1.finite) return;
+
+    // Finite-to-nonfinite transition (e.g. exact hit on 1/0, log(0), or sqrt domain edge)
+    if (v0.finite !== v1.finite) {
+      if (depth >= maxDepth || evalsRemaining <= 0) {
+        const fin = v0.finite ? v0 : v1;
+        const sgn = fin.wy >= 0 ? 1 : -1;
+        if (isClippedOffscreen(fin.sy, sgn)) {
+          pushVerticalCap(x0, x1, sgn);
+        } else if (Math.abs(fin.wy) > 0) {
+          pushQuadScreen(x0, fin.sy, x1, fin.sy, sgn);
+        }
+        return;
+      }
+      evalsRemaining -= 1;
+      const xm = 0.5 * (x0 + x1);
+      const vm = evalVal(xm);
+      if (v0.finite) {
+        if (vm.finite) {
+          fillInterval(x0, v0, xm, vm, depth + 1);
+          fillInterval(xm, vm, x1, v1, depth + 1);
+        } else {
+          fillInterval(x0, v0, xm, vm, depth + 1);
+        }
+      } else {
+        if (vm.finite) {
+          fillInterval(x0, v0, xm, vm, depth + 1);
+          fillInterval(xm, vm, x1, v1, depth + 1);
+        } else {
+          fillInterval(xm, vm, x1, v1, depth + 1);
+        }
+      }
+      return;
+    }
+
+    const y0 = v0.wy;
+    const y1 = v1.wy;
+    const oppositeSigns = (y0 > 0 && y1 < 0) || (y0 < 0 && y1 > 0);
+
+    // Opposite signs: bisect to distinguish true roots, vertical asymptotes, and jumps
+    if (oppositeSigns) {
+      const s0 = y0 > 0 ? 1 : -1;
+      const s1 = y1 > 0 ? 1 : -1;
+      const bothPastCap =
+        isClippedOffscreen(v0.sy, s0) && isClippedOffscreen(v1.sy, s1);
+      const dxClose =
+        Math.abs(x1 - x0) <= 1e-7 * Math.max(1, Math.abs(0.5 * (x0 + x1)));
+
+      if (depth >= maxDepth || evalsRemaining <= 0 || dxClose) {
+        const xm = 0.5 * (x0 + x1);
+        if (bothPastCap) {
+          // Vertical asymptote pole pinned accurately to xm: zero gap, zero slant
+          pushVerticalCap(x0, xm, s0);
+          pushVerticalCap(xm, x1, s1);
+        } else if (Math.abs(v1.sy - v0.sy) > jumpSplitDyPx) {
+          // Jump discontinuity across zero (e.g. sign(x), floor(x)): crisp vertical wall at xm
+          pushQuadScreen(x0, v0.sy, xm, v0.sy, s0);
+          pushQuadScreen(xm, v1.sy, x1, v1.sy, s1);
+        } else {
+          const tRoot = y0 / (y0 - y1);
+          const xRoot = x0 + tRoot * (x1 - x0);
+          pushQuadScreen(x0, v0.sy, xRoot, yAxisSy, s0);
+          pushQuadScreen(xRoot, yAxisSy, x1, v1.sy, s1);
+        }
+        return;
+      }
+
+      // Smooth linear root crossing once the bracket is small in screen space
+      if (
+        !bothPastCap &&
+        Math.abs(v1.sy - v0.sy) <= rootLinearDyPx &&
+        Math.abs(y0 - y1) < 1
+      ) {
+        const tRoot = y0 / (y0 - y1);
+        const xRoot = x0 + tRoot * (x1 - x0);
+        pushQuadScreen(x0, v0.sy, xRoot, yAxisSy, s0);
+        pushQuadScreen(xRoot, yAxisSy, x1, v1.sy, s1);
+        return;
+      }
+
+      evalsRemaining -= 1;
+      const xm = 0.5 * (x0 + x1);
+      const vm = evalVal(xm);
+      fillInterval(x0, v0, xm, vm, depth + 1);
+      fillInterval(xm, vm, x1, v1, depth + 1);
+      return;
+    }
+
+    // Same sign (or zero at an endpoint)
+    if (y0 === 0 && y1 === 0) return;
+    const signVal = y0 + y1 >= 0 ? 1 : -1;
+
+    // Both endpoints past the same off-screen ceiling -> solid cap unless suspicious
+    if (
+      !forceSubdivide &&
+      isClippedOffscreen(v0.sy, signVal) &&
+      isClippedOffscreen(v1.sy, signVal)
+    ) {
+      pushVerticalCap(x0, x1, signVal);
+      return;
+    }
+
+    const c0 = clampFillSy(v0.sy, signVal);
+    const c1 = clampFillSy(v1.sy, signVal);
+    const dyPx = Math.abs(c1 - c0);
+    const needsSubdivide = forceSubdivide || dyPx > subdivideDyPx;
+
+    if (!needsSubdivide) {
+      pushQuadScreen(x0, v0.sy, x1, v1.sy, signVal);
+      return;
+    }
+
+    const dxClose =
+      Math.abs(x1 - x0) <= 1e-7 * Math.max(1, Math.abs(0.5 * (x0 + x1)));
+    if (depth >= maxDepth || evalsRemaining <= 0 || dxClose) {
+      const xm = 0.5 * (x0 + x1);
+      if (dyPx > jumpSplitDyPx) {
+        // Same-sign jump discontinuity (e.g. floor(x) between 1 and 2)
+        pushQuadScreen(x0, v0.sy, xm, v0.sy, signVal);
+        pushQuadScreen(xm, v1.sy, x1, v1.sy, signVal);
+      } else {
+        pushQuadScreen(x0, v0.sy, x1, v1.sy, signVal);
+      }
+      return;
+    }
+
+    evalsRemaining -= 1;
+    const xm = 0.5 * (x0 + x1);
+    const vm = evalVal(xm);
+    const midSpike =
+      vm.finite &&
+      ((signVal >= 0 &&
+        vm.wy > Math.max(y0, y1) + (0.5 / transform.scaleY) * subdivideDyPx) ||
+        (signVal < 0 &&
+          vm.wy < Math.min(y0, y1) - (0.5 / transform.scaleY) * subdivideDyPx));
+    fillInterval(x0, v0, xm, vm, depth + 1, midSpike);
+    fillInterval(xm, vm, x1, v1, depth + 1, midSpike);
+  };
+
+  let prevX = lo;
+  let prev = evalVal(lo);
+  let prevDyPx = 0;
+
+  for (let i = 1; i <= n; i++) {
+    if (tris.length >= maxTriangles) break;
+    const x = i === n ? hi : lo + ((hi - lo) * i) / n;
+    const curr = evalVal(x);
+
+    const dyPx = prev.finite && curr.finite ? curr.sy - prev.sy : 0;
+    // Detect symmetric even-order poles (e.g. 1/x^2) bridging at similar height
+    const steepTurnaround =
+      prev.finite &&
+      curr.finite &&
+      Math.abs(prevDyPx) > subdivideDyPx * 0.65 &&
+      ((prevDyPx < 0 && dyPx >= -2) || (prevDyPx > 0 && dyPx <= 2)) &&
+      Math.abs(curr.sy - prev.sy) < subdivideDyPx;
+
+    evalsRemaining = maxEvalsPerInterval;
+    fillInterval(prevX, prev, x, curr, 0, steepTurnaround);
+
+    prevX = x;
+    prev = curr;
+    prevDyPx = dyPx;
+  }
+
+  return tris;
+}
+
+function goldenSectionOpt(
+  fn: ScalarEvaluator,
+  loInit: number,
+  hiInit: number,
+  maximize: boolean,
+  iterations = 30,
+): { x: number; y: number } | null {
+  const phi = (Math.sqrt(5) - 1) / 2;
+  let lo = loInit;
+  let hi = hiInit;
+  const score = (x: number) => {
+    const y = fn(x);
+    if (!Number.isFinite(y)) return Number.POSITIVE_INFINITY;
+    return maximize ? -y : y;
+  };
+  let x1 = hi - phi * (hi - lo);
+  let x2 = lo + phi * (hi - lo);
+  let s1 = score(x1);
+  let s2 = score(x2);
+  for (let i = 0; i < iterations; i++) {
+    if (s1 < s2) {
+      hi = x2;
+      x2 = x1;
+      s2 = s1;
+      x1 = hi - phi * (hi - lo);
+      s1 = score(x1);
+    } else {
+      lo = x1;
+      x1 = x2;
+      s1 = s2;
+      x2 = lo + phi * (hi - lo);
+      s2 = score(x2);
+    }
+  }
+  const x = 0.5 * (lo + hi);
+  const y = fn(x);
+  if (!Number.isFinite(y)) return null;
+  return { x, y };
+}
+
+function bisectRoot(
+  fn: ScalarEvaluator,
+  loInit: number,
+  hiInit: number,
+  fLoInit: number,
+  iterations = 52,
+): number | null {
+  let lo = loInit;
+  let hi = hiInit;
+  let fLo = fLoInit;
+  for (let i = 0; i < iterations; i++) {
+    const mid = 0.5 * (lo + hi);
+    const fMid = fn(mid);
+    if (!Number.isFinite(fMid)) return null;
+    if (Math.abs(fMid) < 1e-12) return mid;
+    if ((fLo > 0 && fMid > 0) || (fLo < 0 && fMid < 0)) {
+      lo = mid;
+      fLo = fMid;
+    } else {
+      hi = mid;
+    }
+    if (hi - lo < 1e-11 * Math.max(1, Math.abs(mid))) break;
+  }
+  const x = 0.5 * (lo + hi);
+  const fx = fn(x);
+  if (!Number.isFinite(fx)) return null;
+  return Math.abs(fx) < 1e-4 ? x : null;
+}
+
+/**
+ * Find visible roots f(x) = 0 on [xMin, xMax], handling sign-change roots,
+ * even-multiplicity tangent roots (e.g. x^2 at 0), and rejecting poles like 1/x.
+ */
+export function findRoots(
+  fn: ScalarEvaluator,
+  xMin: number,
+  xMax: number,
+  samples = 520,
+  maxResults = 40,
+): RootPoint[] {
+  if (!Number.isFinite(xMin) || !Number.isFinite(xMax) || xMax <= xMin) {
+    return [];
+  }
+  const n = Math.max(64, Math.min(1200, Math.round(samples)));
+  const span = xMax - xMin;
+  const step = span / n;
+  const xs = new Float64Array(n + 1);
+  const ys = new Float64Array(n + 1);
+
+  for (let i = 0; i <= n; i++) {
+    const x = xMin + step * i;
+    xs[i] = x;
+    const y = fn(x);
+    ys[i] = Number.isFinite(y) ? y : Number.NaN;
+  }
+
+  const dedupeEps = Math.max(1e-5, span * 1.5e-3);
+  const raw: number[] = [];
+  const addRoot = (x: number) => {
+    if (!Number.isFinite(x) || x < xMin - 1e-9 || x > xMax + 1e-9) return;
+    const clampedX = Math.abs(x) < 1e-10 ? 0 : x;
+    if (raw.some((r) => Math.abs(r - clampedX) < dedupeEps)) return;
+    raw.push(clampedX);
+  };
+
+  for (let i = 0; i < n; i++) {
+    const x0 = xs[i];
+    const x1 = xs[i + 1];
+    const y0 = ys[i];
+    const y1 = ys[i + 1];
+
+    if (Number.isFinite(y0) && Math.abs(y0) < 1e-10) {
+      addRoot(x0);
+      continue;
+    }
+
+    if (Number.isFinite(y0) && Number.isFinite(y1)) {
+      // Sign change -> bisection with pole rejection
+      if ((y0 > 0 && y1 < 0) || (y0 < 0 && y1 > 0)) {
+        const root = bisectRoot(fn, x0, x1, y0);
+        if (root !== null) {
+          const check = Math.abs(fn(root));
+          const neighborScale = Math.max(Math.abs(y0), Math.abs(y1));
+          if (check < 1e-4 && neighborScale < 1e5) {
+            addRoot(root);
+          }
+        }
+      }
+    }
+
+    // Even-multiplicity tangent root candidate (e.g. x^2 = 0)
+    if (i > 0) {
+      const ym = ys[i - 1];
+      if (Number.isFinite(ym) && Number.isFinite(y0) && Number.isFinite(y1)) {
+        const am = Math.abs(ym);
+        const a0 = Math.abs(y0);
+        const a1 = Math.abs(y1);
+        if (a0 <= am && a0 <= a1 && (a0 < am || a0 < a1) && a0 < 0.25) {
+          const opt = goldenSectionOpt(
+            (x) => Math.abs(fn(x)),
+            xs[i - 1],
+            x1,
+            false,
+            28,
+          );
+          if (opt && Number.isFinite(opt.y) && opt.y < 1e-5) {
+            addRoot(opt.x);
+          }
+        }
+      }
+    }
+  }
+
+  if (Number.isFinite(ys[n]) && Math.abs(ys[n]) < 1e-10) {
+    addRoot(xs[n]);
+  }
+
+  raw.sort((a, b) => a - b);
+  return raw.slice(0, maxResults).map((x) => ({ x }));
+}
+
+/**
+ * Find visible local extrema (local minima & maxima) of f(x) on [xMin, xMax].
+ * Handles smooth extrema and sharp corners (e.g., |x|), while rejecting poles
+ * and jump discontinuities.
+ */
+export function findExtrema(
+  fn: ScalarEvaluator,
+  xMin: number,
+  xMax: number,
+  samples = 520,
+  maxResults = 40,
+): ExtremumPoint[] {
+  if (!Number.isFinite(xMin) || !Number.isFinite(xMax) || xMax <= xMin) {
+    return [];
+  }
+  const n = Math.max(64, Math.min(1200, Math.round(samples)));
+  const span = xMax - xMin;
+  const step = span / n;
+  const xs = new Float64Array(n + 1);
+  const ys = new Float64Array(n + 1);
+
+  for (let i = 0; i <= n; i++) {
+    const x = xMin + step * i;
+    xs[i] = x;
+    const y = fn(x);
+    ys[i] = Number.isFinite(y) ? y : Number.NaN;
+  }
+
+  const dedupeEps = Math.max(1e-5, span * 2e-3);
+  const results: ExtremumPoint[] = [];
+  const addExtremum = (x: number, y: number, kind: "min" | "max") => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (Math.abs(y) > 1e5) return;
+    if (x < xMin + step * 0.25 || x > xMax - step * 0.25) return;
+    const cleanX = Math.abs(x) < 1e-10 ? 0 : x;
+    const cleanY = Math.abs(y) < 1e-10 ? 0 : y;
+    if (results.some((r) => Math.abs(r.x - cleanX) < dedupeEps)) return;
+
+    // Continuity sanity guard to avoid reporting poles or jump discontinuities
+    const eps = Math.max(1e-6, step * 0.05);
+    const yL = fn(x - eps);
+    const yR = fn(x + eps);
+    if (!Number.isFinite(yL) || !Number.isFinite(yR)) return;
+    const maxJump = Math.max(0.25, Math.abs(y) * 0.35 + step * 25);
+    if (Math.abs(yL - y) > maxJump || Math.abs(yR - y) > maxJump) return;
+
+    // Confirm true local extremum relative to immediate neighborhood
+    if (kind === "min" && (yL < y - 1e-6 || yR < y - 1e-6)) return;
+    if (kind === "max" && (yL > y + 1e-6 || yR > y + 1e-6)) return;
+
+    results.push({ x: cleanX, y: cleanY, kind });
+  };
+
+  for (let i = 1; i < n; i++) {
+    const ym = ys[i - 1];
+    const y0 = ys[i];
+    const y1 = ys[i + 1];
+    if (!Number.isFinite(ym) || !Number.isFinite(y0) || !Number.isFinite(y1)) {
+      continue;
+    }
+
+    const isMin = y0 <= ym && y0 <= y1 && (y0 < ym || y0 < y1);
+    const isMax = y0 >= ym && y0 >= y1 && (y0 > ym || y0 > y1);
+    if (!isMin && !isMax) continue;
+
+    const opt = goldenSectionOpt(fn, xs[i - 1], xs[i + 1], isMax, 30);
+    if (opt) {
+      addExtremum(opt.x, opt.y, isMax ? "max" : "min");
+    }
+  }
+
+  results.sort((a, b) => a.x - b.x);
+  return results.slice(0, maxResults);
+}
+
+/**
+ * Find visible intersection points of f(x) and g(x) on [xMin, xMax].
+ */
+export function findIntersections(
+  fnA: ScalarEvaluator,
+  fnB: ScalarEvaluator,
+  xMin: number,
+  xMax: number,
+  samples = 520,
+  maxResults = 40,
+): IntersectionPoint[] {
+  const diff: ScalarEvaluator = (x) => {
+    const a = fnA(x);
+    const b = fnB(x);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
+    return a - b;
+  };
+  const roots = findRoots(diff, xMin, xMax, samples, maxResults);
+  const out: IntersectionPoint[] = [];
+  for (const r of roots) {
+    const yA = fnA(r.x);
+    const yB = fnB(r.x);
+    if (!Number.isFinite(yA) || !Number.isFinite(yB)) continue;
+    if (Math.abs(yA - yB) > 1e-3) continue;
+    const y = 0.5 * (yA + yB);
+    out.push({
+      x: Math.abs(r.x) < 1e-10 ? 0 : r.x,
+      y: Math.abs(y) < 1e-10 ? 0 : y,
+    });
+  }
+  return out;
+}

@@ -1,0 +1,4238 @@
+"use client";
+
+import {
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { Gpu2dPlot } from "lib/controller/gpu2dPlotController";
+import PolarControlsPanel from "lib/components/PolarControlsPanel";
+import Tex from "lib/components/Tex";
+import {
+  buildContourSegments,
+  buildHeatmapTexture,
+  buildIntegralFillTriangles,
+  buildQuiverSegments,
+  compileParametricFunction,
+  compileRealFunction,
+  compileScalarField,
+  computeAxisTicks,
+  computeDefiniteIntegral,
+  computeDerivative,
+  findClosestSnapPoint,
+  findExtrema,
+  findIntersections,
+  findRoots,
+  formatValue,
+  getWorldBounds,
+  sampleParametricCurve,
+  sampleRealFunction,
+  screenToWorld,
+  worldToScreen,
+  zoomAtPoint,
+  type Scalar2DEvaluator,
+  type ScalarEvaluator,
+} from "lib/graphing/mathEngine";
+import {
+  buildPolarSectorTriangles,
+  clipSegmentRect,
+  compilePolarFunction,
+  computePolarDerivative,
+  computePolarSectorArea,
+  computePolarTicks,
+  convertAngle,
+  findClosestPolarSnapPoint,
+  formatAngle,
+  formatDualCoords,
+  fromRadians,
+  normalizeAngle,
+  polarToCartesian,
+  samplePolarCurve,
+  toRadians,
+  unwrapAngleNear,
+  type CompiledPolarCurve,
+} from "lib/graphing/polarMath";
+import {
+  DARK_THEME_PALETTE,
+  DEFAULT_CURVE_COLORS,
+  LIGHT_THEME_PALETTE,
+  hexToRgba,
+  mixRgba,
+  type AngleUnit,
+  type AxisLayout,
+  type ContourPlotItem,
+  type CoordinateSystem,
+  type ExtremumItem,
+  type ExtremumPoint,
+  type GpuBackendKind,
+  type HeatmapColormap,
+  type HeatmapGpuData,
+  type HeatmapItem,
+  type IntegralItem,
+  type InteractionMode,
+  type IntersectionItem,
+  type IntersectionPoint,
+  type ParametricCurveItem,
+  type PlotSceneData,
+  type PolarFunctionItem,
+  type PolarIntegralItem,
+  type PolarTangentItem,
+  type PolarVisualizationItem,
+  type QuiverFieldItem,
+  type RealFunctionItem,
+  type RootItem,
+  type RootPoint,
+  type SnappingConfig,
+  type StrokeSegmentInstance,
+  type TangentItem,
+  type TextCallout,
+  type ThemeMode,
+  type ViewTransform,
+  type VisualizationItem,
+  type CircleMarkerInstance,
+  type FillTriangleVertex,
+} from "lib/graphing/types";
+
+type DragState =
+  | {
+      kind: "pan";
+      pointerId: number;
+      startX: number;
+      startY: number;
+      startOffsetX: number;
+      startOffsetY: number;
+    }
+  | {
+      kind: "tangent";
+      pointerId: number;
+      tangentId: string;
+      functionId: string;
+    }
+  | {
+      kind: "integral";
+      pointerId: number;
+      integralId: string;
+      functionId: string;
+      end: "a" | "b";
+    }
+  | {
+      kind: "polarTangent";
+      pointerId: number;
+      tangentId: string;
+      functionId: string;
+      lastAngle: number;
+    }
+  | {
+      kind: "polarIntegral";
+      pointerId: number;
+      integralId: string;
+      functionId: string;
+      end: "a" | "b";
+      lastAngle: number;
+    };
+
+interface PendingIntegral {
+  functionId: string;
+  a: number;
+}
+
+interface CompiledRealCache {
+  expr: string;
+  evaluator: ScalarEvaluator | null;
+  tex: string;
+  error: string | null;
+}
+
+interface CompiledParamCache {
+  xExpr: string;
+  yExpr: string;
+  xEval: ScalarEvaluator | null;
+  yEval: ScalarEvaluator | null;
+  xTex: string;
+  yTex: string;
+  error: string | null;
+}
+
+interface CompiledScalarCache {
+  expr: string;
+  evaluator: Scalar2DEvaluator | null;
+  tex: string;
+  error: string | null;
+}
+
+interface CompiledQuiverCache {
+  pExpr: string;
+  qExpr: string;
+  pEval: Scalar2DEvaluator | null;
+  qEval: Scalar2DEvaluator | null;
+  error: string | null;
+}
+
+function makeDefaultTransform(width: number, height: number): ViewTransform {
+  const scale = Math.max(
+    46,
+    Math.min(82, Math.round(Math.min(width, height) / 9)),
+  );
+  return {
+    scaleX: scale,
+    scaleY: scale,
+    offsetX: width * 0.48,
+    offsetY: height * 0.54,
+  };
+}
+
+const INITIAL_VISUALIZATIONS: VisualizationItem[] = [
+  {
+    id: "fn-sin",
+    kind: "function",
+    name: "f",
+    expression: "sin(x)",
+    color: "#2563eb",
+    visible: true,
+  },
+  {
+    id: "fn-quad",
+    kind: "function",
+    name: "g",
+    expression: "0.25 * x^2 - 1",
+    color: "#d97706",
+    visible: true,
+  },
+];
+
+const INITIAL_TANGENTS: TangentItem[] = [
+  {
+    id: "tan-1",
+    functionId: "fn-sin",
+    x: 1,
+    enabled: true,
+    showLine: true,
+    showCoords: true,
+    showDerivative: true,
+  },
+];
+
+const INITIAL_INTEGRALS: IntegralItem[] = [
+  {
+    id: "int-1",
+    functionId: "fn-sin",
+    a: 0,
+    b: 3.8,
+    enabled: true,
+    showSigned: true,
+    showArea: true,
+  },
+];
+
+const INITIAL_POLAR_VISUALIZATIONS: PolarVisualizationItem[] = [
+  {
+    id: "pol-rose",
+    kind: "polar",
+    name: "r₁",
+    expression: "2 * cos(3 * theta)",
+    thetaMin: 0,
+    thetaMax: Math.PI * 2,
+    color: "#2563eb",
+    visible: true,
+  },
+  {
+    id: "pol-cardioid",
+    kind: "polar",
+    name: "r₂",
+    expression: "1.2 + cos(theta)",
+    thetaMin: 0,
+    thetaMax: Math.PI * 2,
+    color: "#d97706",
+    visible: true,
+  },
+];
+
+const INITIAL_POLAR_TANGENTS: PolarTangentItem[] = [
+  {
+    id: "ptan-1",
+    functionId: "pol-rose",
+    theta: 0.35,
+    enabled: true,
+    showLine: true,
+    showCoords: true,
+    showDerivative: true,
+  },
+];
+
+const INITIAL_POLAR_INTEGRALS: PolarIntegralItem[] = [
+  {
+    id: "pint-1",
+    functionId: "pol-cardioid",
+    a: 0,
+    b: Math.PI / 2,
+    enabled: true,
+    showArea: true,
+    showBoundary: true,
+  },
+];
+
+function detectThemeMode(): ThemeMode {
+  if (typeof document === "undefined") return "light";
+  if (document.body.dataset.theme === "dark") return "dark";
+  if (document.documentElement.classList.contains("dark")) return "dark";
+  return "light";
+}
+
+function nextId(prefix: string, counterRef: React.RefObject<number>) {
+  counterRef.current += 1;
+  return `${prefix}-${counterRef.current}`;
+}
+
+function clampCalloutPos(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  preferRight = true,
+  marginX = 115,
+): {
+  x: number;
+  y: number;
+  alignX: "left" | "right";
+  alignY: "top" | "bottom";
+} {
+  let alignX: "left" | "right" = preferRight ? "left" : "right";
+  let alignY: "top" | "bottom" = "bottom";
+  let outX = preferRight ? x + 12 : x - 12;
+  let outY = y - 10;
+
+  if (outX > width - marginX) {
+    alignX = "right";
+    outX = x - 12;
+  }
+  if (outX < marginX && alignX === "right") {
+    alignX = "left";
+    outX = x + 12;
+  }
+  if (outY < 28) {
+    alignY = "top";
+    outY = y + 14;
+  }
+  if (outY > height - 28 && alignY === "top") {
+    alignY = "bottom";
+    outY = y - 10;
+  }
+  return { x: outX, y: outY, alignX, alignY };
+}
+
+const KIND_LABELS: Record<VisualizationItem["kind"], string> = {
+  function: "Function",
+  parametric: "Parametric",
+  contour: "Contour",
+  quiver: "Quiver",
+  heatmap: "Heatmap",
+};
+
+const FUNCTION_NAMES = ["f", "g", "h", "p", "q", "r", "s", "u"];
+
+export default function Gpu2dPlotApp() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const plotRef = useRef<Gpu2dPlot | null>(null);
+  const idCounterRef = useRef(10);
+
+  const [backend, setBackend] = useState<GpuBackendKind | null>(null);
+  const [backendError, setBackendError] = useState<string | null>(null);
+  const [themeMode, setThemeMode] = useState<ThemeMode>("light");
+  const [canvasSize, setCanvasSize] = useState({ width: 820, height: 560 });
+  const [transform, setTransform] = useState<ViewTransform>(() =>
+    makeDefaultTransform(820, 560),
+  );
+  const initializedViewRef = useRef(false);
+
+  const [coordSystem, setCoordSystem] = useState<CoordinateSystem>("cartesian");
+  const [angleUnit, setAngleUnit] = useState<AngleUnit>("rad");
+  const [mode, setMode] = useState<InteractionMode>("pan");
+  const [axisLayout, setAxisLayout] = useState<AxisLayout>("cross");
+  const [showCrosshair, setShowCrosshair] = useState(true);
+  const [panelOpen, setPanelOpen] = useState(true);
+
+  const [snapping, setSnapping] = useState<SnappingConfig>({
+    enabled: true,
+    thresholdPx: 24,
+    showCoords: true,
+  });
+
+  // Independent Cartesian workspace
+  const [visualizations, setVisualizations] = useState<VisualizationItem[]>(
+    INITIAL_VISUALIZATIONS,
+  );
+  const [tangents, setTangents] = useState<TangentItem[]>(INITIAL_TANGENTS);
+  const [integrals, setIntegrals] = useState<IntegralItem[]>(INITIAL_INTEGRALS);
+  const [pendingIntegral, setPendingIntegral] =
+    useState<PendingIntegral | null>(null);
+  const [extremaItems, setExtremaItems] = useState<ExtremumItem[]>([]);
+  const [rootItems, setRootItems] = useState<RootItem[]>([]);
+  const [intersectionItems, setIntersectionItems] = useState<
+    IntersectionItem[]
+  >([]);
+  const [pendingIntersectFnId, setPendingIntersectFnId] = useState<
+    string | null
+  >(null);
+
+  // Independent Polar workspace
+  const [polarVisualizations, setPolarVisualizations] = useState<
+    PolarVisualizationItem[]
+  >(INITIAL_POLAR_VISUALIZATIONS);
+  const [polarTangents, setPolarTangents] = useState<PolarTangentItem[]>(
+    INITIAL_POLAR_TANGENTS,
+  );
+  const [polarIntegrals, setPolarIntegrals] = useState<PolarIntegralItem[]>(
+    INITIAL_POLAR_INTEGRALS,
+  );
+  const [pendingPolarIntegral, setPendingPolarIntegral] =
+    useState<PendingIntegral | null>(null);
+
+  const [pointerScreen, setPointerScreen] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const dragRef = useRef<DragState | null>(null);
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Keep last valid compiled evaluators so typing mid-expression doesn't break rendering
+  const realCacheRef = useRef<Map<string, CompiledRealCache>>(new Map());
+  const polarCacheRef = useRef<Map<string, CompiledRealCache>>(new Map());
+  const paramCacheRef = useRef<Map<string, CompiledParamCache>>(new Map());
+  const scalarCacheRef = useRef<Map<string, CompiledScalarCache>>(new Map());
+  const quiverCacheRef = useRef<Map<string, CompiledQuiverCache>>(new Map());
+
+  // Sync light/dark theme with blog ThemeToggle
+  useEffect(() => {
+    setThemeMode(detectThemeMode());
+    const observer = new MutationObserver(() => {
+      setThemeMode(detectThemeMode());
+    });
+    observer.observe(document.body, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  // Initialize ShaderPlot2d (single canvas, WebGPU primary with WebGL2 fallback)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    let active = true;
+    const plot = new Gpu2dPlot(canvas);
+    plotRef.current = plot;
+
+    const measure = () => {
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(120, Math.round(rect.width));
+      const h = Math.max(120, Math.round(rect.height));
+      setCanvasSize({ width: w, height: h });
+      if (!initializedViewRef.current) {
+        initializedViewRef.current = true;
+        setTransform(makeDefaultTransform(w, h));
+      }
+      plot.requestRender();
+    };
+
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(canvas);
+
+    plot
+      .init()
+      .then((kind) => {
+        if (!active) return;
+        setBackend(kind);
+        setBackendError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setBackendError(
+          err instanceof Error
+            ? err.message
+            : "Neither WebGPU nor WebGL2 could be initialized.",
+        );
+      });
+
+    return () => {
+      active = false;
+      ro.disconnect();
+      plot.dispose();
+      plotRef.current = null;
+    };
+  }, []);
+
+  const activeVisualizations =
+    coordSystem === "polar" ? polarVisualizations : visualizations;
+
+  // Compile all visualization expressions with last-valid fallback caching
+  const compiled = useMemo(() => {
+    const realMap = new Map<string, CompiledRealCache>();
+    const polarMap = new Map<string, CompiledRealCache>();
+    const paramMap = new Map<string, CompiledParamCache>();
+    const scalarMap = new Map<string, CompiledScalarCache>();
+    const quiverMap = new Map<string, CompiledQuiverCache>();
+
+    for (const item of activeVisualizations) {
+      if (item.kind === "function") {
+        const prev = realCacheRef.current.get(item.id);
+        if (prev && prev.expr === item.expression) {
+          realMap.set(item.id, prev);
+        } else {
+          const res = compileRealFunction(item.expression);
+          const entry: CompiledRealCache = {
+            expr: item.expression,
+            evaluator: res.ok
+              ? res.evaluator
+              : item.expression.trim()
+                ? (prev?.evaluator ?? null)
+                : null,
+            tex: res.ok ? res.tex : (prev?.tex ?? ""),
+            error: res.error,
+          };
+          realMap.set(item.id, entry);
+        }
+      } else if (item.kind === "polar") {
+        const prev = polarCacheRef.current.get(item.id);
+        if (prev && prev.expr === item.expression) {
+          polarMap.set(item.id, prev);
+        } else {
+          const res = compilePolarFunction(item.expression);
+          const entry: CompiledRealCache = {
+            expr: item.expression,
+            evaluator: res.ok
+              ? res.evaluator
+              : item.expression.trim()
+                ? (prev?.evaluator ?? null)
+                : null,
+            tex: res.ok ? res.tex : (prev?.tex ?? ""),
+            error: res.error,
+          };
+          polarMap.set(item.id, entry);
+        }
+      } else if (item.kind === "parametric") {
+        const prev = paramCacheRef.current.get(item.id);
+        if (prev && prev.xExpr === item.xExpr && prev.yExpr === item.yExpr) {
+          paramMap.set(item.id, prev);
+        } else {
+          const rx = compileParametricFunction(item.xExpr);
+          const ry = compileParametricFunction(item.yExpr);
+          const error = rx.error
+            ? `x(t): ${rx.error}`
+            : ry.error
+              ? `y(t): ${ry.error}`
+              : null;
+          const entry: CompiledParamCache = {
+            xExpr: item.xExpr,
+            yExpr: item.yExpr,
+            xEval: rx.ok
+              ? rx.evaluator
+              : item.xExpr.trim()
+                ? (prev?.xEval ?? null)
+                : null,
+            yEval: ry.ok
+              ? ry.evaluator
+              : item.yExpr.trim()
+                ? (prev?.yEval ?? null)
+                : null,
+            xTex: rx.ok ? rx.tex : (prev?.xTex ?? ""),
+            yTex: ry.ok ? ry.tex : (prev?.yTex ?? ""),
+            error,
+          };
+          paramMap.set(item.id, entry);
+        }
+      } else if (item.kind === "contour" || item.kind === "heatmap") {
+        const prev = scalarCacheRef.current.get(item.id);
+        if (prev && prev.expr === item.expression) {
+          scalarMap.set(item.id, prev);
+        } else {
+          const res = compileScalarField(item.expression);
+          const entry: CompiledScalarCache = {
+            expr: item.expression,
+            evaluator: res.ok
+              ? res.evaluator
+              : item.expression.trim()
+                ? (prev?.evaluator ?? null)
+                : null,
+            tex: res.ok ? res.tex : (prev?.tex ?? ""),
+            error: res.error,
+          };
+          scalarMap.set(item.id, entry);
+        }
+      } else if (item.kind === "quiver") {
+        const prev = quiverCacheRef.current.get(item.id);
+        if (prev && prev.pExpr === item.pExpr && prev.qExpr === item.qExpr) {
+          quiverMap.set(item.id, prev);
+        } else {
+          const rp = compileScalarField(item.pExpr);
+          const rq = compileScalarField(item.qExpr);
+          const error = rp.error
+            ? `P(x,y): ${rp.error}`
+            : rq.error
+              ? `Q(x,y): ${rq.error}`
+              : null;
+          const entry: CompiledQuiverCache = {
+            pExpr: item.pExpr,
+            qExpr: item.qExpr,
+            pEval: rp.ok
+              ? rp.evaluator
+              : item.pExpr.trim()
+                ? (prev?.pEval ?? null)
+                : null,
+            qEval: rq.ok
+              ? rq.evaluator
+              : item.qExpr.trim()
+                ? (prev?.qEval ?? null)
+                : null,
+            error,
+          };
+          quiverMap.set(item.id, entry);
+        }
+      }
+    }
+
+    if (coordSystem === "cartesian") realCacheRef.current = realMap;
+    else polarCacheRef.current = polarMap;
+    paramCacheRef.current = paramMap;
+    scalarCacheRef.current = scalarMap;
+    quiverCacheRef.current = quiverMap;
+
+    return { realMap, polarMap, paramMap, scalarMap, quiverMap };
+  }, [activeVisualizations, coordSystem]);
+
+  const palette =
+    themeMode === "dark" ? DARK_THEME_PALETTE : LIGHT_THEME_PALETTE;
+  const realFunctions = useMemo(
+    () =>
+      visualizations.filter(
+        (v): v is RealFunctionItem => v.kind === "function",
+      ),
+    [visualizations],
+  );
+  const polarFunctions = useMemo(
+    () =>
+      polarVisualizations.filter(
+        (v): v is PolarFunctionItem => v.kind === "polar",
+      ),
+    [polarVisualizations],
+  );
+  const visibleHeatmapIds = useMemo(
+    () =>
+      activeVisualizations
+        .filter((v): v is HeatmapItem => v.kind === "heatmap" && v.visible)
+        .map((v) => v.id),
+    [activeVisualizations],
+  );
+
+  const eligibleRealEvaluators = useMemo(() => {
+    const out: Array<{
+      id: string;
+      evaluator: ScalarEvaluator;
+      color: string;
+      visible: boolean;
+    }> = [];
+    for (const fn of realFunctions) {
+      const c = compiled.realMap.get(fn.id);
+      if (c?.evaluator) {
+        out.push({
+          id: fn.id,
+          evaluator: c.evaluator,
+          color: fn.color,
+          visible: fn.visible,
+        });
+      }
+    }
+    return out;
+  }, [realFunctions, compiled.realMap]);
+
+  const eligiblePolarCurves = useMemo(() => {
+    const out: CompiledPolarCurve[] = [];
+    for (const fn of polarFunctions) {
+      if (!fn.visible) continue;
+      const c = compiled.polarMap.get(fn.id);
+      if (c?.evaluator) {
+        out.push({
+          id: fn.id,
+          color: fn.color,
+          thetaMinRad: toRadians(fn.thetaMin, angleUnit),
+          thetaMaxRad: toRadians(fn.thetaMax, angleUnit),
+          fn: c.evaluator,
+        });
+      }
+    }
+    return out;
+  }, [polarFunctions, compiled.polarMap, angleUnit]);
+
+  const snapHit = useMemo(() => {
+    if (!pointerScreen) return null;
+    if (!snapping.enabled && mode === "pan") return null;
+    const thresh =
+      mode === "pan"
+        ? snapping.thresholdPx
+        : Math.max(snapping.thresholdPx, 28);
+    if (coordSystem === "polar") {
+      return findClosestPolarSnapPoint(
+        eligiblePolarCurves,
+        pointerScreen.x,
+        pointerScreen.y,
+        angleUnit,
+        transform,
+        thresh,
+      );
+    }
+    return findClosestSnapPoint(
+      eligibleRealEvaluators,
+      pointerScreen.x,
+      pointerScreen.y,
+      transform,
+      thresh,
+    );
+  }, [
+    coordSystem,
+    angleUnit,
+    pointerScreen,
+    snapping.enabled,
+    snapping.thresholdPx,
+    mode,
+    eligibleRealEvaluators,
+    eligiblePolarCurves,
+    transform,
+  ]);
+
+  // Compute live calculus readouts for tangents and integrals
+  const tangentResults = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeDerivative>>();
+    for (const tan of tangents) {
+      const c = compiled.realMap.get(tan.functionId);
+      if (!c?.evaluator) {
+        map.set(tan.id, {
+          y: null,
+          differentiable: false,
+          slope: null,
+          reason: "Function unavailable",
+        });
+        continue;
+      }
+      map.set(tan.id, computeDerivative(c.evaluator, tan.x));
+    }
+    return map;
+  }, [tangents, compiled.realMap]);
+
+  const integralResults = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeDefiniteIntegral>>();
+    for (const item of integrals) {
+      const c = compiled.realMap.get(item.functionId);
+      if (!c?.evaluator) {
+        map.set(item.id, {
+          valid: false,
+          signed: null,
+          area: null,
+          warning: "Function unavailable",
+        });
+        continue;
+      }
+      map.set(item.id, computeDefiniteIntegral(c.evaluator, item.a, item.b));
+    }
+    return map;
+  }, [integrals, compiled.realMap]);
+
+  const polarTangentResults = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computePolarDerivative>>();
+    for (const tan of polarTangents) {
+      const c = compiled.polarMap.get(tan.functionId);
+      if (!c?.evaluator) {
+        map.set(tan.id, {
+          r: null,
+          theta: tan.theta,
+          x: null,
+          y: null,
+          drDtheta: null,
+          dxDtheta: null,
+          dyDtheta: null,
+          slope: null,
+          vertical: false,
+          differentiable: false,
+          reason: "Curve unavailable",
+        });
+        continue;
+      }
+      map.set(
+        tan.id,
+        computePolarDerivative(c.evaluator, tan.theta, angleUnit),
+      );
+    }
+    return map;
+  }, [polarTangents, compiled.polarMap, angleUnit]);
+
+  const polarIntegralResults = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computePolarSectorArea>>();
+    for (const item of polarIntegrals) {
+      const c = compiled.polarMap.get(item.functionId);
+      if (!c?.evaluator) {
+        map.set(item.id, {
+          valid: false,
+          signed: null,
+          area: null,
+          warning: "Curve unavailable",
+        });
+        continue;
+      }
+      map.set(
+        item.id,
+        computePolarSectorArea(c.evaluator, item.a, item.b, angleUnit),
+      );
+    }
+    return map;
+  }, [polarIntegrals, compiled.polarMap, angleUnit]);
+
+  // Compute visible extrema, roots, and intersections dynamically for the current viewport
+  const visibleBounds = useMemo(
+    () => getWorldBounds(transform, canvasSize.width, canvasSize.height),
+    [transform, canvasSize.width, canvasSize.height],
+  );
+
+  const extremaResults = useMemo(() => {
+    const map = new Map<string, ExtremumPoint[]>();
+    for (const item of extremaItems) {
+      const c = compiled.realMap.get(item.functionId);
+      if (!c?.evaluator) {
+        map.set(item.id, []);
+        continue;
+      }
+      map.set(
+        item.id,
+        findExtrema(c.evaluator, visibleBounds.xMin, visibleBounds.xMax),
+      );
+    }
+    return map;
+  }, [extremaItems, compiled.realMap, visibleBounds.xMin, visibleBounds.xMax]);
+
+  const rootResults = useMemo(() => {
+    const map = new Map<string, RootPoint[]>();
+    for (const item of rootItems) {
+      const c = compiled.realMap.get(item.functionId);
+      if (!c?.evaluator) {
+        map.set(item.id, []);
+        continue;
+      }
+      map.set(
+        item.id,
+        findRoots(c.evaluator, visibleBounds.xMin, visibleBounds.xMax),
+      );
+    }
+    return map;
+  }, [rootItems, compiled.realMap, visibleBounds.xMin, visibleBounds.xMax]);
+
+  const intersectionResults = useMemo(() => {
+    const map = new Map<string, IntersectionPoint[]>();
+    for (const item of intersectionItems) {
+      const cA = compiled.realMap.get(item.functionIdA);
+      const cB = compiled.realMap.get(item.functionIdB);
+      if (!cA?.evaluator || !cB?.evaluator) {
+        map.set(item.id, []);
+        continue;
+      }
+      map.set(
+        item.id,
+        findIntersections(
+          cA.evaluator,
+          cB.evaluator,
+          visibleBounds.xMin,
+          visibleBounds.xMax,
+        ),
+      );
+    }
+    return map;
+  }, [
+    intersectionItems,
+    compiled.realMap,
+    visibleBounds.xMin,
+    visibleBounds.xMax,
+  ]);
+
+  // Expensive 2D field data (heatmap / contour / quiver) memoized separately from pointer hover
+  const fieldSceneData = useMemo(() => {
+    const { width, height } = canvasSize;
+    const bounds = getWorldBounds(transform, width, height);
+    let heatmap: HeatmapGpuData | null = null;
+    const strokes: StrokeSegmentInstance[] = [];
+
+    for (const item of activeVisualizations) {
+      if (!item.visible) continue;
+      if (item.kind === "heatmap" && !heatmap) {
+        const c = compiled.scalarMap.get(item.id);
+        if (c?.evaluator) {
+          const hm = buildHeatmapTexture(
+            c.evaluator,
+            bounds,
+            124,
+            82,
+            item.colormap,
+            item.opacity,
+          );
+          heatmap = {
+            width: hm.width,
+            height: hm.height,
+            data: hm.data,
+            opacity: item.opacity,
+            colormap: item.colormap,
+          };
+        }
+      } else if (item.kind === "contour") {
+        const c = compiled.scalarMap.get(item.id);
+        if (c?.evaluator) {
+          const segs = buildContourSegments(
+            c.evaluator,
+            transform,
+            width,
+            height,
+            item.levels,
+            hexToRgba(item.color, 0.88),
+            Math.max(0.6, item.lineWidth * 0.5),
+            76,
+            52,
+          );
+          for (const s of segs) strokes.push(s);
+        }
+      } else if (item.kind === "quiver") {
+        const c = compiled.quiverMap.get(item.id);
+        if (c?.pEval && c?.qEval) {
+          const segs = buildQuiverSegments(
+            c.pEval,
+            c.qEval,
+            transform,
+            width,
+            height,
+            item.density,
+            item.scale,
+            hexToRgba(item.color, 0.9),
+            item.colorByMagnitude,
+          );
+          for (const s of segs) strokes.push(s);
+        }
+      }
+    }
+
+    return { heatmap, strokes };
+  }, [
+    activeVisualizations,
+    compiled.scalarMap,
+    compiled.quiverMap,
+    transform,
+    canvasSize,
+  ]);
+
+  // Assemble full GPU PlotSceneData and push to ShaderPlot2d
+  useEffect(() => {
+    const plot = plotRef.current;
+    if (!plot) return;
+
+    const { width, height } = canvasSize;
+    const bounds = getWorldBounds(transform, width, height);
+    const strokes: StrokeSegmentInstance[] = [...fieldSceneData.strokes];
+    const markers: CircleMarkerInstance[] = [];
+    const integralTriangles: FillTriangleVertex[] = [];
+    const labels: TextCallout[] = [];
+
+    const bgContrastRing: [number, number, number, number] =
+      themeMode === "dark"
+        ? [0.11, 0.098, 0.09, 0.95]
+        : [0.99, 0.99, 0.985, 0.95];
+
+    if (coordSystem === "polar") {
+      // --- POLAR SCENE ASSEMBLY (reuses shared GPU buffers & pipelines) ---
+      // 1. Sector-area fills
+      for (const item of polarIntegrals) {
+        if (!item.enabled) continue;
+        const fnItem = polarFunctions.find((f) => f.id === item.functionId);
+        const c = compiled.polarMap.get(item.functionId);
+        if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
+        const tris = buildPolarSectorTriangles(
+          c.evaluator,
+          item.a,
+          item.b,
+          angleUnit,
+          transform,
+          palette.positiveFill,
+          palette.negativeFill,
+          width,
+          height,
+        );
+        for (const v of tris) integralTriangles.push(v);
+      }
+
+      // Pending polar sector preview
+      if (pendingPolarIntegral && pointerScreen) {
+        const fnItem = polarFunctions.find(
+          (f) => f.id === pendingPolarIntegral.functionId,
+        );
+        const c = compiled.polarMap.get(pendingPolarIntegral.functionId);
+        if (fnItem && fnItem.visible && c?.evaluator) {
+          const ptrWorld = screenToWorld(
+            pointerScreen.x,
+            pointerScreen.y,
+            transform,
+          );
+          const rawAngle = normalizeAngle(
+            fromRadians(Math.atan2(ptrWorld.y, ptrWorld.x), angleUnit),
+            angleUnit,
+          );
+          const previewB =
+            snapHit &&
+            snapHit.functionId === pendingPolarIntegral.functionId &&
+            snapHit.theta !== undefined
+              ? unwrapAngleNear(
+                  snapHit.theta,
+                  pendingPolarIntegral.a,
+                  angleUnit,
+                )
+              : unwrapAngleNear(rawAngle, pendingPolarIntegral.a, angleUnit);
+          const tris = buildPolarSectorTriangles(
+            c.evaluator,
+            pendingPolarIntegral.a,
+            previewB,
+            angleUnit,
+            transform,
+            [
+              palette.positiveFill[0],
+              palette.positiveFill[1],
+              palette.positiveFill[2],
+              0.2,
+            ],
+            [
+              palette.negativeFill[0],
+              palette.negativeFill[1],
+              palette.negativeFill[2],
+              0.2,
+            ],
+            width,
+            height,
+          );
+          for (const v of tris) integralTriangles.push(v);
+
+          const rA = c.evaluator(toRadians(pendingPolarIntegral.a, angleUnit));
+          if (Number.isFinite(rA)) {
+            const ptA = polarToCartesian(rA, pendingPolarIntegral.a, angleUnit);
+            const pA = worldToScreen(ptA.x, ptA.y, transform);
+            const pOrigin = worldToScreen(0, 0, transform);
+            strokes.push({
+              x1: pOrigin.x,
+              y1: pOrigin.y,
+              x2: pA.x,
+              y2: pA.y,
+              halfWidth: 1,
+              color: hexToRgba(fnItem.color, 0.75),
+              dashPeriod: 7,
+            });
+            markers.push({
+              cx: pA.x,
+              cy: pA.y,
+              radius: 6,
+              fill: hexToRgba(fnItem.color, 1),
+              stroke: bgContrastRing,
+              strokeWidth: 2,
+            });
+          }
+        }
+      }
+
+      // 2. Shared parametric curves
+      for (const item of activeVisualizations) {
+        if (!item.visible || item.kind !== "parametric") continue;
+        const c = compiled.paramMap.get(item.id);
+        if (!c?.xEval || !c?.yEval) continue;
+        const segs = sampleParametricCurve(
+          c.xEval,
+          c.yEval,
+          item.tMin,
+          item.tMax,
+          item.samples,
+          transform,
+          hexToRgba(item.color, 0.96),
+          1.5,
+        );
+        for (const s of segs) strokes.push(s);
+      }
+
+      // 3. Polar curves r(θ)
+      for (const item of polarFunctions) {
+        if (!item.visible) continue;
+        const c = compiled.polarMap.get(item.id);
+        if (!c?.evaluator) continue;
+        const segs = samplePolarCurve(
+          c.evaluator,
+          toRadians(item.thetaMin, angleUnit),
+          toRadians(item.thetaMax, angleUnit),
+          transform,
+          width,
+          height,
+          hexToRgba(item.color, 0.98),
+          1.65,
+        );
+        for (const s of segs) strokes.push(s);
+      }
+
+      // 4. Sector boundary rays, handles & area labels
+      const pOrigin = worldToScreen(0, 0, transform);
+      for (const item of polarIntegrals) {
+        if (!item.enabled) continue;
+        const fnItem = polarFunctions.find((f) => f.id === item.functionId);
+        const c = compiled.polarMap.get(item.functionId);
+        if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
+
+        const fnColor = hexToRgba(fnItem.color, 1);
+        for (const angle of [item.a, item.b]) {
+          const r = c.evaluator(toRadians(angle, angleUnit));
+          if (!Number.isFinite(r)) continue;
+          const pt = polarToCartesian(r, angle, angleUnit);
+          const pCurve = worldToScreen(pt.x, pt.y, transform);
+          if (item.showBoundary) {
+            const seg = clipSegmentRect(
+              pOrigin.x,
+              pOrigin.y,
+              pCurve.x,
+              pCurve.y,
+              -20,
+              -20,
+              width + 20,
+              height + 20,
+            );
+            if (seg) {
+              strokes.push({
+                x1: seg[0],
+                y1: seg[1],
+                x2: seg[2],
+                y2: seg[3],
+                halfWidth: 1.0,
+                color: hexToRgba(fnItem.color, 0.72),
+                dashPeriod: 7,
+              });
+            }
+          }
+          markers.push({
+            cx: pCurve.x,
+            cy: pCurve.y,
+            radius: 5.8,
+            fill: fnColor,
+            stroke: bgContrastRing,
+            strokeWidth: 2,
+          });
+        }
+
+        const res = polarIntegralResults.get(item.id);
+        if (res?.valid && item.showArea && res.area !== null) {
+          const midAngle = 0.5 * (item.a + item.b);
+          const midR = c.evaluator(toRadians(midAngle, angleUnit));
+          if (Number.isFinite(midR)) {
+            const anchor = polarToCartesian(midR * 0.56, midAngle, angleUnit);
+            const midScreen = worldToScreen(anchor.x, anchor.y, transform);
+            if (
+              midScreen.x > 40 &&
+              midScreen.x < width - 40 &&
+              midScreen.y > 24 &&
+              midScreen.y < height - 24
+            ) {
+              labels.push({
+                text: `A=${formatValue(res.area, 3)}`,
+                x: midScreen.x,
+                y: midScreen.y,
+                alignX: "center",
+                alignY: "middle",
+                color: palette.labelText,
+                bg: palette.labelBg,
+                fontSizePx: 11,
+              });
+            }
+          }
+        }
+      }
+
+      // 5. Polar tangent lines (supports vertical tangents via direction vector)
+      for (const tan of polarTangents) {
+        if (!tan.enabled) continue;
+        const fnItem = polarFunctions.find((f) => f.id === tan.functionId);
+        const deriv = polarTangentResults.get(tan.id);
+        if (!fnItem || !fnItem.visible || !deriv) continue;
+
+        const fnColor = hexToRgba(fnItem.color, 1);
+        if (deriv.x !== null && deriv.y !== null && deriv.r !== null) {
+          const pt = worldToScreen(deriv.x, deriv.y, transform);
+          if (
+            tan.showLine &&
+            deriv.differentiable &&
+            deriv.dxDtheta !== null &&
+            deriv.dyDtheta !== null
+          ) {
+            const dirSx = deriv.dxDtheta * transform.scaleX;
+            const dirSy = -deriv.dyDtheta * transform.scaleY;
+            const len = Math.hypot(dirSx, dirSy);
+            if (len > 1e-6) {
+              const span = Math.hypot(width, height) * 1.5;
+              const ux = dirSx / len;
+              const uy = dirSy / len;
+              const seg = clipSegmentRect(
+                pt.x - ux * span,
+                pt.y - uy * span,
+                pt.x + ux * span,
+                pt.y + uy * span,
+                -24,
+                -24,
+                width + 24,
+                height + 24,
+              );
+              if (seg) {
+                strokes.push({
+                  x1: seg[0],
+                  y1: seg[1],
+                  x2: seg[2],
+                  y2: seg[3],
+                  halfWidth: 1.25,
+                  color: hexToRgba(fnItem.color, 0.72),
+                  dashPeriod: 10,
+                });
+              }
+            }
+          }
+
+          markers.push({
+            cx: pt.x,
+            cy: pt.y,
+            radius: 6.2,
+            fill: deriv.differentiable
+              ? fnColor
+              : themeMode === "dark"
+                ? [0.18, 0.16, 0.15, 1]
+                : [0.99, 0.99, 0.98, 1],
+            stroke: deriv.differentiable ? bgContrastRing : fnColor,
+            strokeWidth: 2.2,
+          });
+
+          if (
+            (tan.showCoords || tan.showDerivative) &&
+            pt.x > 8 &&
+            pt.x < width - 8 &&
+            pt.y > 8 &&
+            pt.y < height - 8
+          ) {
+            const bits: string[] = [];
+            if (tan.showCoords) {
+              bits.push(
+                `r=${formatValue(deriv.r, 2)} θ=${formatAngle(tan.theta, angleUnit)}`,
+              );
+            }
+            if (tan.showDerivative) {
+              bits.push(
+                deriv.differentiable
+                  ? deriv.vertical
+                    ? "dy/dx=vert"
+                    : deriv.slope !== null
+                      ? `dy/dx=${formatValue(deriv.slope, 2)}`
+                      : "undef"
+                  : "undef",
+              );
+            }
+            const pos = clampCalloutPos(pt.x, pt.y, width, height, true, 140);
+            labels.push({
+              text: bits.join(" · "),
+              x: pos.x,
+              y: pos.y,
+              alignX: pos.alignX,
+              alignY: pos.alignY,
+              color: palette.labelText,
+              bg: palette.labelBg,
+              fontSizePx: 11,
+            });
+          }
+        }
+      }
+
+      // 6. Polar radial rings & angular spoke labels
+      const polarLabels = computePolarTicks(
+        transform,
+        width,
+        height,
+        angleUnit,
+        palette,
+      );
+      for (const lbl of polarLabels) labels.push(lbl);
+    } else {
+      // --- CARTESIAN SCENE ASSEMBLY (unchanged) ---
+      // 1. Definite integral fills (beneath curves & axes ticks)
+      for (const item of integrals) {
+        if (!item.enabled) continue;
+        const fnItem = realFunctions.find((f) => f.id === item.functionId);
+        const c = compiled.realMap.get(item.functionId);
+        if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
+
+        const tris = buildIntegralFillTriangles(
+          c.evaluator,
+          item.a,
+          item.b,
+          transform,
+          palette.positiveFill,
+          palette.negativeFill,
+          180,
+          height,
+        );
+        for (const v of tris) integralTriangles.push(v);
+      }
+
+      // Pending integral live preview when placing second bound
+      if (pendingIntegral && pointerScreen) {
+        const fnItem = realFunctions.find(
+          (f) => f.id === pendingIntegral.functionId,
+        );
+        const c = compiled.realMap.get(pendingIntegral.functionId);
+        if (fnItem && fnItem.visible && c?.evaluator) {
+          const previewB =
+            snapHit && snapHit.functionId === pendingIntegral.functionId
+              ? snapHit.x
+              : screenToWorld(pointerScreen.x, pointerScreen.y, transform).x;
+          const tris = buildIntegralFillTriangles(
+            c.evaluator,
+            pendingIntegral.a,
+            previewB,
+            transform,
+            [
+              palette.positiveFill[0],
+              palette.positiveFill[1],
+              palette.positiveFill[2],
+              0.2,
+            ],
+            [
+              palette.negativeFill[0],
+              palette.negativeFill[1],
+              palette.negativeFill[2],
+              0.2,
+            ],
+            120,
+            height,
+          );
+          for (const v of tris) integralTriangles.push(v);
+
+          const pyA = c.evaluator(pendingIntegral.a);
+          if (Number.isFinite(pyA)) {
+            const pA = worldToScreen(pendingIntegral.a, pyA, transform);
+            const pBase = worldToScreen(pendingIntegral.a, 0, transform);
+            strokes.push({
+              x1: pBase.x,
+              y1: pBase.y,
+              x2: pA.x,
+              y2: pA.y,
+              halfWidth: 1,
+              color: hexToRgba(fnItem.color, 0.75),
+              dashPeriod: 7,
+            });
+            markers.push({
+              cx: pA.x,
+              cy: pA.y,
+              radius: 6,
+              fill: hexToRgba(fnItem.color, 1),
+              stroke: bgContrastRing,
+              strokeWidth: 2,
+            });
+          }
+        }
+      }
+
+      // 2. Parametric curves
+      for (const item of visualizations) {
+        if (!item.visible || item.kind !== "parametric") continue;
+        const c = compiled.paramMap.get(item.id);
+        if (!c?.xEval || !c?.yEval) continue;
+        const segs = sampleParametricCurve(
+          c.xEval,
+          c.yEval,
+          item.tMin,
+          item.tMax,
+          item.samples,
+          transform,
+          hexToRgba(item.color, 0.96),
+          1.5,
+        );
+        for (const s of segs) strokes.push(s);
+      }
+
+      // 3. Real-valued functions
+      for (const item of realFunctions) {
+        if (!item.visible) continue;
+        const c = compiled.realMap.get(item.id);
+        if (!c?.evaluator) continue;
+        const segs = sampleRealFunction(
+          c.evaluator,
+          transform,
+          width,
+          height,
+          hexToRgba(item.color, 0.98),
+          1.65,
+          2,
+        );
+        for (const s of segs) strokes.push(s);
+      }
+
+      // 4. Integral boundary drop-lines, draggable handles, and compact canvas readout
+      for (const item of integrals) {
+        if (!item.enabled) continue;
+        const fnItem = realFunctions.find((f) => f.id === item.functionId);
+        const c = compiled.realMap.get(item.functionId);
+        if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
+
+        const fnColor = hexToRgba(fnItem.color, 1);
+        const ends: Array<{ x: number; label: string }> = [
+          { x: item.a, label: `a=${formatValue(item.a, 2)}` },
+          { x: item.b, label: `b=${formatValue(item.b, 2)}` },
+        ];
+
+        for (const end of ends) {
+          const y = c.evaluator(end.x);
+          if (!Number.isFinite(y)) continue;
+          const pCurve = worldToScreen(end.x, y, transform);
+          const pAxis = worldToScreen(end.x, 0, transform);
+          strokes.push({
+            x1: pAxis.x,
+            y1: pAxis.y,
+            x2: pCurve.x,
+            y2: pCurve.y,
+            halfWidth: 1.0,
+            color: hexToRgba(fnItem.color, 0.72),
+            dashPeriod: 7,
+          });
+          markers.push({
+            cx: pCurve.x,
+            cy: pCurve.y,
+            radius: 5.8,
+            fill: fnColor,
+            stroke: bgContrastRing,
+            strokeWidth: 2,
+          });
+        }
+
+        const res = integralResults.get(item.id);
+        if (res?.valid && (item.showSigned || item.showArea)) {
+          const midX = 0.5 * (item.a + item.b);
+          const midY = c.evaluator(midX);
+          const anchorY = Number.isFinite(midY) ? midY * 0.45 : 0;
+          const midScreen = worldToScreen(midX, anchorY, transform);
+          if (
+            midScreen.x > 40 &&
+            midScreen.x < width - 40 &&
+            midScreen.y > 24 &&
+            midScreen.y < height - 24
+          ) {
+            const parts: string[] = [];
+            if (item.showSigned && res.signed !== null) {
+              parts.push(`I=${formatValue(res.signed, 3)}`);
+            }
+            if (item.showArea && res.area !== null) {
+              parts.push(`A=${formatValue(res.area, 3)}`);
+            }
+            labels.push({
+              text: parts.join("  "),
+              x: midScreen.x,
+              y: midScreen.y,
+              alignX: "center",
+              alignY: "middle",
+              color: palette.labelText,
+              bg: palette.labelBg,
+              fontSizePx: 11,
+            });
+          }
+        }
+      }
+
+      // 5. Tangent lines, draggable handles, and callouts
+      for (const tan of tangents) {
+        if (!tan.enabled) continue;
+        const fnItem = realFunctions.find((f) => f.id === tan.functionId);
+        const c = compiled.realMap.get(tan.functionId);
+        const deriv = tangentResults.get(tan.id);
+        if (!fnItem || !fnItem.visible || !c?.evaluator || !deriv) continue;
+
+        const fnColor = hexToRgba(fnItem.color, 1);
+        if (deriv.y !== null) {
+          const pt = worldToScreen(tan.x, deriv.y, transform);
+
+          if (tan.showLine && deriv.differentiable && deriv.slope !== null) {
+            const x1 = bounds.xMin;
+            const x2 = bounds.xMax;
+            const y1 = deriv.y + deriv.slope * (x1 - tan.x);
+            const y2 = deriv.y + deriv.slope * (x2 - tan.x);
+            const p1 = worldToScreen(x1, y1, transform);
+            const p2 = worldToScreen(x2, y2, transform);
+            strokes.push({
+              x1: p1.x,
+              y1: p1.y,
+              x2: p2.x,
+              y2: p2.y,
+              halfWidth: 1.25,
+              color: hexToRgba(fnItem.color, 0.72),
+              dashPeriod: 10,
+            });
+          }
+
+          markers.push({
+            cx: pt.x,
+            cy: pt.y,
+            radius: 6.2,
+            fill: deriv.differentiable
+              ? fnColor
+              : themeMode === "dark"
+                ? [0.18, 0.16, 0.15, 1]
+                : [0.99, 0.99, 0.98, 1],
+            stroke: deriv.differentiable ? bgContrastRing : fnColor,
+            strokeWidth: 2.2,
+          });
+
+          if (
+            (tan.showCoords || tan.showDerivative) &&
+            pt.x > 8 &&
+            pt.x < width - 8 &&
+            pt.y > 8 &&
+            pt.y < height - 8
+          ) {
+            const bits: string[] = [];
+            if (tan.showCoords) {
+              bits.push(
+                `(${formatValue(tan.x, 2)}, ${formatValue(deriv.y, 2)})`,
+              );
+            }
+            if (tan.showDerivative) {
+              bits.push(
+                deriv.differentiable && deriv.slope !== null
+                  ? `${fnItem.name}'=${formatValue(deriv.slope, 3)}`
+                  : `${fnItem.name}' undef`,
+              );
+            }
+            const pos = clampCalloutPos(pt.x, pt.y, width, height, true);
+            labels.push({
+              text: bits.join("  "),
+              x: pos.x,
+              y: pos.y,
+              alignX: pos.alignX,
+              alignY: pos.alignY,
+              color: palette.labelText,
+              bg: palette.labelBg,
+              fontSizePx: 11,
+            });
+          }
+        }
+      }
+
+      // 5b. Extrema points (up triangle = max, down triangle = min)
+      for (const item of extremaItems) {
+        if (!item.enabled) continue;
+        const fnItem = realFunctions.find((f) => f.id === item.functionId);
+        if (!fnItem || !fnItem.visible) continue;
+        const pts = extremaResults.get(item.id) ?? [];
+        const fnColor = hexToRgba(fnItem.color, 1);
+        for (const ep of pts) {
+          const sc = worldToScreen(ep.x, ep.y, transform);
+          if (
+            sc.x < -12 ||
+            sc.x > width + 12 ||
+            sc.y < -12 ||
+            sc.y > height + 12
+          )
+            continue;
+          markers.push({
+            cx: sc.x,
+            cy: sc.y,
+            radius: 6.4,
+            fill: fnColor,
+            stroke: bgContrastRing,
+            strokeWidth: 1.9,
+            shape: ep.kind === "max" ? 2 : 3,
+          });
+          if (item.showCoords) {
+            const isMax = ep.kind === "max";
+            const ly = isMax
+              ? sc.y < 30
+                ? sc.y + 12
+                : sc.y - 12
+              : sc.y > height - 30
+                ? sc.y - 12
+                : sc.y + 12;
+            const lx = Math.max(58, Math.min(width - 58, sc.x));
+            const alignY = ly < sc.y ? "bottom" : "top";
+            labels.push({
+              text: `${ep.kind} (${formatValue(ep.x, 2)}, ${formatValue(ep.y, 2)})`,
+              x: lx,
+              y: ly,
+              alignX: "center",
+              alignY,
+              color: palette.labelText,
+              bg: palette.labelBg,
+              fontSizePx: 11,
+            });
+          }
+        }
+      }
+
+      // 5c. Root points (square markers on x-axis)
+      for (const item of rootItems) {
+        if (!item.enabled) continue;
+        const fnItem = realFunctions.find((f) => f.id === item.functionId);
+        if (!fnItem || !fnItem.visible) continue;
+        const pts = rootResults.get(item.id) ?? [];
+        const fnColor = hexToRgba(fnItem.color, 1);
+        for (const rp of pts) {
+          const sc = worldToScreen(rp.x, 0, transform);
+          if (
+            sc.x < -12 ||
+            sc.x > width + 12 ||
+            sc.y < -12 ||
+            sc.y > height + 12
+          )
+            continue;
+          markers.push({
+            cx: sc.x,
+            cy: sc.y,
+            radius: 5.5,
+            fill: fnColor,
+            stroke: bgContrastRing,
+            strokeWidth: 1.9,
+            shape: 4,
+          });
+          if (item.showCoords) {
+            const ly = sc.y > height - 42 ? sc.y - 12 : sc.y + 26;
+            const lx = Math.max(44, Math.min(width - 44, sc.x));
+            labels.push({
+              text: `(${formatValue(rp.x, 2)}, 0)`,
+              x: lx,
+              y: ly,
+              alignX: "center",
+              alignY: ly < sc.y ? "bottom" : "top",
+              color: palette.labelText,
+              bg: palette.labelBg,
+              fontSizePx: 11,
+            });
+          }
+        }
+      }
+
+      // 5d. Intersection points between two functions (diamond markers)
+      for (const item of intersectionItems) {
+        if (!item.enabled) continue;
+        const fnA = realFunctions.find((f) => f.id === item.functionIdA);
+        const fnB = realFunctions.find((f) => f.id === item.functionIdB);
+        if (!fnA || !fnB || !fnA.visible || !fnB.visible) continue;
+        const pts = intersectionResults.get(item.id) ?? [];
+        const mixCol = mixRgba(
+          hexToRgba(fnA.color, 1),
+          hexToRgba(fnB.color, 1),
+          0.5,
+        );
+        for (const ip of pts) {
+          const sc = worldToScreen(ip.x, ip.y, transform);
+          if (
+            sc.x < -12 ||
+            sc.x > width + 12 ||
+            sc.y < -12 ||
+            sc.y > height + 12
+          )
+            continue;
+          markers.push({
+            cx: sc.x,
+            cy: sc.y,
+            radius: 6.4,
+            fill: mixCol,
+            stroke: bgContrastRing,
+            strokeWidth: 2.0,
+            shape: 1,
+          });
+          if (item.showCoords) {
+            const pos = clampCalloutPos(sc.x, sc.y, width, height, true);
+            labels.push({
+              text: `(${formatValue(ip.x, 2)}, ${formatValue(ip.y, 2)})`,
+              x: pos.x,
+              y: pos.y,
+              alignX: pos.alignX,
+              alignY: pos.alignY,
+              color: palette.labelText,
+              bg: palette.labelBg,
+              fontSizePx: 11,
+            });
+          }
+        }
+      }
+
+      // 6. Axis ticks & clamped/border tick labels (GPU text pipeline)
+      const { ticks } = computeAxisTicks(transform, width, height, axisLayout);
+      for (const tk of ticks) {
+        strokes.push({
+          x1: tk.tickX1,
+          y1: tk.tickY1,
+          x2: tk.tickX2,
+          y2: tk.tickY2,
+          halfWidth: 0.85,
+          color: palette.tickMark,
+        });
+        labels.push({
+          text: tk.text,
+          x: tk.x,
+          y: tk.y,
+          alignX: tk.alignX,
+          alignY: tk.alignY,
+          color: palette.labelText,
+          bg: tk.clamped ? palette.labelBg : [0, 0, 0, 0],
+          fontSizePx: 11,
+        });
+      }
+    }
+
+    // 7. Pointer snapping ring & coordinates (shared; dual readout in polar mode)
+    const effectiveSnap = snapping.enabled || mode !== "pan" ? snapHit : null;
+    if (effectiveSnap) {
+      const snapCol = hexToRgba(effectiveSnap.color, 1);
+      markers.push({
+        cx: effectiveSnap.screenX,
+        cy: effectiveSnap.screenY,
+        radius: 8.5,
+        fill: [snapCol[0], snapCol[1], snapCol[2], 0.18],
+        stroke: snapCol,
+        strokeWidth: 2,
+      });
+      markers.push({
+        cx: effectiveSnap.screenX,
+        cy: effectiveSnap.screenY,
+        radius: 3.4,
+        fill: snapCol,
+        stroke: bgContrastRing,
+        strokeWidth: 1.4,
+      });
+      if (snapping.showCoords) {
+        const isPolar = coordSystem === "polar";
+        const pos = clampCalloutPos(
+          effectiveSnap.screenX,
+          effectiveSnap.screenY,
+          width,
+          height,
+          false,
+          isPolar ? 165 : 115,
+        );
+        const snapText = isPolar
+          ? formatDualCoords(
+              effectiveSnap.x,
+              effectiveSnap.y,
+              angleUnit,
+              effectiveSnap.r !== undefined && effectiveSnap.theta !== undefined
+                ? { r: effectiveSnap.r, theta: effectiveSnap.theta }
+                : undefined,
+            )
+          : `(${formatValue(effectiveSnap.x, 3)}, ${formatValue(effectiveSnap.y, 3)})`;
+        labels.push({
+          text: snapText,
+          x: pos.x,
+          y: pos.y,
+          alignX: pos.alignX,
+          alignY: pos.alignY,
+          color: palette.labelText,
+          bg: palette.labelBg,
+          fontSizePx: 11,
+        });
+      }
+    }
+
+    // 8. Crosshair hovered coordinates readout (rendered via GPU glyph atlas)
+    const activePointer = effectiveSnap
+      ? { x: effectiveSnap.screenX, y: effectiveSnap.screenY }
+      : pointerScreen;
+    const pointerWorld = effectiveSnap
+      ? { x: effectiveSnap.x, y: effectiveSnap.y }
+      : pointerScreen
+        ? screenToWorld(pointerScreen.x, pointerScreen.y, transform)
+        : null;
+
+    if (showCrosshair && activePointer && pointerWorld && !effectiveSnap) {
+      const isPolar = coordSystem === "polar";
+      const pos = clampCalloutPos(
+        activePointer.x,
+        activePointer.y,
+        width,
+        height,
+        true,
+        isPolar ? 165 : 115,
+      );
+      const chText = isPolar
+        ? formatDualCoords(pointerWorld.x, pointerWorld.y, angleUnit)
+        : `(${formatValue(pointerWorld.x, 2)}, ${formatValue(pointerWorld.y, 2)})`;
+      labels.push({
+        text: chText,
+        x: pos.x,
+        y: pos.y,
+        alignX: pos.alignX,
+        alignY: pos.alignY,
+        color: palette.labelText,
+        bg: palette.labelBg,
+        fontSizePx: 11,
+      });
+    }
+
+    const scene: PlotSceneData = {
+      transform,
+      coordSystem,
+      angleUnit,
+      axisLayout,
+      theme: palette,
+      showCrosshair,
+      pointerScreen: activePointer,
+      pointerWorld,
+      snapHit: effectiveSnap,
+      heatmap: fieldSceneData.heatmap,
+      integralTriangles,
+      strokes,
+      markers,
+      labels,
+    };
+
+    plot.renderScene(scene);
+  }, [
+    canvasSize,
+    transform,
+    coordSystem,
+    angleUnit,
+    axisLayout,
+    palette,
+    themeMode,
+    showCrosshair,
+    pointerScreen,
+    snapping.enabled,
+    snapping.showCoords,
+    mode,
+    snapHit,
+    fieldSceneData,
+    activeVisualizations,
+    visualizations,
+    realFunctions,
+    polarFunctions,
+    compiled.realMap,
+    compiled.polarMap,
+    compiled.paramMap,
+    tangents,
+    tangentResults,
+    integrals,
+    integralResults,
+    pendingIntegral,
+    polarTangents,
+    polarTangentResults,
+    polarIntegrals,
+    polarIntegralResults,
+    pendingPolarIntegral,
+    extremaItems,
+    extremaResults,
+    rootItems,
+    rootResults,
+    intersectionItems,
+    intersectionResults,
+  ]);
+
+  // Pointer hit-testing for existing draggable handles (works in ANY mode)
+  const hitTestHandle = useCallback(
+    (sx: number, sy: number): DragState | null => {
+      const hitRadius = 13;
+      let bestDist = hitRadius;
+      let best: DragState | null = null;
+
+      if (coordSystem === "polar") {
+        for (const tan of polarTangents) {
+          if (!tan.enabled) continue;
+          const fnItem = polarFunctions.find((f) => f.id === tan.functionId);
+          const c = compiled.polarMap.get(tan.functionId);
+          if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
+          const r = c.evaluator(toRadians(tan.theta, angleUnit));
+          if (!Number.isFinite(r)) continue;
+          const pt = polarToCartesian(r, tan.theta, angleUnit);
+          const p = worldToScreen(pt.x, pt.y, transform);
+          const d = Math.hypot(p.x - sx, p.y - sy);
+          if (d < bestDist) {
+            bestDist = d;
+            best = {
+              kind: "polarTangent",
+              pointerId: -1,
+              tangentId: tan.id,
+              functionId: tan.functionId,
+              lastAngle: tan.theta,
+            };
+          }
+        }
+
+        for (const item of polarIntegrals) {
+          if (!item.enabled) continue;
+          const fnItem = polarFunctions.find((f) => f.id === item.functionId);
+          const c = compiled.polarMap.get(item.functionId);
+          if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
+          for (const end of ["a", "b"] as const) {
+            const angle = item[end];
+            const r = c.evaluator(toRadians(angle, angleUnit));
+            if (!Number.isFinite(r)) continue;
+            const pt = polarToCartesian(r, angle, angleUnit);
+            const p = worldToScreen(pt.x, pt.y, transform);
+            const d = Math.hypot(p.x - sx, p.y - sy);
+            if (d < bestDist) {
+              bestDist = d;
+              best = {
+                kind: "polarIntegral",
+                pointerId: -1,
+                integralId: item.id,
+                functionId: item.functionId,
+                end,
+                lastAngle: angle,
+              };
+            }
+          }
+        }
+        return best;
+      }
+
+      for (const tan of tangents) {
+        if (!tan.enabled) continue;
+        const fnItem = realFunctions.find((f) => f.id === tan.functionId);
+        const c = compiled.realMap.get(tan.functionId);
+        if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
+        const y = c.evaluator(tan.x);
+        if (!Number.isFinite(y)) continue;
+        const p = worldToScreen(tan.x, y, transform);
+        const d = Math.hypot(p.x - sx, p.y - sy);
+        if (d < bestDist) {
+          bestDist = d;
+          best = {
+            kind: "tangent",
+            pointerId: -1,
+            tangentId: tan.id,
+            functionId: tan.functionId,
+          };
+        }
+      }
+
+      for (const item of integrals) {
+        if (!item.enabled) continue;
+        const fnItem = realFunctions.find((f) => f.id === item.functionId);
+        const c = compiled.realMap.get(item.functionId);
+        if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
+
+        for (const end of ["a", "b"] as const) {
+          const xVal = item[end];
+          const yVal = c.evaluator(xVal);
+          if (!Number.isFinite(yVal)) continue;
+          const p = worldToScreen(xVal, yVal, transform);
+          const d = Math.hypot(p.x - sx, p.y - sy);
+          if (d < bestDist) {
+            bestDist = d;
+            best = {
+              kind: "integral",
+              pointerId: -1,
+              integralId: item.id,
+              functionId: item.functionId,
+              end,
+            };
+          }
+        }
+      }
+
+      return best;
+    },
+    [
+      coordSystem,
+      angleUnit,
+      tangents,
+      integrals,
+      realFunctions,
+      compiled.realMap,
+      polarTangents,
+      polarIntegrals,
+      polarFunctions,
+      compiled.polarMap,
+      transform,
+    ],
+  );
+
+  const getLocalPos = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    const pos = getLocalPos(e);
+    pointerDownPosRef.current = pos;
+    setPointerScreen(pos);
+
+    // 1. Always allow directly dragging existing tangent/integral handles
+    const handleHit = hitTestHandle(pos.x, pos.y);
+    if (handleHit) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragRef.current = { ...handleHit, pointerId: e.pointerId };
+      return;
+    }
+
+    // 2. Otherwise start pan drag (in Tangent/Integral mode, short click without dragging places handle)
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = {
+      kind: "pan",
+      pointerId: e.pointerId,
+      startX: pos.x,
+      startY: pos.y,
+      startOffsetX: transform.offsetX,
+      startOffsetY: transform.offsetY,
+    };
+  };
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const pos = getLocalPos(e);
+    setPointerScreen(pos);
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+
+    if (drag.kind === "pan") {
+      const dx = pos.x - drag.startX;
+      const dy = pos.y - drag.startY;
+      setTransform((prev) => ({
+        ...prev,
+        offsetX: drag.startOffsetX + dx,
+        offsetY: drag.startOffsetY + dy,
+      }));
+    } else if (drag.kind === "tangent") {
+      const wx = screenToWorld(pos.x, pos.y, transform).x;
+      setTangents((prev) =>
+        prev.map((t) => (t.id === drag.tangentId ? { ...t, x: wx } : t)),
+      );
+    } else if (drag.kind === "integral") {
+      const wx = screenToWorld(pos.x, pos.y, transform).x;
+      setIntegrals((prev) =>
+        prev.map((item) =>
+          item.id === drag.integralId ? { ...item, [drag.end]: wx } : item,
+        ),
+      );
+    } else if (drag.kind === "polarTangent") {
+      const w = screenToWorld(pos.x, pos.y, transform);
+      const raw = normalizeAngle(
+        fromRadians(Math.atan2(w.y, w.x), angleUnit),
+        angleUnit,
+      );
+      const nextAngle = unwrapAngleNear(raw, drag.lastAngle, angleUnit);
+      dragRef.current = { ...drag, lastAngle: nextAngle };
+      setPolarTangents((prev) =>
+        prev.map((t) =>
+          t.id === drag.tangentId ? { ...t, theta: nextAngle } : t,
+        ),
+      );
+    } else if (drag.kind === "polarIntegral") {
+      const w = screenToWorld(pos.x, pos.y, transform);
+      const raw = normalizeAngle(
+        fromRadians(Math.atan2(w.y, w.x), angleUnit),
+        angleUnit,
+      );
+      const nextAngle = unwrapAngleNear(raw, drag.lastAngle, angleUnit);
+      dragRef.current = { ...drag, lastAngle: nextAngle };
+      setPolarIntegrals((prev) =>
+        prev.map((item) =>
+          item.id === drag.integralId
+            ? { ...item, [drag.end]: nextAngle }
+            : item,
+        ),
+      );
+    }
+  };
+
+  const handlePointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const pos = getLocalPos(e);
+    const drag = dragRef.current;
+    const downPos = pointerDownPosRef.current;
+    dragRef.current = null;
+    pointerDownPosRef.current = null;
+
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
+    if (!drag || drag.kind !== "pan" || !downPos) return;
+    const movedPx = Math.hypot(pos.x - downPos.x, pos.y - downPos.y);
+    if (movedPx > 5) return;
+
+    // Short click in Polar mode
+    if (coordSystem === "polar") {
+      if (mode === "tangent") {
+        const hit = findClosestPolarSnapPoint(
+          eligiblePolarCurves,
+          pos.x,
+          pos.y,
+          angleUnit,
+          transform,
+          Math.max(snapping.thresholdPx, 32),
+        );
+        if (hit && hit.theta !== undefined) {
+          const newId = nextId("ptan", idCounterRef);
+          setPolarTangents((prev) => [
+            ...prev,
+            {
+              id: newId,
+              functionId: hit.functionId,
+              theta: hit.theta!,
+              enabled: true,
+              showLine: true,
+              showCoords: true,
+              showDerivative: true,
+            },
+          ]);
+        }
+      } else if (mode === "integral") {
+        if (!pendingPolarIntegral) {
+          const hit = findClosestPolarSnapPoint(
+            eligiblePolarCurves,
+            pos.x,
+            pos.y,
+            angleUnit,
+            transform,
+            Math.max(snapping.thresholdPx, 32),
+          );
+          if (hit && hit.theta !== undefined) {
+            setPendingPolarIntegral({
+              functionId: hit.functionId,
+              a: hit.theta,
+            });
+          }
+        } else {
+          const hit = findClosestPolarSnapPoint(
+            eligiblePolarCurves.filter(
+              (c) => c.id === pendingPolarIntegral.functionId,
+            ),
+            pos.x,
+            pos.y,
+            angleUnit,
+            transform,
+            Math.max(snapping.thresholdPx, 36),
+          );
+          const w = screenToWorld(pos.x, pos.y, transform);
+          const rawB = normalizeAngle(
+            fromRadians(Math.atan2(w.y, w.x), angleUnit),
+            angleUnit,
+          );
+          const b = unwrapAngleNear(
+            hit && hit.theta !== undefined ? hit.theta : rawB,
+            pendingPolarIntegral.a,
+            angleUnit,
+          );
+          const newId = nextId("pint", idCounterRef);
+          setPolarIntegrals((prev) => [
+            ...prev,
+            {
+              id: newId,
+              functionId: pendingPolarIntegral.functionId,
+              a: pendingPolarIntegral.a,
+              b,
+              enabled: true,
+              showArea: true,
+              showBoundary: true,
+            },
+          ]);
+          setPendingPolarIntegral(null);
+        }
+      }
+      return;
+    }
+
+    // Short click in Tangent or Integral mode (Cartesian)
+    if (mode === "tangent") {
+      const hit = findClosestSnapPoint(
+        eligibleRealEvaluators,
+        pos.x,
+        pos.y,
+        transform,
+        Math.max(snapping.thresholdPx, 32),
+      );
+      if (hit) {
+        const newId = nextId("tan", idCounterRef);
+        setTangents((prev) => [
+          ...prev,
+          {
+            id: newId,
+            functionId: hit.functionId,
+            x: hit.x,
+            enabled: true,
+            showLine: true,
+            showCoords: true,
+            showDerivative: true,
+          },
+        ]);
+      }
+    } else if (mode === "integral") {
+      if (!pendingIntegral) {
+        const hit = findClosestSnapPoint(
+          eligibleRealEvaluators,
+          pos.x,
+          pos.y,
+          transform,
+          Math.max(snapping.thresholdPx, 32),
+        );
+        if (hit) {
+          setPendingIntegral({ functionId: hit.functionId, a: hit.x });
+        }
+      } else {
+        const hit = findClosestSnapPoint(
+          eligibleRealEvaluators.filter(
+            (f) => f.id === pendingIntegral.functionId,
+          ),
+          pos.x,
+          pos.y,
+          transform,
+          Math.max(snapping.thresholdPx, 36),
+        );
+        const b = hit ? hit.x : screenToWorld(pos.x, pos.y, transform).x;
+        const newId = nextId("int", idCounterRef);
+        setIntegrals((prev) => [
+          ...prev,
+          {
+            id: newId,
+            functionId: pendingIntegral.functionId,
+            a: pendingIntegral.a,
+            b,
+            enabled: true,
+            showSigned: true,
+            showArea: true,
+          },
+        ]);
+        setPendingIntegral(null);
+      }
+    } else if (mode === "extremum") {
+      const hit = findClosestSnapPoint(
+        eligibleRealEvaluators,
+        pos.x,
+        pos.y,
+        transform,
+        Math.max(snapping.thresholdPx, 32),
+      );
+      if (hit) {
+        setExtremaItems((prev) => {
+          const existing = prev.find((x) => x.functionId === hit.functionId);
+          if (existing) {
+            return prev.map((x) =>
+              x.functionId === hit.functionId ? { ...x, enabled: true } : x,
+            );
+          }
+          return [
+            ...prev,
+            {
+              id: nextId("ext", idCounterRef),
+              functionId: hit.functionId,
+              enabled: true,
+              showCoords: true,
+            },
+          ];
+        });
+      }
+    } else if (mode === "root") {
+      const hit = findClosestSnapPoint(
+        eligibleRealEvaluators,
+        pos.x,
+        pos.y,
+        transform,
+        Math.max(snapping.thresholdPx, 32),
+      );
+      if (hit) {
+        setRootItems((prev) => {
+          const existing = prev.find((x) => x.functionId === hit.functionId);
+          if (existing) {
+            return prev.map((x) =>
+              x.functionId === hit.functionId ? { ...x, enabled: true } : x,
+            );
+          }
+          return [
+            ...prev,
+            {
+              id: nextId("root", idCounterRef),
+              functionId: hit.functionId,
+              enabled: true,
+              showCoords: true,
+            },
+          ];
+        });
+      }
+    } else if (mode === "intersect") {
+      const hit = findClosestSnapPoint(
+        eligibleRealEvaluators,
+        pos.x,
+        pos.y,
+        transform,
+        Math.max(snapping.thresholdPx, 32),
+      );
+      if (!hit) return;
+      if (!pendingIntersectFnId) {
+        setPendingIntersectFnId(hit.functionId);
+      } else if (hit.functionId !== pendingIntersectFnId) {
+        const fnA = pendingIntersectFnId;
+        const fnB = hit.functionId;
+        setIntersectionItems((prev) => {
+          const existing = prev.find(
+            (x) =>
+              (x.functionIdA === fnA && x.functionIdB === fnB) ||
+              (x.functionIdA === fnB && x.functionIdB === fnA),
+          );
+          if (existing) {
+            return prev.map((x) =>
+              x.id === existing.id ? { ...x, enabled: true } : x,
+            );
+          }
+          return [
+            ...prev,
+            {
+              id: nextId("ix", idCounterRef),
+              functionIdA: fnA,
+              functionIdB: fnB,
+              enabled: true,
+              showCoords: true,
+            },
+          ];
+        });
+        setPendingIntersectFnId(null);
+      }
+    }
+  };
+
+  const handlePointerLeave = () => {
+    if (!dragRef.current) {
+      setPointerScreen(null);
+    }
+  };
+
+  // Attach non-passive native wheel listener so preventDefault() never throws
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const zoomFactor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      setTransform((prev) => zoomAtPoint(prev, x, y, zoomFactor));
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, []);
+
+  const handleResetView = () => {
+    const base = makeDefaultTransform(canvasSize.width, canvasSize.height);
+    if (coordSystem === "polar") {
+      setTransform({
+        ...base,
+        offsetX: canvasSize.width * 0.5,
+        offsetY: canvasSize.height * 0.5,
+      });
+    } else {
+      setTransform(base);
+    }
+  };
+
+  const handleCoordSystemChange = (next: CoordinateSystem) => {
+    if (next === coordSystem) return;
+    setCoordSystem(next);
+    setPendingIntegral(null);
+    setPendingPolarIntegral(null);
+    setPendingIntersectFnId(null);
+    if (
+      next === "polar" &&
+      (mode === "extremum" || mode === "root" || mode === "intersect")
+    ) {
+      setMode("pan");
+    }
+  };
+
+  const handleAngleUnitChange = (next: AngleUnit) => {
+    if (next === angleUnit) return;
+    const prev = angleUnit;
+    setAngleUnit(next);
+    setPolarVisualizations((list) =>
+      list.map((item) =>
+        item.kind === "polar"
+          ? {
+              ...item,
+              thetaMin: convertAngle(item.thetaMin, prev, next),
+              thetaMax: convertAngle(item.thetaMax, prev, next),
+            }
+          : item,
+      ),
+    );
+    setPolarTangents((list) =>
+      list.map((t) => ({ ...t, theta: convertAngle(t.theta, prev, next) })),
+    );
+    setPolarIntegrals((list) =>
+      list.map((i) => ({
+        ...i,
+        a: convertAngle(i.a, prev, next),
+        b: convertAngle(i.b, prev, next),
+      })),
+    );
+    setPendingPolarIntegral((p) =>
+      p ? { ...p, a: convertAngle(p.a, prev, next) } : null,
+    );
+  };
+
+  const handleModeChange = (next: InteractionMode) => {
+    setMode(next);
+    if (next !== "integral") {
+      setPendingIntegral(null);
+      setPendingPolarIntegral(null);
+    }
+    if (next !== "intersect") {
+      setPendingIntersectFnId(null);
+    }
+  };
+
+  // Add visualization helpers (compute color & name inside updater so rapid adds stay distinct)
+  const addVisualization = (kind: VisualizationItem["kind"]) => {
+    const id = nextId(kind.slice(0, 3), idCounterRef);
+    setVisualizations((prev) => {
+      const color =
+        DEFAULT_CURVE_COLORS[prev.length % DEFAULT_CURVE_COLORS.length];
+      if (kind === "function") {
+        const fnCount = prev.filter((v) => v.kind === "function").length;
+        const name = FUNCTION_NAMES[fnCount % FUNCTION_NAMES.length] ?? "f";
+        const exprs = [
+          "cos(x)",
+          "x^3 - 3*x",
+          "exp(-x^2)",
+          "abs(x) - 1",
+          "1 / x",
+        ];
+        const item: RealFunctionItem = {
+          id,
+          kind: "function",
+          name,
+          expression: exprs[fnCount % exprs.length],
+          color,
+          visible: true,
+        };
+        return [...prev, item];
+      }
+      if (kind === "parametric") {
+        const item: ParametricCurveItem = {
+          id,
+          kind: "parametric",
+          name: "γ",
+          xExpr: "3 * cos(t)",
+          yExpr: "2 * sin(2 * t)",
+          tMin: 0,
+          tMax: 6.283,
+          samples: 400,
+          color,
+          visible: true,
+        };
+        return [...prev, item];
+      }
+      if (kind === "contour") {
+        const item: ContourPlotItem = {
+          id,
+          kind: "contour",
+          name: "C",
+          expression: "sin(x) * cos(y)",
+          levels: 10,
+          lineWidth: 2,
+          color,
+          visible: true,
+        };
+        return [...prev, item];
+      }
+      if (kind === "quiver") {
+        const item: QuiverFieldItem = {
+          id,
+          kind: "quiver",
+          name: "V",
+          pExpr: "-y",
+          qExpr: "x",
+          density: 14,
+          scale: 0.9,
+          colorByMagnitude: true,
+          color,
+          visible: true,
+        };
+        return [...prev, item];
+      }
+      const item: HeatmapItem = {
+        id,
+        kind: "heatmap",
+        name: "H",
+        expression: "sin(x) * cos(y) * exp(-0.08 * (x^2 + y^2))",
+        colormap: "viridis",
+        opacity: 0.55,
+        color,
+        visible: true,
+      };
+      return [...prev, item];
+    });
+  };
+
+  const updateVis = (id: string, patch: Partial<VisualizationItem>) => {
+    setVisualizations((prev) =>
+      prev.map((item) =>
+        item.id === id ? ({ ...item, ...patch } as VisualizationItem) : item,
+      ),
+    );
+  };
+
+  const removeVis = (id: string) => {
+    setVisualizations((prev) => prev.filter((item) => item.id !== id));
+    setTangents((prev) => prev.filter((t) => t.functionId !== id));
+    setIntegrals((prev) => prev.filter((i) => i.functionId !== id));
+    setExtremaItems((prev) => prev.filter((x) => x.functionId !== id));
+    setRootItems((prev) => prev.filter((x) => x.functionId !== id));
+    setIntersectionItems((prev) =>
+      prev.filter((x) => x.functionIdA !== id && x.functionIdB !== id),
+    );
+    if (pendingIntegral?.functionId === id) setPendingIntegral(null);
+    if (pendingIntersectFnId === id) setPendingIntersectFnId(null);
+  };
+
+  const addTangentForFn = (functionId: string) => {
+    const centerX = screenToWorld(
+      canvasSize.width * 0.5,
+      canvasSize.height * 0.5,
+      transform,
+    ).x;
+    setTangents((prev) => [
+      ...prev,
+      {
+        id: nextId("tan", idCounterRef),
+        functionId,
+        x: Number(centerX.toFixed(2)),
+        enabled: true,
+        showLine: true,
+        showCoords: true,
+        showDerivative: true,
+      },
+    ]);
+  };
+
+  const addIntegralForFn = (functionId: string) => {
+    const centerX = screenToWorld(
+      canvasSize.width * 0.5,
+      canvasSize.height * 0.5,
+      transform,
+    ).x;
+    setIntegrals((prev) => [
+      ...prev,
+      {
+        id: nextId("int", idCounterRef),
+        functionId,
+        a: Number((centerX - 1).toFixed(2)),
+        b: Number((centerX + 1.5).toFixed(2)),
+        enabled: true,
+        showSigned: true,
+        showArea: true,
+      },
+    ]);
+  };
+
+  const addPolarVis = (kind: PolarVisualizationItem["kind"]) => {
+    const id = nextId(kind.slice(0, 3), idCounterRef);
+    setPolarVisualizations((prev) => {
+      const color =
+        DEFAULT_CURVE_COLORS[prev.length % DEFAULT_CURVE_COLORS.length];
+      if (kind === "polar") {
+        const count = prev.filter((v) => v.kind === "polar").length;
+        const exprs = [
+          "1.5 + sin(2 * theta)",
+          "0.35 * theta",
+          "2.2 * sin(4 * theta)",
+          "1.8 * cos(2 * theta)",
+          "sec(theta)",
+        ];
+        const maxAngle = angleUnit === "deg" ? 360 : Math.PI * 2;
+        const item: PolarFunctionItem = {
+          id,
+          kind: "polar",
+          name: `r${count + 1}`,
+          expression: exprs[count % exprs.length],
+          thetaMin: 0,
+          thetaMax: maxAngle,
+          color,
+          visible: true,
+        };
+        return [...prev, item];
+      }
+      if (kind === "parametric") {
+        return [
+          ...prev,
+          {
+            id,
+            kind: "parametric",
+            name: "γ",
+            xExpr: "3 * cos(t)",
+            yExpr: "2 * sin(2 * t)",
+            tMin: 0,
+            tMax: 6.283,
+            samples: 400,
+            color,
+            visible: true,
+          },
+        ];
+      }
+      if (kind === "contour") {
+        return [
+          ...prev,
+          {
+            id,
+            kind: "contour",
+            name: "C",
+            expression: "sin(x) * cos(y)",
+            levels: 10,
+            lineWidth: 2,
+            color,
+            visible: true,
+          },
+        ];
+      }
+      if (kind === "quiver") {
+        return [
+          ...prev,
+          {
+            id,
+            kind: "quiver",
+            name: "V",
+            pExpr: "-y",
+            qExpr: "x",
+            density: 14,
+            scale: 0.9,
+            colorByMagnitude: true,
+            color,
+            visible: true,
+          },
+        ];
+      }
+      return [
+        ...prev,
+        {
+          id,
+          kind: "heatmap",
+          name: "H",
+          expression: "sin(x) * cos(y) * exp(-0.08 * (x^2 + y^2))",
+          colormap: "viridis",
+          opacity: 0.55,
+          color,
+          visible: true,
+        },
+      ];
+    });
+  };
+
+  const updatePolarVis = (
+    id: string,
+    patch: Partial<PolarVisualizationItem>,
+  ) => {
+    setPolarVisualizations((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? ({ ...item, ...patch } as PolarVisualizationItem)
+          : item,
+      ),
+    );
+  };
+
+  const removePolarVis = (id: string) => {
+    setPolarVisualizations((prev) => prev.filter((item) => item.id !== id));
+    setPolarTangents((prev) => prev.filter((t) => t.functionId !== id));
+    setPolarIntegrals((prev) => prev.filter((i) => i.functionId !== id));
+    if (pendingPolarIntegral?.functionId === id) setPendingPolarIntegral(null);
+  };
+
+  const addPolarTangentForFn = (functionId: string) => {
+    const theta = angleUnit === "deg" ? 30 : 0.52;
+    setPolarTangents((prev) => [
+      ...prev,
+      {
+        id: nextId("ptan", idCounterRef),
+        functionId,
+        theta,
+        enabled: true,
+        showLine: true,
+        showCoords: true,
+        showDerivative: true,
+      },
+    ]);
+  };
+
+  const addPolarIntegralForFn = (functionId: string) => {
+    const a = 0;
+    const b = angleUnit === "deg" ? 90 : Math.PI / 2;
+    setPolarIntegrals((prev) => [
+      ...prev,
+      {
+        id: nextId("pint", idCounterRef),
+        functionId,
+        a,
+        b,
+        enabled: true,
+        showArea: true,
+        showBoundary: true,
+      },
+    ]);
+  };
+
+  const cursorClass =
+    mode === "pan" ? "cursor-grab active:cursor-grabbing" : "cursor-crosshair";
+
+  const pendingFn = pendingIntegral
+    ? realFunctions.find((f) => f.id === pendingIntegral.functionId)
+    : null;
+  const pendingPolarFn = pendingPolarIntegral
+    ? polarFunctions.find((f) => f.id === pendingPolarIntegral.functionId)
+    : null;
+  const pendingIntersectFn = pendingIntersectFnId
+    ? realFunctions.find((f) => f.id === pendingIntersectFnId)
+    : null;
+
+  return (
+    <main className="flex flex-1 min-h-0 w-full flex-col overflow-hidden bg-primary text-text">
+      {/* Compact single-row toolbar */}
+      <div className="flex items-center justify-between gap-2 border-b border-text/15 px-3 py-2 overflow-x-auto dark:border-white/15 shrink-0">
+        <div className="flex items-center gap-3 shrink-0">
+          <h1 className="text-sm font-semibold tracking-tight whitespace-nowrap shrink-0">
+            Graphing calculator
+          </h1>
+
+          {/* Coordinate system toggle */}
+          <div
+            role="group"
+            aria-label="Coordinate system"
+            className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
+          >
+            {(
+              [
+                { id: "cartesian", label: "Cartesian" },
+                { id: "polar", label: "Polar" },
+              ] as const
+            ).map((item) => {
+              const active = coordSystem === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleCoordSystemChange(item.id)}
+                  aria-pressed={active}
+                  className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
+                    active
+                      ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                      : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Interaction mode segmented buttons */}
+          <div
+            role="group"
+            aria-label="Interaction mode"
+            className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
+          >
+            {(
+              [
+                {
+                  id: "pan",
+                  label: "Pan",
+                  title: "Pan viewport and drag handles",
+                  polar: true,
+                },
+                {
+                  id: "tangent",
+                  label: "Tangent",
+                  title: "Click a curve to add a tangent line",
+                  polar: true,
+                },
+                {
+                  id: "integral",
+                  label: coordSystem === "polar" ? "Sector" : "Integral",
+                  title:
+                    coordSystem === "polar"
+                      ? "Click two angles on an r(θ) curve to shade a sector area"
+                      : "Click two points on a curve for a definite integral",
+                  polar: true,
+                },
+                {
+                  id: "extremum",
+                  label: "Extrema",
+                  title: "Click a curve to mark local minima and maxima",
+                  polar: false,
+                },
+                {
+                  id: "root",
+                  label: "Roots",
+                  title: "Click a curve to mark roots f(x) = 0",
+                  polar: false,
+                },
+                {
+                  id: "intersect",
+                  label: "Intersect",
+                  title: "Click two curves consecutively to mark intersections",
+                  polar: false,
+                },
+              ] as const
+            )
+              .filter((item) => coordSystem === "cartesian" || item.polar)
+              .map((item) => {
+                const active = mode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    title={item.title}
+                    onClick={() => handleModeChange(item.id)}
+                    aria-pressed={active}
+                    className={`px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
+                      active
+                        ? "bg-secondary text-white"
+                        : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+          </div>
+
+          {/* Axis layout toggle (Cartesian) or Angle unit toggle (Polar) */}
+          {coordSystem === "cartesian" ? (
+            <div
+              role="group"
+              aria-label="Axis layout"
+              className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
+            >
+              {(
+                [
+                  { id: "cross", label: "Cross-axis" },
+                  { id: "border", label: "Border-axis" },
+                ] as const
+              ).map((item) => {
+                const active = axisLayout === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setAxisLayout(item.id)}
+                    aria-pressed={active}
+                    className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
+                      active
+                        ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                        : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div
+              role="group"
+              aria-label="Angle unit"
+              className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
+            >
+              {(
+                [
+                  { id: "rad", label: "Rad" },
+                  { id: "deg", label: "Deg" },
+                ] as const
+              ).map((item) => {
+                const active = angleUnit === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleAngleUnitChange(item.id)}
+                    aria-pressed={active}
+                    className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
+                      active
+                        ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                        : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowCrosshair((v) => !v)}
+            aria-pressed={showCrosshair}
+            className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 rounded-sm border transition-colors focus-visible:outline-2 focus-visible:outline-secondary ${
+              showCrosshair
+                ? "border-secondary text-secondary bg-secondary/10 dark:border-indigo-400/60 dark:text-indigo-200 dark:bg-indigo-500/20"
+                : "border-text/20 text-text/75 hover:bg-text/5 dark:border-white/20 dark:hover:bg-white/10"
+            }`}
+          >
+            Crosshair
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setSnapping((prev) => ({ ...prev, enabled: !prev.enabled }))
+            }
+            aria-pressed={snapping.enabled}
+            className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 rounded-sm border transition-colors focus-visible:outline-2 focus-visible:outline-secondary ${
+              snapping.enabled
+                ? "border-secondary text-secondary bg-secondary/10 dark:border-indigo-400/60 dark:text-indigo-200 dark:bg-indigo-500/20"
+                : "border-text/20 text-text/75 hover:bg-text/5 dark:border-white/20 dark:hover:bg-white/10"
+            }`}
+          >
+            Snap
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleResetView}
+            className="px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 rounded-sm border border-text/20 text-text/85 hover:bg-text/5 dark:border-white/20 dark:hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-secondary"
+          >
+            Reset view
+          </button>
+          <button
+            type="button"
+            onClick={() => setPanelOpen((v) => !v)}
+            aria-expanded={panelOpen}
+            className="lg:hidden px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 rounded-sm border border-text/20 text-text/85 hover:bg-text/5 dark:border-white/20 focus-visible:outline-2 focus-visible:outline-secondary"
+          >
+            {panelOpen ? "Hide panel" : "Controls"}
+          </button>
+        </div>
+      </div>
+
+      {/* Main two-zone sandbox: GPU stage + Control Deck */}
+      <div className="flex flex-1 min-h-0 w-full flex-col lg:flex-row overflow-hidden">
+        {/* Single-canvas GPU plot viewport */}
+        <section
+          aria-label="Interactive graph viewport"
+          className="relative flex-1 min-h-80 min-w-0 bg-primary overflow-hidden"
+        >
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onPointerLeave={handlePointerLeave}
+            className={`block h-full w-full touch-none select-none ${cursorClass}`}
+          />
+
+          {/* Subtle mode cue at top-left only when placing analysis tools */}
+          {mode !== "pan" && (
+            <div className="pointer-events-none absolute top-2.5 left-2.5 bg-primary/90 border border-text/15 dark:border-white/15 px-2.5 py-1 text-xs text-text/90">
+              {coordSystem === "polar"
+                ? mode === "tangent"
+                  ? "Click an r(θ) curve to add a polar tangent point."
+                  : pendingPolarIntegral
+                    ? `Click a second angle on ${pendingPolarFn?.name ?? "curve"} to set θ₂ (θ₁ = ${formatAngle(pendingPolarIntegral.a, angleUnit)}).`
+                    : "Click an r(θ) curve to place the first sector angle (θ₁)."
+                : mode === "tangent"
+                  ? "Click a function curve to add a tangent point."
+                  : mode === "extremum"
+                    ? "Click a function curve to show its local extrema."
+                    : mode === "root"
+                      ? "Click a function curve to show its roots."
+                      : mode === "intersect"
+                        ? pendingIntersectFn
+                          ? `Selected ${pendingIntersectFn.name}. Click a second function curve to find intersections.`
+                          : "Click the first function curve to find intersections."
+                        : pendingIntegral
+                          ? `Click a second point on ${pendingFn?.name ?? "curve"} to set b (a = ${formatValue(pendingIntegral.a, 2)}).`
+                          : "Click a function curve to place the first integral bound (a)."}
+            </div>
+          )}
+
+          {backendError && (
+            <div
+              role="alert"
+              className="absolute inset-x-4 top-4 border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+            >
+              {backendError}
+            </div>
+          )}
+        </section>
+
+        {/* Scrollable Control Deck */}
+        {panelOpen && (
+          <aside
+            aria-label="Graph controls"
+            className="w-full lg:w-95 xl:w-05 max-h-[46vh] lg:max-h-none shrink-0 overflow-y-auto border-t lg:border-t-0 lg:border-l border-text/15 dark:border-white/15 bg-black/1.5 dark:bg-white/2"
+          >
+            {coordSystem === "polar" ? (
+              <PolarControlsPanel
+                angleUnit={angleUnit}
+                visualizations={polarVisualizations}
+                polarFunctions={polarFunctions}
+                tangents={polarTangents}
+                integrals={polarIntegrals}
+                visibleHeatmapIds={visibleHeatmapIds}
+                polarCompiledMap={compiled.polarMap}
+                paramCompiledMap={compiled.paramMap}
+                scalarCompiledMap={compiled.scalarMap}
+                quiverCompiledMap={compiled.quiverMap}
+                tangentResults={polarTangentResults}
+                integralResults={polarIntegralResults}
+                onAddVis={addPolarVis}
+                onUpdateVis={updatePolarVis}
+                onRemoveVis={removePolarVis}
+                onAddTangent={addPolarTangentForFn}
+                onUpdateTangent={(id, patch) =>
+                  setPolarTangents((prev) =>
+                    prev.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+                  )
+                }
+                onRemoveTangent={(id) =>
+                  setPolarTangents((prev) => prev.filter((t) => t.id !== id))
+                }
+                onAddIntegral={addPolarIntegralForFn}
+                onUpdateIntegral={(id, patch) =>
+                  setPolarIntegrals((prev) =>
+                    prev.map((i) => (i.id === id ? { ...i, ...patch } : i)),
+                  )
+                }
+                onRemoveIntegral={(id) =>
+                  setPolarIntegrals((prev) => prev.filter((i) => i.id !== id))
+                }
+              />
+            ) : (
+              <>
+                {/* Section: Visualizations */}
+                <div className="border-b border-text/12 dark:border-white/12 p-3.5">
+                  <div className="flex items-center justify-between gap-2 mb-2.5">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
+                      Visualizations
+                    </h2>
+                    <span className="text-[11px] text-text/50 tabular-nums">
+                      {visualizations.length}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5 mb-3">
+                    {(
+                      [
+                        "function",
+                        "parametric",
+                        "contour",
+                        "quiver",
+                        "heatmap",
+                      ] as const
+                    ).map((kind) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        onClick={() => addVisualization(kind)}
+                        className="px-2 py-1 text-[11px] font-medium border border-text/20 dark:border-white/20 rounded-sm hover:bg-text/5 dark:hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-secondary whitespace-nowrap text-center"
+                      >
+                        + {KIND_LABELS[kind]}
+                      </button>
+                    ))}
+                  </div>
+
+                  {visualizations.length === 0 && (
+                    <p className="text-xs text-text/55">
+                      No visualizations yet. Add a function, curve, or field
+                      above.
+                    </p>
+                  )}
+
+                  <div className="divide-y divide-text/10 dark:divide-white/10">
+                    {visualizations.map((item) => {
+                      const isHiddenHeatmap =
+                        item.kind === "heatmap" &&
+                        item.visible &&
+                        visibleHeatmapIds[0] !== item.id;
+
+                      return (
+                        <div
+                          key={item.id}
+                          className="py-3 first:pt-1 last:pb-0 space-y-2"
+                        >
+                          {/* Header row: color picker, name, kind, visibility, delete */}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <label className="relative flex items-center cursor-pointer shrink-0">
+                                <span className="sr-only">
+                                  Color for {item.name}
+                                </span>
+                                <input
+                                  type="color"
+                                  value={item.color}
+                                  onChange={(e) =>
+                                    updateVis(item.id, {
+                                      color: e.target.value,
+                                    })
+                                  }
+                                  className="h-5 w-5 cursor-pointer rounded-sm border border-text/20 bg-transparent p-0"
+                                />
+                              </label>
+                              <span className="text-xs font-semibold truncate">
+                                {item.kind === "function"
+                                  ? `${item.name}(x)`
+                                  : item.kind === "parametric"
+                                    ? `${item.name}(t)`
+                                    : item.kind === "quiver"
+                                      ? `${item.name}(x, y)`
+                                      : `${item.name}(x, y)`}
+                              </span>
+                              <span className="text-[11px] text-text/55">
+                                {KIND_LABELS[item.kind]}
+                              </span>
+                              {isHiddenHeatmap && (
+                                <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                                  obscured
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateVis(item.id, { visible: !item.visible })
+                                }
+                                aria-pressed={item.visible}
+                                className="px-1.5 py-0.5 text-[11px] border border-text/15 dark:border-white/15 rounded-sm text-text/75 hover:bg-text/5 focus-visible:outline-2 focus-visible:outline-secondary"
+                              >
+                                {item.visible ? "Hide" : "Show"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeVis(item.id)}
+                                aria-label={`Remove ${item.name}`}
+                                className="px-1.5 py-0.5 text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400 focus-visible:outline-2 focus-visible:outline-secondary"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Expression editors by type */}
+                          {item.kind === "function" &&
+                            (() => {
+                              const c = compiled.realMap.get(item.id);
+                              return (
+                                <div className="space-y-1.5">
+                                  <input
+                                    type="text"
+                                    value={item.expression}
+                                    onChange={(e) =>
+                                      updateVis(item.id, {
+                                        expression: e.target.value,
+                                      })
+                                    }
+                                    aria-label={`${item.name}(x) expression`}
+                                    placeholder="e.g. sin(x) + 0.5 * x"
+                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono focus-visible:outline-2 focus-visible:outline-secondary"
+                                  />
+                                  {c?.error ? (
+                                    <p className="text-[11px] text-red-600 dark:text-red-400">
+                                      {c.error}
+                                    </p>
+                                  ) : (
+                                    c?.tex && (
+                                      <div className="flex items-center justify-between gap-2 text-xs text-text/80">
+                                        <div className="overflow-x-auto min-w-0">
+                                          <Tex
+                                            math={`${item.name}(x) = ${c.tex}`}
+                                            errorColor="#dc2626"
+                                          />
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              addTangentForFn(item.id)
+                                            }
+                                            className="text-[11px] text-secondary dark:text-indigo-300 hover:underline whitespace-nowrap"
+                                          >
+                                            + Tangent
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              addIntegralForFn(item.id)
+                                            }
+                                            className="text-[11px] text-secondary dark:text-indigo-300 hover:underline whitespace-nowrap"
+                                          >
+                                            + Integral
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )
+                                  )}
+                                </div>
+                              );
+                            })()}
+
+                          {item.kind === "parametric" &&
+                            (() => {
+                              const c = compiled.paramMap.get(item.id);
+                              return (
+                                <div className="space-y-1.5">
+                                  <div className="grid grid-cols-2 gap-1.5">
+                                    <label className="text-[11px] text-text/70 space-y-0.5">
+                                      <span>x(t)</span>
+                                      <input
+                                        type="text"
+                                        value={item.xExpr}
+                                        onChange={(e) =>
+                                          updateVis(item.id, {
+                                            xExpr: e.target.value,
+                                          })
+                                        }
+                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
+                                      />
+                                    </label>
+                                    <label className="text-[11px] text-text/70 space-y-0.5">
+                                      <span>y(t)</span>
+                                      <input
+                                        type="text"
+                                        value={item.yExpr}
+                                        onChange={(e) =>
+                                          updateVis(item.id, {
+                                            yExpr: e.target.value,
+                                          })
+                                        }
+                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
+                                      />
+                                    </label>
+                                  </div>
+                                  <div className="grid grid-cols-3 gap-1.5">
+                                    <label className="text-[11px] text-text/70 space-y-0.5">
+                                      <span>t min</span>
+                                      <input
+                                        type="number"
+                                        step="0.5"
+                                        value={item.tMin}
+                                        onChange={(e) =>
+                                          updateVis(item.id, {
+                                            tMin: Number(e.target.value),
+                                          })
+                                        }
+                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
+                                      />
+                                    </label>
+                                    <label className="text-[11px] text-text/70 space-y-0.5">
+                                      <span>t max</span>
+                                      <input
+                                        type="number"
+                                        step="0.5"
+                                        value={item.tMax}
+                                        onChange={(e) =>
+                                          updateVis(item.id, {
+                                            tMax: Number(e.target.value),
+                                          })
+                                        }
+                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
+                                      />
+                                    </label>
+                                    <label className="text-[11px] text-text/70 space-y-0.5">
+                                      <span>samples</span>
+                                      <input
+                                        type="number"
+                                        min={32}
+                                        max={2000}
+                                        step={50}
+                                        value={item.samples}
+                                        onChange={(e) =>
+                                          updateVis(item.id, {
+                                            samples: Number(e.target.value),
+                                          })
+                                        }
+                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
+                                      />
+                                    </label>
+                                  </div>
+                                  {c?.error && (
+                                    <p className="text-[11px] text-red-600 dark:text-red-400">
+                                      {c.error}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })()}
+
+                          {item.kind === "contour" &&
+                            (() => {
+                              const c = compiled.scalarMap.get(item.id);
+                              return (
+                                <div className="space-y-1.5">
+                                  <input
+                                    type="text"
+                                    value={item.expression}
+                                    onChange={(e) =>
+                                      updateVis(item.id, {
+                                        expression: e.target.value,
+                                      })
+                                    }
+                                    aria-label="Contour scalar field f(x, y)"
+                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono focus-visible:outline-2 focus-visible:outline-secondary"
+                                  />
+                                  <div className="grid grid-cols-2 gap-2 text-[11px] text-text/70">
+                                    <label className="space-y-0.5">
+                                      <span className="flex justify-between">
+                                        <span>Levels</span>
+                                        <span className="tabular-nums">
+                                          {item.levels}
+                                        </span>
+                                      </span>
+                                      <input
+                                        type="range"
+                                        min={3}
+                                        max={24}
+                                        value={item.levels}
+                                        onChange={(e) =>
+                                          updateVis(item.id, {
+                                            levels: Number(e.target.value),
+                                          })
+                                        }
+                                        className="w-full accent-secondary"
+                                      />
+                                    </label>
+                                    <label className="space-y-0.5">
+                                      <span className="flex justify-between">
+                                        <span>Width</span>
+                                        <span className="tabular-nums">
+                                          {item.lineWidth}
+                                        </span>
+                                      </span>
+                                      <input
+                                        type="range"
+                                        min={1}
+                                        max={5}
+                                        step={0.5}
+                                        value={item.lineWidth}
+                                        onChange={(e) =>
+                                          updateVis(item.id, {
+                                            lineWidth: Number(e.target.value),
+                                          })
+                                        }
+                                        className="w-full accent-secondary"
+                                      />
+                                    </label>
+                                  </div>
+                                  {c?.error && (
+                                    <p className="text-[11px] text-red-600 dark:text-red-400">
+                                      {c.error}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })()}
+
+                          {item.kind === "quiver" &&
+                            (() => {
+                              const c = compiled.quiverMap.get(item.id);
+                              return (
+                                <div className="space-y-1.5">
+                                  <div className="grid grid-cols-2 gap-1.5">
+                                    <label className="text-[11px] text-text/70 space-y-0.5">
+                                      <span>P(x, y)</span>
+                                      <input
+                                        type="text"
+                                        value={item.pExpr}
+                                        onChange={(e) =>
+                                          updateVis(item.id, {
+                                            pExpr: e.target.value,
+                                          })
+                                        }
+                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
+                                      />
+                                    </label>
+                                    <label className="text-[11px] text-text/70 space-y-0.5">
+                                      <span>Q(x, y)</span>
+                                      <input
+                                        type="text"
+                                        value={item.qExpr}
+                                        onChange={(e) =>
+                                          updateVis(item.id, {
+                                            qExpr: e.target.value,
+                                          })
+                                        }
+                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
+                                      />
+                                    </label>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-2 text-[11px] text-text/70">
+                                    <label className="space-y-0.5">
+                                      <span className="flex justify-between">
+                                        <span>Density</span>
+                                        <span className="tabular-nums">
+                                          {item.density}
+                                        </span>
+                                      </span>
+                                      <input
+                                        type="range"
+                                        min={6}
+                                        max={26}
+                                        value={item.density}
+                                        onChange={(e) =>
+                                          updateVis(item.id, {
+                                            density: Number(e.target.value),
+                                          })
+                                        }
+                                        className="w-full accent-secondary"
+                                      />
+                                    </label>
+                                    <label className="space-y-0.5">
+                                      <span className="flex justify-between">
+                                        <span>Scale</span>
+                                        <span className="tabular-nums">
+                                          {item.scale.toFixed(1)}
+                                        </span>
+                                      </span>
+                                      <input
+                                        type="range"
+                                        min={0.3}
+                                        max={1.6}
+                                        step={0.1}
+                                        value={item.scale}
+                                        onChange={(e) =>
+                                          updateVis(item.id, {
+                                            scale: Number(e.target.value),
+                                          })
+                                        }
+                                        className="w-full accent-secondary"
+                                      />
+                                    </label>
+                                  </div>
+                                  <label className="flex items-center gap-1.5 text-[11px] text-text/80 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={item.colorByMagnitude}
+                                      onChange={(e) =>
+                                        updateVis(item.id, {
+                                          colorByMagnitude: e.target.checked,
+                                        })
+                                      }
+                                      className="accent-secondary"
+                                    />
+                                    <span>Color arrows by magnitude</span>
+                                  </label>
+                                  {c?.error && (
+                                    <p className="text-[11px] text-red-600 dark:text-red-400">
+                                      {c.error}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })()}
+
+                          {item.kind === "heatmap" &&
+                            (() => {
+                              const c = compiled.scalarMap.get(item.id);
+                              return (
+                                <div className="space-y-1.5">
+                                  <input
+                                    type="text"
+                                    value={item.expression}
+                                    onChange={(e) =>
+                                      updateVis(item.id, {
+                                        expression: e.target.value,
+                                      })
+                                    }
+                                    aria-label="Heatmap scalar field f(x, y)"
+                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono focus-visible:outline-2 focus-visible:outline-secondary"
+                                  />
+                                  <div className="grid grid-cols-2 gap-2 text-[11px] text-text/70">
+                                    <label className="space-y-0.5">
+                                      <span>Colormap</span>
+                                      <select
+                                        value={item.colormap}
+                                        onChange={(e) =>
+                                          updateVis(item.id, {
+                                            colormap: e.target
+                                              .value as HeatmapColormap,
+                                          })
+                                        }
+                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs text-text"
+                                      >
+                                        <option value="viridis">Viridis</option>
+                                        <option value="plasma">Plasma</option>
+                                        <option value="coolwarm">
+                                          Coolwarm
+                                        </option>
+                                        <option value="grayscale">
+                                          Grayscale
+                                        </option>
+                                      </select>
+                                    </label>
+                                    <label className="space-y-0.5">
+                                      <span className="flex justify-between">
+                                        <span>Opacity</span>
+                                        <span className="tabular-nums">
+                                          {Math.round(item.opacity * 100)}%
+                                        </span>
+                                      </span>
+                                      <input
+                                        type="range"
+                                        min={0.1}
+                                        max={1}
+                                        step={0.05}
+                                        value={item.opacity}
+                                        onChange={(e) =>
+                                          updateVis(item.id, {
+                                            opacity: Number(e.target.value),
+                                          })
+                                        }
+                                        className="w-full accent-secondary"
+                                      />
+                                    </label>
+                                  </div>
+                                  {c?.error && (
+                                    <p className="text-[11px] text-red-600 dark:text-red-400">
+                                      {c.error}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Section: Tangents & Derivatives */}
+                <div className="border-b border-text/12 dark:border-white/12 p-3.5">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
+                      Tangents &amp; Derivatives
+                    </h2>
+                    <span className="text-[11px] text-text/50 tabular-nums">
+                      {tangents.length}
+                    </span>
+                  </div>
+
+                  {tangents.length === 0 ? (
+                    <p className="text-xs text-text/55">
+                      Switch to Tangent mode and click a curve, or use + Tangent
+                      above.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-text/10 dark:divide-white/10">
+                      {tangents.map((tan) => {
+                        const fnItem = realFunctions.find(
+                          (f) => f.id === tan.functionId,
+                        );
+                        const deriv = tangentResults.get(tan.id);
+                        return (
+                          <div
+                            key={tan.id}
+                            className="py-2.5 first:pt-0 last:pb-0 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={tan.enabled}
+                                  onChange={(e) =>
+                                    setTangents((prev) =>
+                                      prev.map((t) =>
+                                        t.id === tan.id
+                                          ? { ...t, enabled: e.target.checked }
+                                          : t,
+                                      ),
+                                    )
+                                  }
+                                  className="accent-secondary"
+                                />
+                                <span
+                                  className="h-2.5 w-2.5 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor: fnItem?.color ?? "#666",
+                                  }}
+                                />
+                                <span>{fnItem?.name ?? "f"} tangent</span>
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setTangents((prev) =>
+                                    prev.filter((t) => t.id !== tan.id),
+                                  )
+                                }
+                                className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
+                              >
+                                Remove
+                              </button>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <label className="flex items-center gap-1.5 text-text/75">
+                                <span>x =</span>
+                                <input
+                                  type="number"
+                                  step="0.1"
+                                  value={Number(tan.x.toFixed(3))}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    if (!Number.isFinite(v)) return;
+                                    setTangents((prev) =>
+                                      prev.map((t) =>
+                                        t.id === tan.id ? { ...t, x: v } : t,
+                                      ),
+                                    );
+                                  }}
+                                  className="w-20 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
+                                />
+                              </label>
+                              <div className="text-right tabular-nums text-[11px]">
+                                {deriv?.y !== null && deriv?.y !== undefined ? (
+                                  <span>y = {formatValue(deriv.y, 3)}</span>
+                                ) : (
+                                  <span className="text-amber-600 dark:text-amber-400">
+                                    y undef
+                                  </span>
+                                )}
+                                <span className="mx-1.5 text-text/30">·</span>
+                                {deriv?.differentiable &&
+                                deriv.slope !== null ? (
+                                  <span className="font-semibold">
+                                    {fnItem?.name ?? "f"}&apos; ={" "}
+                                    {formatValue(deriv.slope, 4)}
+                                  </span>
+                                ) : (
+                                  <span className="text-amber-600 dark:text-amber-400">
+                                    {deriv?.reason ?? "Derivative undefined"}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text/75">
+                              <label className="flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={tan.showLine}
+                                  onChange={(e) =>
+                                    setTangents((prev) =>
+                                      prev.map((t) =>
+                                        t.id === tan.id
+                                          ? { ...t, showLine: e.target.checked }
+                                          : t,
+                                      ),
+                                    )
+                                  }
+                                  className="accent-secondary"
+                                />
+                                <span>Line</span>
+                              </label>
+                              <label className="flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={tan.showCoords}
+                                  onChange={(e) =>
+                                    setTangents((prev) =>
+                                      prev.map((t) =>
+                                        t.id === tan.id
+                                          ? {
+                                              ...t,
+                                              showCoords: e.target.checked,
+                                            }
+                                          : t,
+                                      ),
+                                    )
+                                  }
+                                  className="accent-secondary"
+                                />
+                                <span>Coords</span>
+                              </label>
+                              <label className="flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={tan.showDerivative}
+                                  onChange={(e) =>
+                                    setTangents((prev) =>
+                                      prev.map((t) =>
+                                        t.id === tan.id
+                                          ? {
+                                              ...t,
+                                              showDerivative: e.target.checked,
+                                            }
+                                          : t,
+                                      ),
+                                    )
+                                  }
+                                  className="accent-secondary"
+                                />
+                                <span>f&apos;(x)</span>
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section: Definite Integrals */}
+                <div className="border-b border-text/12 dark:border-white/12 p-3.5">
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
+                      Definite Integrals
+                    </h2>
+                    <span className="text-[11px] text-text/50 tabular-nums">
+                      {integrals.length}
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] text-text/60 mb-2.5 flex items-center gap-3">
+                    <span className="inline-flex items-center gap-1">
+                      <span className="inline-block h-2.5 w-2.5 bg-emerald-600/45 border border-emerald-700/50" />
+                      Positive
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className="inline-block h-2.5 w-2.5 bg-red-600/35 border border-red-700/50"
+                        style={{
+                          backgroundImage:
+                            "repeating-linear-gradient(-45deg, transparent, transparent 2px, rgba(185,28,28,0.45) 2px, rgba(185,28,28,0.45) 3.5px)",
+                        }}
+                      />
+                      Negative (hatched)
+                    </span>
+                  </p>
+
+                  {integrals.length === 0 ? (
+                    <p className="text-xs text-text/55">
+                      Switch to Integral mode and click two points on a curve,
+                      or use + Integral above.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-text/10 dark:divide-white/10">
+                      {integrals.map((item) => {
+                        const fnItem = realFunctions.find(
+                          (f) => f.id === item.functionId,
+                        );
+                        const res = integralResults.get(item.id);
+                        return (
+                          <div
+                            key={item.id}
+                            className="py-2.5 first:pt-0 last:pb-0 space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={item.enabled}
+                                  onChange={(e) =>
+                                    setIntegrals((prev) =>
+                                      prev.map((x) =>
+                                        x.id === item.id
+                                          ? { ...x, enabled: e.target.checked }
+                                          : x,
+                                      ),
+                                    )
+                                  }
+                                  className="accent-secondary"
+                                />
+                                <span
+                                  className="h-2.5 w-2.5 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor: fnItem?.color ?? "#666",
+                                  }}
+                                />
+                                <Tex
+                                  math={`I = \\int_{${formatValue(item.a, 2)}}^{${formatValue(item.b, 2)}} ${fnItem?.name ?? "f"}(x)\\,dx`}
+                                  errorColor="#dc2626"
+                                  className="text-xs"
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setIntegrals((prev) =>
+                                    prev.filter((x) => x.id !== item.id),
+                                  )
+                                }
+                                className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
+                              >
+                                Remove
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 text-[11px] text-text/75">
+                              <label className="flex items-center gap-1.5">
+                                <span className="whitespace-nowrap shrink-0">
+                                  a =
+                                </span>
+                                <input
+                                  type="number"
+                                  step="0.1"
+                                  value={Number(item.a.toFixed(3))}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    if (!Number.isFinite(v)) return;
+                                    setIntegrals((prev) =>
+                                      prev.map((x) =>
+                                        x.id === item.id ? { ...x, a: v } : x,
+                                      ),
+                                    );
+                                  }}
+                                  className="w-full min-w-0 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
+                                />
+                              </label>
+                              <label className="flex items-center gap-1.5">
+                                <span className="whitespace-nowrap shrink-0">
+                                  b =
+                                </span>
+                                <input
+                                  type="number"
+                                  step="0.1"
+                                  value={Number(item.b.toFixed(3))}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    if (!Number.isFinite(v)) return;
+                                    setIntegrals((prev) =>
+                                      prev.map((x) =>
+                                        x.id === item.id ? { ...x, b: v } : x,
+                                      ),
+                                    );
+                                  }}
+                                  className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
+                                />
+                              </label>
+                            </div>
+
+                            {res?.valid ? (
+                              <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+                                <div>
+                                  <span className="text-[11px] text-text/60 block">
+                                    Signed integral
+                                  </span>
+                                  <span className="font-semibold">
+                                    {formatValue(res.signed ?? 0, 5)}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="text-[11px] text-text/60 block">
+                                    Geometric area
+                                  </span>
+                                  <span className="font-semibold">
+                                    {formatValue(res.area ?? 0, 5)}
+                                  </span>
+                                </div>
+                              </div>
+                            ) : (
+                              <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                                {res?.warning ??
+                                  "Interval cannot be integrated"}
+                              </p>
+                            )}
+
+                            <div className="flex gap-3 text-[11px] text-text/75">
+                              <label className="flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={item.showSigned}
+                                  onChange={(e) =>
+                                    setIntegrals((prev) =>
+                                      prev.map((x) =>
+                                        x.id === item.id
+                                          ? {
+                                              ...x,
+                                              showSigned: e.target.checked,
+                                            }
+                                          : x,
+                                      ),
+                                    )
+                                  }
+                                  className="accent-secondary"
+                                />
+                                <span>Label I</span>
+                              </label>
+                              <label className="flex items-center gap-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={item.showArea}
+                                  onChange={(e) =>
+                                    setIntegrals((prev) =>
+                                      prev.map((x) =>
+                                        x.id === item.id
+                                          ? { ...x, showArea: e.target.checked }
+                                          : x,
+                                      ),
+                                    )
+                                  }
+                                  className="accent-secondary"
+                                />
+                                <span>Label area</span>
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section: Extrema, Roots & Intersections */}
+                <div className="border-b border-text/12 dark:border-white/12 p-3.5">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
+                      Critical Points
+                    </h2>
+                    <span className="text-[11px] text-text/50 tabular-nums">
+                      {extremaItems.length +
+                        rootItems.length +
+                        intersectionItems.length}
+                    </span>
+                  </div>
+
+                  {extremaItems.length === 0 &&
+                  rootItems.length === 0 &&
+                  intersectionItems.length === 0 ? (
+                    <p className="text-xs text-text/55">
+                      Use Extrema, Roots, or Intersect in the toolbar and click
+                      a curve.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-text/10 dark:divide-white/10">
+                      {extremaItems.map((item) => {
+                        const fnItem = realFunctions.find(
+                          (f) => f.id === item.functionId,
+                        );
+                        const pts = extremaResults.get(item.id) ?? [];
+                        return (
+                          <div
+                            key={item.id}
+                            className="py-2 first:pt-0 last:pb-0 space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={item.enabled}
+                                  onChange={(e) =>
+                                    setExtremaItems((prev) =>
+                                      prev.map((x) =>
+                                        x.id === item.id
+                                          ? { ...x, enabled: e.target.checked }
+                                          : x,
+                                      ),
+                                    )
+                                  }
+                                  className="accent-secondary"
+                                />
+                                <span
+                                  className="inline-block h-2.5 w-2.5 shrink-0"
+                                  style={{
+                                    backgroundColor: fnItem?.color ?? "#666",
+                                    clipPath:
+                                      "polygon(50% 0%, 100% 100%, 0% 100%)",
+                                  }}
+                                />
+                                <span>{fnItem?.name ?? "f"} extrema</span>
+                              </label>
+                              <div className="flex items-center gap-2">
+                                <label className="flex items-center gap-1 text-[11px] text-text/70 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={item.showCoords}
+                                    onChange={(e) =>
+                                      setExtremaItems((prev) =>
+                                        prev.map((x) =>
+                                          x.id === item.id
+                                            ? {
+                                                ...x,
+                                                showCoords: e.target.checked,
+                                              }
+                                            : x,
+                                        ),
+                                      )
+                                    }
+                                    className="accent-secondary"
+                                  />
+                                  <span>Labels</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExtremaItems((prev) =>
+                                      prev.filter((x) => x.id !== item.id),
+                                    )
+                                  }
+                                  className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            </div>
+                            {pts.length === 0 ? (
+                              <p className="text-[11px] text-text/55">
+                                None in visible range.
+                              </p>
+                            ) : (
+                              <ul className="space-y-0.5 text-[11px] tabular-nums text-text/80 pl-5">
+                                {pts.map((pt, idx) => (
+                                  <li key={`${item.id}-${idx}`}>
+                                    {pt.kind === "max" ? "Max ▲" : "Min ▼"} (
+                                    {formatValue(pt.x, 3)},{" "}
+                                    {formatValue(pt.y, 3)})
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                      {rootItems.map((item) => {
+                        const fnItem = realFunctions.find(
+                          (f) => f.id === item.functionId,
+                        );
+                        const pts = rootResults.get(item.id) ?? [];
+                        return (
+                          <div
+                            key={item.id}
+                            className="py-2 first:pt-0 last:pb-0 space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={item.enabled}
+                                  onChange={(e) =>
+                                    setRootItems((prev) =>
+                                      prev.map((x) =>
+                                        x.id === item.id
+                                          ? { ...x, enabled: e.target.checked }
+                                          : x,
+                                      ),
+                                    )
+                                  }
+                                  className="accent-secondary"
+                                />
+                                <span
+                                  className="inline-block h-2.5 w-2.5 shrink-0"
+                                  style={{
+                                    backgroundColor: fnItem?.color ?? "#666",
+                                  }}
+                                />
+                                <span>{fnItem?.name ?? "f"} roots</span>
+                              </label>
+                              <div className="flex items-center gap-2">
+                                <label className="flex items-center gap-1 text-[11px] text-text/70 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={item.showCoords}
+                                    onChange={(e) =>
+                                      setRootItems((prev) =>
+                                        prev.map((x) =>
+                                          x.id === item.id
+                                            ? {
+                                                ...x,
+                                                showCoords: e.target.checked,
+                                              }
+                                            : x,
+                                        ),
+                                      )
+                                    }
+                                    className="accent-secondary"
+                                  />
+                                  <span>Labels</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRootItems((prev) =>
+                                      prev.filter((x) => x.id !== item.id),
+                                    )
+                                  }
+                                  className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            </div>
+                            {pts.length === 0 ? (
+                              <p className="text-[11px] text-text/55">
+                                None in visible range.
+                              </p>
+                            ) : (
+                              <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-text/80 pl-5">
+                                {pts.map((pt, idx) => (
+                                  <li key={`${item.id}-${idx}`}>
+                                    ({formatValue(pt.x, 3)}, 0)
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                      {intersectionItems.map((item) => {
+                        const fnA = realFunctions.find(
+                          (f) => f.id === item.functionIdA,
+                        );
+                        const fnB = realFunctions.find(
+                          (f) => f.id === item.functionIdB,
+                        );
+                        const pts = intersectionResults.get(item.id) ?? [];
+                        return (
+                          <div
+                            key={item.id}
+                            className="py-2 first:pt-0 last:pb-0 space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={item.enabled}
+                                  onChange={(e) =>
+                                    setIntersectionItems((prev) =>
+                                      prev.map((x) =>
+                                        x.id === item.id
+                                          ? { ...x, enabled: e.target.checked }
+                                          : x,
+                                      ),
+                                    )
+                                  }
+                                  className="accent-secondary"
+                                />
+                                <span className="inline-flex items-center gap-0.5 shrink-0">
+                                  <span
+                                    className="inline-block h-2 w-2 rotate-45"
+                                    style={{
+                                      backgroundColor: fnA?.color ?? "#666",
+                                    }}
+                                  />
+                                  <span
+                                    className="inline-block h-2 w-2 rotate-45"
+                                    style={{
+                                      backgroundColor: fnB?.color ?? "#666",
+                                    }}
+                                  />
+                                </span>
+                                <span>
+                                  {fnA?.name ?? "f"} ∩ {fnB?.name ?? "g"}
+                                </span>
+                              </label>
+                              <div className="flex items-center gap-2">
+                                <label className="flex items-center gap-1 text-[11px] text-text/70 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={item.showCoords}
+                                    onChange={(e) =>
+                                      setIntersectionItems((prev) =>
+                                        prev.map((x) =>
+                                          x.id === item.id
+                                            ? {
+                                                ...x,
+                                                showCoords: e.target.checked,
+                                              }
+                                            : x,
+                                        ),
+                                      )
+                                    }
+                                    className="accent-secondary"
+                                  />
+                                  <span>Labels</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setIntersectionItems((prev) =>
+                                      prev.filter((x) => x.id !== item.id),
+                                    )
+                                  }
+                                  className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            </div>
+                            {pts.length === 0 ? (
+                              <p className="text-[11px] text-text/55">
+                                None in visible range.
+                              </p>
+                            ) : (
+                              <ul className="space-y-0.5 text-[11px] tabular-nums text-text/80 pl-5">
+                                {pts.map((pt, idx) => (
+                                  <li key={`${item.id}-${idx}`}>
+                                    ({formatValue(pt.x, 3)},{" "}
+                                    {formatValue(pt.y, 3)})
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* Section: Display & Snapping */}
+            <div className="p-3.5 space-y-2.5">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
+                Display &amp; Snapping
+              </h2>
+
+              <label className="block space-y-1 text-xs text-text/80">
+                <span className="flex items-center justify-between">
+                  <span>Snap threshold</span>
+                  <span className="tabular-nums text-text/65">
+                    {snapping.thresholdPx} px
+                  </span>
+                </span>
+                <input
+                  type="range"
+                  min={6}
+                  max={60}
+                  step={2}
+                  value={snapping.thresholdPx}
+                  onChange={(e) =>
+                    setSnapping((prev) => ({
+                      ...prev,
+                      thresholdPx: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full accent-secondary"
+                />
+              </label>
+
+              <label className="flex items-center gap-2 text-xs text-text/80 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={snapping.showCoords}
+                  onChange={(e) =>
+                    setSnapping((prev) => ({
+                      ...prev,
+                      showCoords: e.target.checked,
+                    }))
+                  }
+                  className="accent-secondary"
+                />
+                <span>Show snapped coordinates</span>
+              </label>
+
+              <div className="pt-1 text-[11px] text-text/50">
+                Renderer:{" "}
+                {backend === "webgpu"
+                  ? "WebGPU"
+                  : backend === "webgl2"
+                    ? "WebGL2"
+                    : "Initializing…"}
+              </div>
+            </div>
+          </aside>
+        )}
+      </div>
+    </main>
+  );
+}

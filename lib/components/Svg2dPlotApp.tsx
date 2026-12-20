@@ -1,6 +1,6 @@
 "use client";
 
-import { SvgPlot2d } from "lib/components/SvgPlot";
+import { Svg2dPlot } from "lib/controller/svg2dPlotController";
 import { CrossIcon } from "lib/utils/icons";
 import { parse as mathParse } from "mathjs";
 import {
@@ -237,7 +237,7 @@ export default function InteractiveSvgPlotApp() {
   const [plots, setPlots] = useState(new Map<number, PlotFields>());
   const contextValue: PlotState = { plots, setPlots };
   const wrapRef = useRef<HTMLDivElement>(null);
-  const svgRef = useRef<SvgPlot2d | null>(null);
+  const svgRef = useRef<Svg2dPlot | null>(null);
   const [orientation, setOrientation] = useState<"row" | "column">("row");
 
   useEffect(() => {
@@ -256,7 +256,7 @@ export default function InteractiveSvgPlotApp() {
   useEffect(() => {
     const wrap = wrapRef.current;
     if (!svgRef.current && wrap) {
-      svgRef.current = new SvgPlot2d(wrap);
+      svgRef.current = new Svg2dPlot(wrap);
       svgRef.current.axes();
       svgRef.current.grid();
 

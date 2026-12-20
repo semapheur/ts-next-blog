@@ -6,8 +6,8 @@ export const metadata: Metadata = {
   description: "An SVG-based plotting app for real-valued functions",
 };
 
-const Plot = dynamic(() => import("lib/components/InteractiveSvgPlotApp"));
+const Svg2dPlotApp = dynamic(() => import("lib/components/Svg2dPlotApp"));
 
 export default function Page() {
-  return <Plot />;
+  return <Svg2dPlotApp />;
 }

@@ -1,14 +1,19 @@
-import dynamic from "next/dynamic"
+import dynamic from "next/dynamic";
 
-import AppCard from "lib/components/AppCard"
+import AppCard from "lib/components/AppCard";
 
-const Cards = dynamic(() => import("lib/components/Cards"))
+const Cards = dynamic(() => import("lib/components/Cards"));
 
 const content = [
   {
-    title: "2D plotter",
-    description: "An SVG-based plotting app running on math.js",
-    slug: "apps/2d-plot",
+    title: "2D Plotter (GPU)",
+    description: "A GPU-based interactive 2D plotter",
+    slug: "apps/2d-plot-gpu",
+  },
+  {
+    title: "2D Plotter (SVG)",
+    description: "An SVG-based interactive 2D plotter",
+    slug: "apps/2d-plot-svg",
   },
   {
     title: "Domain coloring",
@@ -37,7 +42,7 @@ const content = [
     description: "A WebGL-based visualization of radiating electric field",
     slug: "apps/radiation-field",
   },
-]
+];
 
 export default function Page() {
   return (
@@ -46,5 +51,5 @@ export default function Page() {
         <AppCard key={`app.${i}`} content={card} />
       ))}
     </Cards>
-  )
+  );
 }

@@ -26,7 +26,7 @@ export interface ViewRange {
   y: Vector;
 }
 
-export class SvgPlot2d {
+export class Svg2dPlot {
   private readonly xmlns = "http://www.w3.org/2000/svg";
   private svgElement: SVGSVGElement;
   private svgDefs: SVGDefsElement;

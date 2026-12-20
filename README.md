@@ -35,6 +35,23 @@ Long-term
 
 </summary>\n(?!\n)
 
+#  Prompt
+
+Implement a WebGPU-based Geogebra-style interactive graphing component for plotting mathematical functions on a two-dimensional grid. Use @lib/components/ShaderPlot2d.ts as a basis, and implement the following features:
+Include a WebGL2 fallback, if WebGPU fails to load
+Use a single canvas element for the component, including a GPU-based pipeline for displaying grids, axes, and axis ticks/labels.
+Implement zoom and pan interaction
+Support various axis layouts: cross-axis (axes intersecting at the origin) and border-axis (axes positioned along the plot boundaries). In cross-axis mode, tick labels are displayed alongside their respective axes while those axes remain within the visible viewport. When panning moves an axis outside the viewport, its tick labels are automatically repositioned to the corresponding plot boundary, ensuring coordinate values remain visible.
+Include a toggleable crosshair indicating the hovered x- and y-position
+Use mathjs to validate and parse mathematical expressions consumed by the component
+Support the following visualizations: real-valued function plots, two-dimensional parametric curves, two-dimensional contour plots, two-dimensional quiver vector field plots, two-dimensional color heatmap
+Include the following features for plotting and interacting with real-valued functions:
+Multiple Function Plots: Support for displaying multiple functions at once. Assign each function an independently configurable plot color. Allow users to change function colors dynamically without altering the underlying functions or their associated interactive elements
+Pointer Snapping: Optional snapping mode that automatically snaps the pointer to the nearest point on a plotted function when within a configurable proximity threshold, measured in screen pixels. Highlight the snapped point and optionally display its coordinates. When multiple functions are present, snap to the closest eligible function. Release snapping when the pointer moves beyond the specified threshold.
+Interactive Tangent Lines and Derivatives: Allow users to click a function to create a draggable point constrained to its graph. Add an option for displaying the tangent line at the selected point, representing the local derivative (f'(x)). When a tangent point is dragged along the function, continuously update its position, tangent line, and derivative value in real time. Optionally display the point coordinates and numerical derivative value. Handle points where the derivative is undefined or does not exist without displaying an invalid tangent line.
+Interactive Definite Integrals: Allow users to select a function and define an integration interval using two draggable boundary points constrained to its graph. Visually fill the region between the function curve and the x-axis over the selected interval. Display the corresponding definite integral:I=\int_a^b f(x),dx. Allow either boundary point to be dragged along the function, continuously updating the integration interval, filled region, and computed integral value. Distinguish positive and negative contributions to the integral using different fill colors or shading. Preserve the mathematical distinction between the signed definite integral and the total geometric area. Support multiple independently adjustable integration intervals. Ensure that integration boundaries remain valid and that the visualization handles discontinuities and non-integrable intervals gracefully.
+General Interaction Requirements: Keep all interactive points attached to their corresponding functions during panning and zooming. Recompute and redraw dependent visualizations whenever their defining parameters change. Provide controls for enabling, disabling, and removing individual tangent lines and integral regions. Maintain consistent colors and visual associations between each function and its interactive elements.
+
 # Vim motions
 
 - `.`: repeat last action
