@@ -343,7 +343,7 @@ function squareToAlgebraic(square: number): string {
   return `${file}${rank}`;
 }
 
-export class SVGChess {
+export class SvgChess {
   private static instanceCount = 0;
   private xmlns = "http://www.w3.org/2000/svg";
   private svgElement: SVGSVGElement;
@@ -361,7 +361,7 @@ export class SVGChess {
     showCoverage = false,
   ) {
     this.showCoverage = showCoverage;
-    const patternId = `checker-pattern-${SVGChess.instanceCount++}`;
+    const patternId = `checker-pattern-${SvgChess.instanceCount++}`;
 
     // Get SVG dimensions from container if not provided
     const rect = container.getBoundingClientRect();

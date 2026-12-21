@@ -37,7 +37,7 @@ Long-term
 
 #  Prompt
 
-Implement a WebGPU-based Geogebra-style interactive graphing component for plotting mathematical functions on a two-dimensional grid. Use @lib/components/ShaderPlot2d.ts as a basis, and implement the following features:
+Implement a WebGPU-based interactive graphing component for plotting mathematical functions on a two-dimensional grid. Use @lib/components/ShaderPlot2d.ts as a basis, and implement the following features:
 Include a WebGL2 fallback, if WebGPU fails to load
 Use a single canvas element for the component, including a GPU-based pipeline for displaying grids, axes, and axis ticks/labels.
 Implement zoom and pan interaction
