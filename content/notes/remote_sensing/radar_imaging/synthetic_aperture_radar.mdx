@@ -27,7 +27,7 @@ can be explained as follows. The exposure time is proportional to range, but the
 | Range bandwidth | | $\lvert K_r \rvert T_r$ | $\tunit{Hz}$ |
 | Range resolution | $\rho_r$ | $0.886 \gamma_{\omega, r} / (\lvert K_r \rvert T_r)$ | $\tunit{m}$ |
 | Slant range | $R(\eta)$ | $\sqrt{R_0^2 + V_r^2 \eta^2}$ | $\tunit{m}$ |
-| Impulse response | $h_\text{imp} (\tau, \eta)$ | $$\begin{align*} & w_r [\tau - 2R(\eta)/c] w_a (\eta - \eta_c) \\ &\quad \exp\left(-i4\pi f_0 R(\eta)/c\right) \\ &\quad\quad \exp\left(i\pi K_r [\tau - 2R(\eta)/c]^2 \right) \end{align*}$$ | |
+| Impulse response | $h_\text{imp} (\tau, \eta)$ | $w_r [\tau - 2R(\eta)/c] w_a (\eta - \eta_c)$<br/>$\exp\left(-i4\pi f_0 R(\eta)/c\right)$<br/>$\quad \exp\left(i\pi K_r [\tau - 2R(\eta)/c]^2 \right)$ | |
 | Azimuth beamwidth | $\theta_\text{bw}$ | $0.886\lambda /L_a$ | $\tunit{rad}$ |
 | Azimuth beam footprint | $\rho'_a$ | $0.886 R(\eta_c) \lambda /L_a$ | $\tunit{m}$ |
 | Synthetic aperture | $L_s$ | $[0.886 R(\eta_c) \lambda /L_a](V_s /V_g)$ | $\tunit{m}$ |
@@ -583,8 +583,7 @@ Going back to the "one-dimensional" signal, we can also think of this format as 
 at a fixed time delay with respect to the pulse transmission time, referred to as the range gate delay in $\eqref{equation-20}$. In this way, the horizontal axis represents the travel time, $\tau$, or "range" from the sensor to the ground. From another viewpoint, one can consider a single column, in which each sample corresponds to the same range from the sensor. A column is sometimes called a range gate, and a row called a
 range line.
 
-Now consider the vertical axis of the two-dimensional memory. While each sample in a given column is at the same range, the sensor has moved a small amount in the azimuth direction from one sample to
-the next, so this vertical axis can be labeled "azimuth," or azimuth time $\eta$. Data have now been recorded, corresponding to two near-orthogonal directions on the Earth's surface, which is appropriate, as the objective is to make a two-dimensional image of the Earth's surface.
+Now consider the vertical axis of the two-dimensional memory. While each sample in a given column is at the same range, the sensor has moved a small amount in the azimuth direction from one sample to the next, so this vertical axis can be labeled "azimuth," or azimuth time $\eta$. Data have now been recorded, corresponding to two near-orthogonal directions on the Earth's surface, which is appropriate, as the objective is to make a two-dimensional image of the Earth's surface.
 
 In this way, one can see how a two-dimensional signal is obtained from the radar system, with the coordinates being range time and azimuth time. The range time is also called "fast time" and the azimuth time
 is called "slow time," because the range distance is related to range time by the speed of light, and the azimuth distance is related to azimuth time by the much slower forward motion of the beam footprint.
@@ -869,7 +868,7 @@ corrections can be performed quite easily:
 
 ### Correcting the phase
 
-The phase correction is not as straightforward. One method is described below, assuming that bias removal and power balancing have been performed. Let $\hat{I}$ and $\hat{Q}$ denote the pixel intensity in the $\hat{I}$ and $\hat{Q}$ channels, $A$ the magnitude and $\theta$ the phase, where the symbol $\^$ denotes a random variable. Then the channel intensities can be written
+The phase correction is not as straightforward. One method is described below, assuming that bias removal and power balancing have been performed. Let $\hat{I}$ and $\hat{Q}$ denote the pixel intensity in the $\hat{I}$ and $\hat{Q}$ channels, $A$ the magnitude and $\theta$ the phase, where the symbol $\textasciicircum$ denotes a random variable. Then the channel intensities can be written
 
 $$
 \begin{align*}
@@ -932,7 +931,7 @@ $$
 \end{equation*}
 $$
 
-where the $\^$ has been dropped because the equation now refers to each particular pixed. The desired result is $Q' = A\sin(\theta)$, where $\Delta\theta$ has been compensated. Now $Q'$ has to be expressed in terms of the the known variables $I$, $Q$ and $\Delta\theta$. Equation $\eqref{equation-}$ can be rewritten as
+where the $\textasciicircum$ has been dropped because the equation now refers to each particular pixed. The desired result is $Q' = A\sin(\theta)$, where $\Delta\theta$ has been compensated. Now $Q'$ has to be expressed in terms of the the known variables $I$, $Q$ and $\Delta\theta$. Equation $\eqref{equation-}$ can be rewritten as
 
 $$
 \begin{equation*}
@@ -1024,8 +1023,8 @@ An alternate way to arrive at the resolution is to follow the development leadin
 
 $$
 \begin{align*}
-  p_a (\theta) =& p_a^2 (\theta) \int_{-L_a /2}^{L_a /2} \exp\left(-i 4\pi \frac{x\theta}{\lambda} \right) \\
-  \approx& L_s \sinc\left(\frac{2L_s \theta}{\lambda} \theta \right)
+  p_a (\theta) =& p_a^2 (\theta) \int_{-L_a /2}^{L_a /2} \exp\left(-i4\pi\frac{x\theta}{\lambda} \right) \;\d x \\
+  \approx& L_s \sinc\left(\frac{2L_s \theta}{\lambda} \right)
 \end{align*}
 $$
 
@@ -1569,7 +1568,7 @@ There are several main points of interest about the Doppler centroid:
 - **Doppler ambiguity:** Because of the possibility of azimuth aliasing, the Doppler centroid, as observed in the azimuth spectrum, is not unique. An ambiguity exists because the true center frequency may not lie within the fundamental frequency range observed in the spectra, which is in the range $(-F_a /2, F_a /2]$.
 - **Fractional and integer PRF parts:** Because of this ambiguity, it is convenient to express the unaliased centroid in units of PRFs, and consider two components, the fractional PRF part and the integer PRFmpart.
 - **Processing requirements:** Some functions in the signal processing chain (e.g., basic azimuth compression) require that only the fractional part of the centroid be known. Other functions (e.g., RCMC and SRC) require that both parts of the centroid be known.
-- **Discontinuity in spectra:** The azimuth spectrum has a minimum at a certain frequency. Because of symmetry, the minimum lies at $\pm f_\texŧ{PR} /2$ away from the frequency of maximum energy, or Doppler centroid. In order to process the main part of the azimuth energy over one contiguous frequency band, the spectra must be separated into two parts at its minimum point, and the two parts swapped left to right, so that the spectra has a continuous horizontal frequency axis when used in the signal processor.
+- **Discontinuity in spectra:** The azimuth spectrum has a minimum at a certain frequency. Because of symmetry, the minimum lies at $\pm f_\text{PR} /2$ away from the frequency of maximum energy, or Doppler centroid. In order to process the main part of the azimuth energy over one contiguous frequency band, the spectra must be separated into two parts at its minimum point, and the two parts swapped left to right, so that the spectra has a continuous horizontal frequency axis when used in the signal processor.
 - **Estimation:** The Doppler centroid can be found from a geometry model using the satellite's orbit and attitude data. However, this estimate is usually not accurate enough, which means that the centroid must be estimated from the received radar data. Different algorithms are needed to estimate the fractional and integer parts of the centroid.
 
 When the aliased spectra is observed, one cannot tell which is the true stationary point. It is the function of the Doppler ambiguity resolver to find which is the correct ambiguity.
@@ -2214,7 +2213,7 @@ $$
 The return echo from the target is down converted by shifting the spectrum of return signal according to the reference signal carrier frequency and filtering the result to recover only the frequency band centred about baseband frequency with bandwidth $B$. Both in-phase and quadrature-phase components of the signal can be extracted and this operation is known as “I, Q detection”. The output of the filtering process can be written as,
 
 $$
-  g(t - t_0) = E_0^2 B \sin[c\pi] B(t_t_0)
+  g(t-t_0)\approx E_0^2\tau \sinc[\pi B(t-t_0)]
 $$
 
 ##### Range resolution after pulse compression

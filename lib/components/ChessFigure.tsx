@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { SVGChess } from "lib/controller/svgChessController";
+import { SvgChess } from "lib/controller/svgChessController";
 
 interface Props {
   fen: string;
@@ -14,7 +14,7 @@ export default function ChessFigure({
   showCoverage: initialShowCoverage = false,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
-  const svgRef = useRef<SVGChess | null>(null);
+  const svgRef = useRef<SvgChess | null>(null);
   const [showCoverage, setShowCoverage] = useState(initialShowCoverage);
 
   useEffect(() => {
@@ -22,7 +22,7 @@ export default function ChessFigure({
     if (!wrapper) return;
 
     if (!svgRef.current) {
-      svgRef.current = new SVGChess(
+      svgRef.current = new SvgChess(
         wrapper,
         undefined,
         undefined,

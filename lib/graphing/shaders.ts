@@ -185,7 +185,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 
   return color;
 }
-`;
+`
 
 export const WGSL_FILL = /* wgsl */ `
 struct ScreenUniforms {
@@ -232,7 +232,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   }
   return vec4f(in.color.rgb, alpha);
 }
-`;
+`
 
 export const WGSL_STROKE = /* wgsl */ `
 struct ScreenUniforms {
@@ -304,7 +304,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   }
   return vec4f(in.color.rgb, alpha);
 }
-`;
+`
 
 export const WGSL_MARKER = /* wgsl */ `
 struct ScreenUniforms {
@@ -380,6 +380,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   } else if (in.shape > 2.5 && in.shape < 3.5) {
     // 3: downward triangle (local minimum)
     d = in.radius + sdEquilateralTriangle(p, in.radius * 0.9);
+  } else if (in.shape > 4.5) {
+    // 5: diagonal cross (pole)
+    let r = in.radius * 0.88;
+    let d1 = abs(p.x - p.y) * 0.70710678;
+    let d2 = abs(p.x + p.y) * 0.70710678;
+    let span = max(abs(p.x), abs(p.y)) - r;
+    let arm = max(min(d1, d2) - in.strokeWidth * 0.55, span);
+    let outerCross = 1.0 - smoothstep(0.6, 1.8, arm);
+    let innerCross = 1.0 - smoothstep(-0.3, 0.7, arm);
+    let rgb = mix(in.stroke.rgb, in.fill.rgb, innerCross);
+    let a = mix(in.stroke.a, in.fill.a, innerCross) * outerCross;
+    return vec4f(rgb, a);
   } else if (in.shape > 3.5) {
     // 4: square (root)
     d = max(abs(p.x), abs(p.y)) * 1.15;
@@ -392,7 +404,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   let a = mix(in.stroke.a, in.fill.a, fillMask) * outerMask;
   return vec4f(rgb, a);
 }
-`;
+`
 
 export const WGSL_BOX = /* wgsl */ `
 struct ScreenUniforms {
@@ -432,7 +444,7 @@ fn vs_main(in: VsIn, @builtin(vertex_index) vIdx: u32) -> VsOut {
 fn fs_main(in: VsOut) -> @location(0) vec4f {
   return in.color;
 }
-`;
+`
 
 export const WGSL_TEXT = /* wgsl */ `
 struct ScreenUniforms {
@@ -478,7 +490,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   let mask = textureSample(uAtlas, uSampler, in.uv).a;
   return vec4f(in.color.rgb, in.color.a * mask);
 }
-`;
+`
 
 // ============================================================================
 // GLSL ES 3.00 (WebGL2 fallback) Shaders
@@ -491,7 +503,7 @@ void main() {
   gl_Position = vec4(a_position, 0.0, 1.0);
   v_uv = vec2((a_position.x + 1.0) * 0.5, (1.0 - a_position.y) * 0.5);
 }
-`;
+`
 
 export const GLSL_BG_FS = `#version 300 es
 precision highp float;
@@ -652,7 +664,7 @@ void main() {
 
   fragColor = color;
 }
-`;
+`
 
 export const GLSL_FILL_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -672,7 +684,7 @@ void main() {
   v_sign = a_sign;
   v_color = a_color;
 }
-`;
+`
 
 export const GLSL_FILL_FS = `#version 300 es
 precision highp float;
@@ -690,7 +702,7 @@ void main() {
   }
   fragColor = vec4(v_color.rgb, alpha);
 }
-`;
+`
 
 export const GLSL_STROKE_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -727,7 +739,7 @@ void main() {
   v_dashPeriod = a_dashPeriod;
   v_color = a_color;
 }
-`;
+`
 
 export const GLSL_STROKE_FS = `#version 300 es
 precision highp float;
@@ -750,7 +762,7 @@ void main() {
   }
   fragColor = vec4(v_color.rgb, alpha);
 }
-`;
+`
 
 export const GLSL_MARKER_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -783,7 +795,7 @@ void main() {
   v_stroke = a_stroke;
   v_shape = a_shape;
 }
-`;
+`
 
 export const GLSL_MARKER_FS = `#version 300 es
 precision highp float;
@@ -814,6 +826,18 @@ void main() {
     d = v_radius + sdEquilateralTriangle(vec2(p.x, -p.y), v_radius * 0.9);
   } else if (v_shape > 2.5 && v_shape < 3.5) {
     d = v_radius + sdEquilateralTriangle(p, v_radius * 0.9);
+  } else if (v_shape > 4.5) {
+    float r = v_radius * 0.88;
+    float d1 = abs(p.x - p.y) * 0.70710678;
+    float d2 = abs(p.x + p.y) * 0.70710678;
+    float span = max(abs(p.x), abs(p.y)) - r;
+    float arm = max(min(d1, d2) - v_strokeWidth * 0.55, span);
+    float outerCross = 1.0 - smoothstep(0.6, 1.8, arm);
+    float innerCross = 1.0 - smoothstep(-0.3, 0.7, arm);
+    vec3 rgb = mix(v_stroke.rgb, v_fill.rgb, innerCross);
+    float a = mix(v_stroke.a, v_fill.a, innerCross) * outerCross;
+    fragColor = vec4(rgb, a);
+    return;
   } else if (v_shape > 3.5) {
     d = max(abs(p.x), abs(p.y)) * 1.15;
   }
@@ -825,7 +849,7 @@ void main() {
   float a = mix(v_stroke.a, v_fill.a, fillMask) * outerMask;
   fragColor = vec4(rgb, a);
 }
-`;
+`
 
 export const GLSL_BOX_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -842,7 +866,7 @@ void main() {
   gl_Position = vec4(ndc, 0.0, 1.0);
   v_color = a_color;
 }
-`;
+`
 
 export const GLSL_BOX_FS = `#version 300 es
 precision highp float;
@@ -851,7 +875,7 @@ out vec4 fragColor;
 void main() {
   fragColor = v_color;
 }
-`;
+`
 
 export const GLSL_TEXT_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -871,7 +895,7 @@ void main() {
   v_uv = mix(a_uvRect.xy, a_uvRect.zw, a_corner);
   v_color = a_color;
 }
-`;
+`
 
 export const GLSL_TEXT_FS = `#version 300 es
 precision highp float;
@@ -883,4 +907,4 @@ void main() {
   float mask = texture(u_atlas, v_uv).a;
   fragColor = vec4(v_color.rgb, v_color.a * mask);
 }
-`;
+`

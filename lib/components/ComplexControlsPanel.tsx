@@ -1,0 +1,1275 @@
+"use client"
+
+import { useState } from "react"
+import Slider from "lib/components/Slider"
+import Tex from "lib/components/Tex"
+import {
+  cAbs,
+  cArg,
+  cIsFinite,
+  formatComplexAngle,
+  formatComplexPolar,
+  formatComplexRect,
+  formatRealFixed,
+  type CompiledComplexExpression,
+  type ComplexEvaluator,
+} from "lib/graphing/complexEngine"
+import {
+  DEFAULT_COMPLEX_FEATURE_CONFIG,
+  DEFAULT_COMPLEX_INSPECTION_CONFIG,
+  DEFAULT_COMPLEX_INTEGRATION_CONFIG,
+  DEFAULT_COMPLEX_PRESETS,
+  DEFAULT_COMPLEX_RENDER_CONFIG,
+  type Complex,
+  type ComplexColorSpace,
+  type ComplexConformalityOverlayMode,
+  type ComplexContourItem,
+  type ComplexContourResult,
+  type ComplexContourTool,
+  type ComplexDomainGridMode,
+  type ComplexFeature,
+  type ComplexFeatureConfig,
+  type ComplexInspectionConfig,
+  type ComplexIntegrationConfig,
+  type ComplexModulusMode,
+  type ComplexPinPoint,
+  type ComplexRenderConfig,
+  type ComplexTransformedPattern,
+} from "lib/graphing/complexTypes"
+import type { AngleUnit } from "lib/graphing/types"
+
+interface ComplexControlsPanelProps {
+  expression: string
+  compiled: CompiledComplexExpression
+  activeEvaluator: ComplexEvaluator | null
+  angleUnit: AngleUnit
+  renderConfig: ComplexRenderConfig
+  featureConfig: ComplexFeatureConfig
+  features: ComplexFeature[]
+  selectedFeatureId: string | null
+  inspectionConfig: ComplexInspectionConfig
+  pins: ComplexPinPoint[]
+  contours: ComplexContourItem[]
+  selectedContourId: string | null
+  contourTool: ComplexContourTool
+  hasDraftVertices: boolean
+  integrationConfig: ComplexIntegrationConfig
+  contourResults: Map<string, ComplexContourResult>
+  onExpressionChange: (expr: string) => void
+  onUpdateRender: (patch: Partial<ComplexRenderConfig>) => void
+  onUpdateFeatureConfig: (patch: Partial<ComplexFeatureConfig>) => void
+  onSelectFeature: (id: string | null) => void
+  onUpdateInspectionConfig: (patch: Partial<ComplexInspectionConfig>) => void
+  onRemovePin: (id: string) => void
+  onClearPins: () => void
+  onSetContourTool: (tool: ComplexContourTool) => void
+  onFinishContourDraft: () => void
+  onCancelContourDraft: () => void
+  onAddQuickContour: (kind: "circle" | "polygon" | "polyline") => void
+  onSelectContour: (id: string | null) => void
+  onUpdateContour: (id: string, patch: Partial<ComplexContourItem>) => void
+  onReverseContour: (id: string) => void
+  onDuplicateContour: (id: string) => void
+  onRemoveContour: (id: string) => void
+  onRemoveContourVertex: (id: string, index: number) => void
+  onUpdateIntegrationConfig: (patch: Partial<ComplexIntegrationConfig>) => void
+  onEnterContourMode: () => void
+}
+
+function Section({
+  title,
+  defaultOpen = false,
+  summary,
+  children,
+}: {
+  title: string
+  defaultOpen?: boolean
+  summary?: string
+  children: React.ReactNode
+}) {
+  const [open, setOpen] = useState(defaultOpen)
+  return (
+    <div className="border-b border-text/12 dark:border-white/12">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-text/3 dark:hover:bg-white/4 focus-visible:outline-2 focus-visible:outline-secondary"
+      >
+        <span className="text-xs font-semibold uppercase tracking-wider text-text/75">
+          {title}
+        </span>
+        <span className="flex items-center gap-2 text-[11px] text-text/50 tabular-nums shrink-0">
+          {summary && <span>{summary}</span>}
+          <span aria-hidden="true">{open ? "−" : "+"}</span>
+        </span>
+      </button>
+      {open && <div className="px-3.5 pb-3.5 pt-0.5 space-y-2.5">{children}</div>}
+    </div>
+  )
+}
+
+function SliderRow({
+  label,
+  value,
+  defaultValue,
+  min,
+  max,
+  step,
+  format,
+  onChange,
+}: {
+  label: string
+  value: number
+  defaultValue?: number
+  min: number
+  max: number
+  step: number
+  format?: (v: number) => string
+  onChange: (v: number) => void
+}) {
+  return (
+    <label className="block">
+      <div className="flex items-center justify-between text-[11px] text-text/75 mb-0.5">
+        <span>{label}</span>
+        <span className="font-mono tabular-nums text-text/90">
+          {format ? format(value) : value.toFixed(2)}
+        </span>
+      </div>
+      <Slider
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        defaultValue={defaultValue}
+        onValueChange={onChange}
+        className="w-full h-1.5 accent-secondary cursor-pointer"
+      />
+    </label>
+  )
+}
+
+function ToggleRow({
+  label,
+  checked,
+  onChange,
+  hint,
+}: {
+  label: string
+  checked: boolean
+  onChange: (v: boolean) => void
+  hint?: string
+}) {
+  return (
+    <label className="flex items-center justify-between gap-2 text-xs text-text/85 cursor-pointer select-none">
+      <span className="min-w-0">
+        {label}
+        {hint && <span className="ml-1.5 text-[11px] text-text/50">{hint}</span>}
+      </span>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="h-3.5 w-3.5 accent-secondary shrink-0"
+      />
+    </label>
+  )
+}
+
+export default function ComplexControlsPanel({
+  expression,
+  compiled,
+  activeEvaluator,
+  angleUnit,
+  renderConfig,
+  featureConfig,
+  features,
+  selectedFeatureId,
+  inspectionConfig,
+  pins,
+  contours,
+  selectedContourId,
+  contourTool,
+  hasDraftVertices,
+  integrationConfig,
+  contourResults,
+  onExpressionChange,
+  onUpdateRender,
+  onUpdateFeatureConfig,
+  onSelectFeature,
+  onUpdateInspectionConfig,
+  onRemovePin,
+  onClearPins,
+  onSetContourTool,
+  onFinishContourDraft,
+  onCancelContourDraft,
+  onAddQuickContour,
+  onSelectContour,
+  onUpdateContour,
+  onReverseContour,
+  onDuplicateContour,
+  onRemoveContour,
+  onRemoveContourVertex,
+  onUpdateIntegrationConfig,
+  onEnterContourMode,
+}: ComplexControlsPanelProps) {
+  const prec = inspectionConfig.precision
+  const selectedFeature =
+    features.find((f) => f.id === selectedFeatureId) ?? null
+  const selectedContour =
+    contours.find((c) => c.id === selectedContourId) ?? null
+  const selectedResult = selectedContour
+    ? contourResults.get(selectedContour.id) ?? null
+    : null
+
+  const counts = {
+    zero: features.filter((f) => f.kind === "zero").length,
+    pole: features.filter((f) => f.kind === "pole").length,
+    critical: features.filter((f) => f.kind === "critical").length,
+    singularity: features.filter(
+      (f) => f.kind === "singularity" || f.kind === "branch",
+    ).length,
+  }
+
+  return (
+    <div className="divide-y-0 text-text">
+      {/* 1. Complex Expression & Presets */}
+      <Section title="Complex Function" defaultOpen={true} summary="f(z)">
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5 border border-text/20 dark:border-white/20 rounded-sm px-2 py-1 bg-primary focus-within:border-secondary">
+            <span className="text-xs font-mono text-text/60 shrink-0">f(z) =</span>
+            <input
+              type="text"
+              value={expression}
+              onChange={(e) => onExpressionChange(e.target.value)}
+              spellCheck={false}
+              aria-label="Complex function expression"
+              className="w-full min-w-0 bg-transparent text-xs font-mono text-text focus:outline-none"
+              placeholder="(z^2 - 1) / (z^2 + 1)"
+            />
+          </div>
+
+          {compiled.error ? (
+            <p className="text-[11px] text-red-600 dark:text-red-400">
+              {compiled.error}
+            </p>
+          ) : (
+            compiled.tex && (
+              <div className="overflow-x-auto py-1 text-xs text-text/85">
+                <Tex errorColor="#ef4444">{`f(z) = ${compiled.tex}`}</Tex>
+              </div>
+            )
+          )}
+
+          {compiled.ok && compiled.meta.usesNonHolomorphic && (
+            <p className="text-[11px] text-amber-700 dark:text-amber-300">
+              Contains non-holomorphic operation(s):{" "}
+              {compiled.meta.nonHolomorphicOps.join(", ")}.
+            </p>
+          )}
+          {compiled.ok && compiled.meta.branchSources.length > 0 && (
+            <p className="text-[11px] text-text/60">
+              Principal branch: arg ∈ (−π, π]. Cuts:{" "}
+              {compiled.meta.branchSources.join(", ")}.
+            </p>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-1">
+          {DEFAULT_COMPLEX_PRESETS.map((preset) => {
+            const active = expression.trim() === preset.expression
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                title={preset.description}
+                onClick={() => onExpressionChange(preset.expression)}
+                className={`px-2 py-1 text-[11px] font-mono rounded-sm border text-left truncate transition-colors focus-visible:outline-2 focus-visible:outline-secondary ${
+                  active
+                    ? "border-secondary bg-secondary/10 text-secondary dark:border-indigo-400/70 dark:text-indigo-200 dark:bg-indigo-500/20"
+                    : "border-text/15 dark:border-white/15 text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
+                }`}
+              >
+                {preset.label}
+              </button>
+            )
+          })}
+        </div>
+      </Section>
+
+      {/* 2. Domain Coloring & Color Space */}
+      <Section
+        title="Color Mapping"
+        defaultOpen={true}
+        summary={renderConfig.colorSpace.toUpperCase()}
+      >
+        <div
+          role="group"
+          aria-label="Color space"
+          className="grid grid-cols-3 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden"
+        >
+          {(
+            [
+              { id: "oklch", label: "OKLCH" },
+              { id: "hsl", label: "HSL" },
+              { id: "hsv", label: "HSV" },
+            ] as Array<{ id: ComplexColorSpace; label: string }>
+          ).map((cs) => {
+            const active = renderConfig.colorSpace === cs.id
+            return (
+              <button
+                key={cs.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onUpdateRender({ colorSpace: cs.id })}
+                className={`px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  active
+                    ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                    : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
+                }`}
+              >
+                {cs.label}
+              </button>
+            )
+          })}
+        </div>
+
+        <SliderRow
+          label="Hue rotation"
+          value={renderConfig.hueRotationDeg}
+          defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.hueRotationDeg}
+          min={-180}
+          max={180}
+          step={1}
+          format={(v) => `${Math.round(v)}°`}
+          onChange={(v) => onUpdateRender({ hueRotationDeg: v })}
+        />
+
+        {renderConfig.colorSpace === "oklch" && (
+          <>
+            <SliderRow
+              label="Perceptual lightness (L)"
+              value={renderConfig.oklchLightness}
+              defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.oklchLightness}
+              min={0.35}
+              max={0.88}
+              step={0.01}
+              onChange={(v) => onUpdateRender({ oklchLightness: v })}
+            />
+            <SliderRow
+              label="Chroma (C, gamut-mapped)"
+              value={renderConfig.oklchChroma}
+              defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.oklchChroma}
+              min={0.02}
+              max={0.24}
+              step={0.005}
+              format={(v) => v.toFixed(3)}
+              onChange={(v) => onUpdateRender({ oklchChroma: v })}
+            />
+          </>
+        )}
+
+        <ToggleRow
+          label="Invert hue direction"
+          checked={renderConfig.invertHue}
+          onChange={(v) => onUpdateRender({ invertHue: v })}
+        />
+        <ToggleRow
+          label="Show hue legend"
+          checked={renderConfig.showHueLegend}
+          onChange={(v) => onUpdateRender({ showHueLegend: v })}
+        />
+      </Section>
+
+      {/* 3. Modulus Visualization & Contours */}
+      <Section
+        title="Modulus & Contours"
+        defaultOpen={false}
+        summary={renderConfig.modulusMode}
+      >
+        <div
+          role="group"
+          aria-label="Modulus mode"
+          className="grid grid-cols-3 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden"
+        >
+          {(
+            [
+              { id: "off", label: "Off" },
+              { id: "continuous", label: "Gradient" },
+              { id: "bands", label: "Log bands" },
+            ] as Array<{ id: ComplexModulusMode; label: string }>
+          ).map((m) => {
+            const active = renderConfig.modulusMode === m.id
+            return (
+              <button
+                key={m.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onUpdateRender({ modulusMode: m.id })}
+                className={`px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  active
+                    ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                    : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
+                }`}
+              >
+                {m.label}
+              </button>
+            )
+          })}
+        </div>
+
+        {renderConfig.modulusMode !== "off" && (
+          <>
+            <SliderRow
+              label={
+                renderConfig.modulusMode === "bands"
+                  ? "Band frequency"
+                  : "Gradient slope"
+              }
+              value={renderConfig.bandFrequency}
+              defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.bandFrequency}
+              min={0.25}
+              max={4}
+              step={0.05}
+              onChange={(v) => onUpdateRender({ bandFrequency: v })}
+            />
+            {renderConfig.modulusMode === "bands" && (
+              <SliderRow
+                label="Band contrast"
+                value={renderConfig.modulusContrast}
+                defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.modulusContrast}
+                min={0.05}
+                max={1}
+                step={0.02}
+                onChange={(v) => onUpdateRender({ modulusContrast: v })}
+              />
+            )}
+            <SliderRow
+              label="Modulation intensity"
+              value={renderConfig.modulusIntensity}
+              defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.modulusIntensity}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(v) => onUpdateRender({ modulusIntensity: v })}
+            />
+            <ToggleRow
+              label="Invert modulus shading"
+              checked={renderConfig.invertModulus}
+              onChange={(v) => onUpdateRender({ invertModulus: v })}
+            />
+          </>
+        )}
+
+        <div className="pt-1 border-t border-text/10 dark:border-white/10 space-y-2">
+          <ToggleRow
+            label="Constant |f(z)| contours"
+            checked={renderConfig.showModulusContours}
+            onChange={(v) => onUpdateRender({ showModulusContours: v })}
+          />
+          {renderConfig.showModulusContours && (
+            <SliderRow
+              label="Modulus contour step (log₂)"
+              value={renderConfig.modulusContourSpacing}
+              defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.modulusContourSpacing}
+              min={0.25}
+              max={3}
+              step={0.05}
+              onChange={(v) => onUpdateRender({ modulusContourSpacing: v })}
+            />
+          )}
+          <ToggleRow
+            label="Constant arg(f(z)) contours"
+            checked={renderConfig.showArgumentContours}
+            onChange={(v) => onUpdateRender({ showArgumentContours: v })}
+          />
+          {renderConfig.showArgumentContours && (
+            <SliderRow
+              label="Argument divisions"
+              value={renderConfig.argumentContourDivisions}
+              defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.argumentContourDivisions}
+              min={4}
+              max={36}
+              step={2}
+              format={(v) => `${Math.round(v)}`}
+              onChange={(v) => onUpdateRender({ argumentContourDivisions: v })}
+            />
+          )}
+        </div>
+      </Section>
+
+      {/* 4. Conformal Grid, Checkerboard & Derivative Modulation */}
+      <Section
+        title="Grids & Distortion"
+        defaultOpen={false}
+        summary={renderConfig.transformedPattern}
+      >
+        <div>
+          <span className="block text-[11px] text-text/65 mb-1">
+            Domain grid (input z-plane)
+          </span>
+          <div className="grid grid-cols-3 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden">
+            {(
+              [
+                { id: "none", label: "None" },
+                { id: "cartesian", label: "Cartesian" },
+                { id: "polar", label: "Polar" },
+              ] as Array<{ id: ComplexDomainGridMode; label: string }>
+            ).map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                aria-pressed={renderConfig.domainGrid === g.id}
+                onClick={() => onUpdateRender({ domainGrid: g.id })}
+                className={`px-2 py-1 text-[11px] font-medium whitespace-nowrap ${
+                  renderConfig.domainGrid === g.id
+                    ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                    : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
+                }`}
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <span className="block text-[11px] text-text/65 mb-1">
+            Transformed pattern (output w-plane)
+          </span>
+          <div className="grid grid-cols-2 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden">
+            {(
+              [
+                { id: "none", label: "None" },
+                { id: "cartesian", label: "Re/Im grid" },
+                { id: "polar", label: "Polar grid" },
+                { id: "checkerboard", label: "Checkerboard" },
+              ] as Array<{ id: ComplexTransformedPattern; label: string }>
+            ).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                aria-pressed={renderConfig.transformedPattern === p.id}
+                onClick={() => onUpdateRender({ transformedPattern: p.id })}
+                className={`px-2 py-1 text-[11px] font-medium whitespace-nowrap ${
+                  renderConfig.transformedPattern === p.id
+                    ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                    : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {renderConfig.transformedPattern !== "none" && (
+          <>
+            <SliderRow
+              label="Spacing (Δ)"
+              value={renderConfig.gridSpacing}
+              defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.gridSpacing}
+              min={0.1}
+              max={2.5}
+              step={0.05}
+              onChange={(v) => onUpdateRender({ gridSpacing: v })}
+            />
+            <SliderRow
+              label="Pattern density"
+              value={renderConfig.patternDensity}
+              defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.patternDensity}
+              min={0.25}
+              max={4}
+              step={0.05}
+              onChange={(v) => onUpdateRender({ patternDensity: v })}
+            />
+            <SliderRow
+              label="Contrast"
+              value={renderConfig.patternContrast}
+              defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.patternContrast}
+              min={0.05}
+              max={1}
+              step={0.02}
+              onChange={(v) => onUpdateRender({ patternContrast: v })}
+            />
+            <SliderRow
+              label="Opacity"
+              value={renderConfig.patternOpacity}
+              defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.patternOpacity}
+              min={0.05}
+              max={1}
+              step={0.02}
+              onChange={(v) => onUpdateRender({ patternOpacity: v })}
+            />
+            {renderConfig.transformedPattern === "polar" && (
+              <>
+                <ToggleRow
+                  label="Logarithmic radial spacing"
+                  checked={renderConfig.polarRadialLog}
+                  onChange={(v) => onUpdateRender({ polarRadialLog: v })}
+                />
+                <SliderRow
+                  label="Angular divisions"
+                  value={renderConfig.polarAngularDivisions}
+                  defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.polarAngularDivisions}
+                  min={4}
+                  max={36}
+                  step={2}
+                  format={(v) => `${Math.round(v)}`}
+                  onChange={(v) =>
+                    onUpdateRender({ polarAngularDivisions: v })
+                  }
+                />
+              </>
+            )}
+            {renderConfig.transformedPattern === "checkerboard" && (
+              <div className="grid grid-cols-2 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden">
+                {(["lightness", "saturation"] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    aria-pressed={renderConfig.checkerStyle === st}
+                    onClick={() => onUpdateRender({ checkerStyle: st })}
+                    className={`px-2 py-1 text-[11px] font-medium capitalize ${
+                      renderConfig.checkerStyle === st
+                        ? "bg-secondary text-white"
+                        : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        <div className="pt-1 border-t border-text/10 dark:border-white/10 space-y-2">
+          <ToggleRow
+            label="Derivative saturation |f'(z)|"
+            checked={renderConfig.derivativeModulation}
+            onChange={(v) => onUpdateRender({ derivativeModulation: v })}
+          />
+          {renderConfig.derivativeModulation && (
+            <>
+              <SliderRow
+                label="Low |f'| threshold"
+                value={renderConfig.derivLowThreshold}
+                defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.derivLowThreshold}
+                min={0.01}
+                max={2}
+                step={0.01}
+                onChange={(v) => onUpdateRender({ derivLowThreshold: v })}
+              />
+              <SliderRow
+                label="High |f'| threshold"
+                value={renderConfig.derivHighThreshold}
+                defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.derivHighThreshold}
+                min={1}
+                max={40}
+                step={0.5}
+                format={(v) => v.toFixed(1)}
+                onChange={(v) => onUpdateRender({ derivHighThreshold: v })}
+              />
+              <SliderRow
+                label="Attenuation strength"
+                value={renderConfig.derivStrength}
+                defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.derivStrength}
+                min={0}
+                max={1}
+                step={0.02}
+                onChange={(v) => onUpdateRender({ derivStrength: v })}
+              />
+              <SliderRow
+                label="Transition smoothness"
+                value={renderConfig.derivSmoothness}
+                defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.derivSmoothness}
+                min={0.1}
+                max={3}
+                step={0.05}
+                onChange={(v) => onUpdateRender({ derivSmoothness: v })}
+              />
+              <p className="text-[11px] text-text/55">
+                Magnitude |f&prime;(z)| highlights local scaling only; use Conformality for Cauchy-Riemann checks.
+              </p>
+            </>
+          )}
+        </div>
+      </Section>
+
+      {/* 5. Zeros, Poles, Singularities & Conformality */}
+      <Section
+        title="Features & Conformality"
+        defaultOpen={false}
+        summary={features.length > 0 ? `${features.length} found` : "opt-in"}
+      >
+        <div className="space-y-1.5">
+          <ToggleRow
+            label="Zeros  f(z) = 0"
+            hint={`● ${counts.zero}`}
+            checked={featureConfig.showZeros}
+            onChange={(v) => onUpdateFeatureConfig({ showZeros: v })}
+          />
+          <ToggleRow
+            label="Poles  (estimated order)"
+            hint={`✕ ${counts.pole}`}
+            checked={featureConfig.showPoles}
+            onChange={(v) => onUpdateFeatureConfig({ showPoles: v })}
+          />
+          <ToggleRow
+            label="Critical points  f'(z) = 0"
+            hint={`◆ ${counts.critical}`}
+            checked={featureConfig.showCritical}
+            onChange={(v) => onUpdateFeatureConfig({ showCritical: v })}
+          />
+          <ToggleRow
+            label="Singularities & branch pts"
+            hint={`▲ ${counts.singularity}`}
+            checked={featureConfig.showSingularities}
+            onChange={(v) => onUpdateFeatureConfig({ showSingularities: v })}
+          />
+        </div>
+
+        {(featureConfig.showZeros ||
+          featureConfig.showPoles ||
+          featureConfig.showCritical ||
+          featureConfig.showSingularities) && (
+          <div className="space-y-2 pt-1 border-t border-text/10 dark:border-white/10">
+            <SliderRow
+              label="Scan resolution"
+              value={featureConfig.gridResolution}
+              defaultValue={DEFAULT_COMPLEX_FEATURE_CONFIG.gridResolution}
+              min={12}
+              max={34}
+              step={2}
+              format={(v) => `${Math.round(v)}×${Math.round(v)}`}
+              onChange={(v) => onUpdateFeatureConfig({ gridResolution: v })}
+            />
+            {features.length > 0 && (
+              <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+                {features.map((f) => {
+                  const active = f.id === selectedFeatureId
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => onSelectFeature(active ? null : f.id)}
+                      className={`flex w-full items-center justify-between gap-2 px-2 py-1 text-[11px] rounded-sm border text-left transition-colors ${
+                        active
+                          ? "border-secondary bg-secondary/10"
+                          : "border-text/12 dark:border-white/12 hover:bg-text/5 dark:hover:bg-white/5"
+                      }`}
+                    >
+                      <span className="font-medium capitalize truncate">
+                        {f.kind}
+                        {f.order !== null ? ` (m=${f.order})` : ""}
+                      </span>
+                      <span className="font-mono tabular-nums text-text/75 shrink-0">
+                        {formatComplexRect(f.z, 2)}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+            {selectedFeature && (
+              <div className="border border-text/15 dark:border-white/15 bg-primary/60 p-2 text-[11px] space-y-0.5">
+                <div className="flex items-center justify-between font-medium capitalize">
+                  <span>{selectedFeature.kind}</span>
+                  <span className="text-text/60">{selectedFeature.confidence}</span>
+                </div>
+                <div className="font-mono tabular-nums">
+                  z = {formatComplexRect(selectedFeature.z, prec)}
+                </div>
+                <div className="text-text/70">{selectedFeature.note}</div>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="pt-2 border-t border-text/10 dark:border-white/10 space-y-2">
+          <ToggleRow
+            label="Conformality overlay (C-R)"
+            checked={renderConfig.conformalityEnabled}
+            onChange={(v) => onUpdateRender({ conformalityEnabled: v })}
+          />
+          {renderConfig.conformalityEnabled && (
+            <>
+              <div className="grid grid-cols-3 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden">
+                {(
+                  [
+                    { id: "mask", label: "Regions" },
+                    { id: "scale", label: "|f'|" },
+                    { id: "rotation", label: "arg f'" },
+                  ] as Array<{ id: ComplexConformalityOverlayMode; label: string }>
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    aria-pressed={renderConfig.conformalityMode === m.id}
+                    onClick={() => onUpdateRender({ conformalityMode: m.id })}
+                    className={`px-2 py-1 text-[11px] font-medium whitespace-nowrap ${
+                      renderConfig.conformalityMode === m.id
+                        ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                        : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              <SliderRow
+                label="Derivative threshold |f'|"
+                value={renderConfig.conformalityThreshold}
+                defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.conformalityThreshold}
+                min={0.005}
+                max={1}
+                step={0.005}
+                format={(v) => v.toFixed(3)}
+                onChange={(v) => onUpdateRender({ conformalityThreshold: v })}
+              />
+              <SliderRow
+                label="C-R residual tolerance"
+                value={renderConfig.crTolerance}
+                defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.crTolerance}
+                min={0.005}
+                max={0.25}
+                step={0.005}
+                format={(v) => v.toFixed(3)}
+                onChange={(v) => onUpdateRender({ crTolerance: v })}
+              />
+              <SliderRow
+                label="Overlay opacity"
+                value={renderConfig.conformalityOpacity}
+                defaultValue={DEFAULT_COMPLEX_RENDER_CONFIG.conformalityOpacity}
+                min={0.1}
+                max={0.95}
+                step={0.02}
+                onChange={(v) => onUpdateRender({ conformalityOpacity: v })}
+              />
+              <p className="text-[11px] text-text/60">
+                Green conformal · Amber critical · Red non-holomorphic · Slate uncertain.
+              </p>
+            </>
+          )}
+        </div>
+      </Section>
+
+      {/* 6. Inspection & Precision */}
+      <Section
+        title="Inspection & Pins"
+        defaultOpen={false}
+        summary={pins.length > 0 ? `${pins.length} pinned` : `${prec} dp`}
+      >
+        <SliderRow
+          label="Decimal precision"
+          value={inspectionConfig.precision}
+          defaultValue={DEFAULT_COMPLEX_INSPECTION_CONFIG.precision}
+          min={2}
+          max={8}
+          step={1}
+          format={(v) => `${Math.round(v)} digits`}
+          onChange={(v) => onUpdateInspectionConfig({ precision: Math.round(v) })}
+        />
+        <ToggleRow
+          label="Show polar form |f|·e^(iθ)"
+          checked={inspectionConfig.showPolar}
+          onChange={(v) => onUpdateInspectionConfig({ showPolar: v })}
+        />
+        <ToggleRow
+          label="Show derivative f'(z)"
+          checked={inspectionConfig.showDerivative}
+          onChange={(v) => onUpdateInspectionConfig({ showDerivative: v })}
+        />
+
+        {pins.length > 0 ? (
+          <div className="space-y-1.5 pt-1 border-t border-text/10 dark:border-white/10">
+            <div className="flex items-center justify-between text-[11px] text-text/60">
+              <span>Pinned points</span>
+              <button
+                type="button"
+                onClick={onClearPins}
+                className="underline hover:text-text"
+              >
+                Clear all
+              </button>
+            </div>
+            {pins.map((pin) => {
+              const w: Complex | null = activeEvaluator ? activeEvaluator(pin.z) : null
+              return (
+                <div
+                  key={pin.id}
+                  className="border border-text/12 dark:border-white/12 p-2 text-[11px] font-mono tabular-nums space-y-0.5"
+                >
+                  <div className="flex items-center justify-between font-sans font-medium">
+                    <span>{pin.label}</span>
+                    <button
+                      type="button"
+                      onClick={() => onRemovePin(pin.id)}
+                      className="text-text/50 hover:text-red-600"
+                      aria-label={`Remove ${pin.label}`}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  <div>z = {formatComplexRect(pin.z, prec)}</div>
+                  <div>
+                    f = {w && cIsFinite(w) ? formatComplexRect(w, prec) : "undefined"}
+                  </div>
+                  {inspectionConfig.showPolar && w && cIsFinite(w) && (
+                    <div className="text-text/70">
+                      {formatComplexPolar(w, angleUnit, prec)}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        ) : (
+          <p className="text-[11px] text-text/55">
+            Switch to Inspect/Pin mode and click the complex plane to pin points.
+          </p>
+        )}
+      </Section>
+
+      {/* 7. Interactive Contour Integration */}
+      <Section
+        title="Contour Integration"
+        defaultOpen={false}
+        summary={contours.length > 0 ? `${contours.length}` : "none"}
+      >
+        <div className="grid grid-cols-4 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden">
+          {(
+            [
+              { id: "select", label: "Edit" },
+              { id: "polyline", label: "Line" },
+              { id: "polygon", label: "Poly" },
+              { id: "circle", label: "Circle" },
+            ] as Array<{ id: ComplexContourTool; label: string }>
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              aria-pressed={contourTool === t.id}
+              onClick={() => {
+                onSetContourTool(t.id)
+                onEnterContourMode()
+              }}
+              className={`px-1.5 py-1 text-[11px] font-medium whitespace-nowrap ${
+                contourTool === t.id
+                  ? "bg-secondary text-white"
+                  : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {hasDraftVertices && (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onFinishContourDraft}
+              className="flex-1 px-2 py-1 text-[11px] font-medium bg-secondary text-white rounded-sm hover:opacity-90"
+            >
+              Finish path
+            </button>
+            <button
+              type="button"
+              onClick={onCancelContourDraft}
+              className="px-2 py-1 text-[11px] font-medium border border-text/20 dark:border-white/20 rounded-sm hover:bg-text/5 dark:hover:bg-white/10"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-3 gap-1">
+          <button
+            type="button"
+            onClick={() => onAddQuickContour("circle")}
+            className="px-2 py-1 text-[11px] border border-text/15 dark:border-white/15 rounded-sm hover:bg-text/5 dark:hover:bg-white/10"
+          >
+            + Circle
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddQuickContour("polygon")}
+            className="px-2 py-1 text-[11px] border border-text/15 dark:border-white/15 rounded-sm hover:bg-text/5 dark:hover:bg-white/10"
+          >
+            + Polygon
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddQuickContour("polyline")}
+            className="px-2 py-1 text-[11px] border border-text/15 dark:border-white/15 rounded-sm hover:bg-text/5 dark:hover:bg-white/10"
+          >
+            + Polyline
+          </button>
+        </div>
+
+        {contours.length > 0 && (
+          <div className="space-y-1">
+            {contours.map((c) => {
+              const active = c.id === selectedContourId
+              return (
+                <div
+                  key={c.id}
+                  className={`flex items-center justify-between gap-1.5 px-2 py-1 text-[11px] rounded-sm border ${
+                    active
+                      ? "border-secondary bg-secondary/10"
+                      : "border-text/12 dark:border-white/12"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectContour(c.id)}
+                    className="flex-1 min-w-0 text-left truncate"
+                  >
+                    <span className="font-medium">{c.name}</span>
+                    <span className="ml-1.5 text-text/55">
+                      {c.kind} · {c.orientation.toUpperCase()}
+                    </span>
+                  </button>
+                  <input
+                    type="checkbox"
+                    aria-label={`Show ${c.name}`}
+                    checked={c.visible}
+                    onChange={(e) =>
+                      onUpdateContour(c.id, { visible: e.target.checked })
+                    }
+                    className="h-3 w-3 accent-secondary shrink-0"
+                  />
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        {selectedContour && (
+          <div className="border border-text/15 dark:border-white/15 p-2.5 space-y-2 text-[11px]">
+            <div className="flex items-center justify-between gap-1">
+              <span className="font-semibold">{selectedContour.name}</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onReverseContour(selectedContour.id)}
+                  className="px-1.5 py-0.5 border border-text/15 dark:border-white/15 rounded-sm hover:bg-text/5 dark:hover:bg-white/10"
+                >
+                  Reverse
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDuplicateContour(selectedContour.id)}
+                  className="px-1.5 py-0.5 border border-text/15 dark:border-white/15 rounded-sm hover:bg-text/5 dark:hover:bg-white/10"
+                >
+                  Copy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRemoveContour(selectedContour.id)}
+                  className="px-1.5 py-0.5 border border-red-500/30 text-red-600 dark:text-red-400 rounded-sm hover:bg-red-500/10"
+                >
+                  Del
+                </button>
+              </div>
+            </div>
+
+            {selectedContour.kind === "circle" ? (
+              <div className="grid grid-cols-3 gap-1.5">
+                <label className="block">
+                  <span className="text-text/60">Re(c)</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={Number(selectedContour.center.re.toFixed(3))}
+                    onChange={(e) =>
+                      onUpdateContour(selectedContour.id, {
+                        center: {
+                          ...selectedContour.center,
+                          re: Number(e.target.value) || 0,
+                        },
+                      })
+                    }
+                    className="w-full px-1 py-0.5 border border-text/20 dark:border-white/20 bg-primary font-mono tabular-nums"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-text/60">Im(c)</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={Number(selectedContour.center.im.toFixed(3))}
+                    onChange={(e) =>
+                      onUpdateContour(selectedContour.id, {
+                        center: {
+                          ...selectedContour.center,
+                          im: Number(e.target.value) || 0,
+                        },
+                      })
+                    }
+                    className="w-full px-1 py-0.5 border border-text/20 dark:border-white/20 bg-primary font-mono tabular-nums"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-text/60">Radius</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0.05"
+                    value={Number(selectedContour.radius.toFixed(3))}
+                    onChange={(e) =>
+                      onUpdateContour(selectedContour.id, {
+                        radius: Math.max(0.05, Number(e.target.value) || 0.05),
+                      })
+                    }
+                    className="w-full px-1 py-0.5 border border-text/20 dark:border-white/20 bg-primary font-mono tabular-nums"
+                  />
+                </label>
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <div className="space-y-1 max-h-24 overflow-y-auto">
+                  {selectedContour.vertices.map((v, idx) => (
+                    <div
+                      key={`${selectedContour.id}-v-${idx}`}
+                      className="flex items-center justify-between font-mono tabular-nums"
+                    >
+                      <span>
+                        v{idx}: {formatComplexRect(v, 2)}
+                      </span>
+                      {selectedContour.vertices.length >
+                        (selectedContour.kind === "polygon" ? 3 : 2) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onRemoveContourVertex(selectedContour.id, idx)
+                          }
+                          className="text-text/50 hover:text-red-600 font-sans"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[10px] text-text/55">
+                  Ctrl+click edge to add · Alt+click vertex to delete
+                </p>
+              </div>
+            )}
+
+            {/* Integration result readout */}
+            {selectedResult && (
+              <div className="pt-2 border-t border-text/12 dark:border-white/12 space-y-1 font-mono tabular-nums">
+                <div className="flex items-center justify-between font-sans font-medium">
+                  <span>∫ f(z) dz</span>
+                  <span
+                    className={
+                      selectedResult.valid
+                        ? "text-emerald-700 dark:text-emerald-400"
+                        : "text-amber-700 dark:text-amber-400"
+                    }
+                  >
+                    {selectedResult.valid
+                      ? "Converged"
+                      : selectedResult.nearSingularity
+                        ? "Near singularity"
+                        : "Unconverged"}
+                  </span>
+                </div>
+
+                {selectedResult.valid && selectedResult.value ? (
+                  <>
+                    <div>
+                      Re(I) = {formatRealFixed(selectedResult.value.re, prec)}
+                    </div>
+                    <div>
+                      Im(I) = {formatRealFixed(selectedResult.value.im, prec)}
+                    </div>
+                    <div>
+                      |I| = {formatRealFixed(cAbs(selectedResult.value), prec)}
+                    </div>
+                    <div>
+                      arg(I) ={" "}
+                      {formatComplexAngle(
+                        cArg(selectedResult.value),
+                        angleUnit,
+                        prec,
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="font-sans text-text/70">
+                    Result withheld until convergence is established.
+                  </div>
+                )}
+
+                {selectedResult.errorEstimate !== null && (
+                  <div className="text-text/65">
+                    Est. err ≈ {selectedResult.errorEstimate.toExponential(1)} ({selectedResult.evaluations} evals)
+                  </div>
+                )}
+
+                {selectedResult.deltaArg !== null && (
+                  <div className="text-text/80 pt-1 border-t border-text/10 dark:border-white/10">
+                    Δarg = {formatComplexAngle(selectedResult.deltaArg, angleUnit, 2)} · W ≈{" "}
+                    {selectedResult.windingNumber?.toFixed(2)}
+                  </div>
+                )}
+                {selectedResult.argumentPrincipleNote && (
+                  <div className="font-sans text-text/65">
+                    {selectedResult.argumentPrincipleNote}
+                  </div>
+                )}
+                {selectedResult.residueEstimate && (
+                  <div className="text-text/80">
+                    2πi·ΣRes ≈ {formatComplexRect(selectedResult.residueEstimate, prec)}
+                    {selectedResult.residueComparisonError !== null &&
+                      ` (Δ=${selectedResult.residueComparisonError.toExponential(1)})`}
+                  </div>
+                )}
+                {selectedResult.residueNote && (
+                  <div className="font-sans text-text/60">
+                    {selectedResult.residueNote}
+                  </div>
+                )}
+                {selectedResult.warnings.map((w, i) => (
+                  <div
+                    key={i}
+                    className="font-sans text-amber-700 dark:text-amber-300"
+                  >
+                    {w}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="pt-1 border-t border-text/10 dark:border-white/10 space-y-2">
+          <ToggleRow
+            label="Closed-loop winding & residue checks"
+            checked={integrationConfig.computeClosedAnalysis}
+            onChange={(v) =>
+              onUpdateIntegrationConfig({ computeClosedAnalysis: v })
+            }
+          />
+          <SliderRow
+            label="Max subdivision depth"
+            value={integrationConfig.maxDepth}
+            defaultValue={DEFAULT_COMPLEX_INTEGRATION_CONFIG.maxDepth}
+            min={6}
+            max={16}
+            step={1}
+            format={(v) => `${Math.round(v)}`}
+            onChange={(v) =>
+              onUpdateIntegrationConfig({ maxDepth: Math.round(v) })
+            }
+          />
+        </div>
+      </Section>
+    </div>
+  )
+}

@@ -1,0 +1,479 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import {
+  buildIntegralFillTriangles,
+  compileParametricFunction,
+  compileRealFunction,
+  compileScalarField,
+  computeAxisTicks,
+  computeDefiniteIntegral,
+  computeDerivative,
+  findClosestSnapPoint,
+  findExtrema,
+  findIntersections,
+  findRoots,
+  niceGridUnit,
+  sampleRealFunction,
+} from "./mathEngine"
+import type { ViewTransform } from "./types"
+
+const defaultTransform: ViewTransform = {
+  scaleX: 80,
+  scaleY: 80,
+  offsetX: 400,
+  offsetY: 300,
+}
+
+test("niceGridUnit chooses clean 1-2-5 multiples without returning zero", () => {
+  assert.equal(niceGridUnit(0.2), 0.2)
+  assert.equal(niceGridUnit(0.5), 0.5)
+  assert.equal(niceGridUnit(1.0), 1)
+  assert.equal(niceGridUnit(2.0), 2)
+  assert.equal(niceGridUnit(5.0), 5)
+  assert.equal(niceGridUnit(7.2), 10)
+  assert.ok(niceGridUnit(0.002) > 0)
+})
+
+test("expression validation compiles valid mathjs expressions and rejects invalid ones", () => {
+  const realOk = compileRealFunction("sin(x) + 0.5 * x^2")
+  assert.equal(realOk.ok, true)
+  assert.ok(Math.abs(realOk.evaluator!(0) - 0) < 1e-12)
+
+  const realBad = compileRealFunction("sin(x + )")
+  assert.equal(realBad.ok, false)
+  assert.ok(realBad.error)
+
+  const unknownSym = compileRealFunction("foo(x) + bar")
+  assert.equal(unknownSym.ok, false)
+
+  const paramOk = compileParametricFunction("cos(t) * 2")
+  assert.equal(paramOk.ok, true)
+  assert.ok(Math.abs(paramOk.evaluator!(0) - 2) < 1e-12)
+
+  const fieldOk = compileScalarField("x^2 - y^2")
+  assert.equal(fieldOk.ok, true)
+  assert.equal(fieldOk.evaluator!(3, 2), 5)
+})
+
+test("computeAxisTicks keeps cross-axis labels on axes and clamps to border when panned out", () => {
+  // Origin visible in center
+  const centered = computeAxisTicks(defaultTransform, 800, 600, "cross")
+  assert.ok(centered.ticks.length > 0)
+  assert.equal(
+    centered.ticks.filter((t) => t.axis === "x").every((t) => !t.clamped),
+    true,
+  )
+  assert.equal(
+    centered.ticks.filter((t) => t.axis === "y").every((t) => !t.clamped),
+    true,
+  )
+
+  // Pan origin far above and far left of viewport
+  const pannedOut: ViewTransform = {
+    scaleX: 80,
+    scaleY: 80,
+    offsetX: -500,
+    offsetY: -400,
+  }
+  const clamped = computeAxisTicks(pannedOut, 800, 600, "cross")
+  assert.equal(
+    clamped.ticks.filter((t) => t.axis === "x").every((t) => t.clamped && t.alignY === "top"),
+    true,
+  )
+  assert.equal(
+    clamped.ticks.filter((t) => t.axis === "y").every((t) => t.clamped && t.alignX === "left"),
+    true,
+  )
+
+  // Border layout always anchors X bottom and Y left
+  const border = computeAxisTicks(defaultTransform, 800, 600, "border")
+  assert.equal(
+    border.ticks.filter((t) => t.axis === "x").every((t) => t.clamped && t.alignY === "bottom"),
+    true,
+  )
+  assert.equal(
+    border.ticks.filter((t) => t.axis === "y").every((t) => t.clamped && t.alignX === "left"),
+    true,
+  )
+})
+
+test("sampleRealFunction splits segments across vertical asymptotes", () => {
+  const inv = compileRealFunction("1 / x").evaluator!
+  const segs = sampleRealFunction(inv, defaultTransform, 800, 600, [1, 0, 0, 1])
+  // No single segment should jump directly from negative x to positive x across the pole
+  const crossesPole = segs.some((s) => s.x1 < 400 && s.x2 > 400)
+  assert.equal(crossesPole, false)
+  assert.ok(segs.length > 50)
+})
+
+test("findClosestSnapPoint chooses closest visible curve and releases beyond threshold", () => {
+  const sinFn = compileRealFunction("sin(x)").evaluator!
+  const lineFn = compileRealFunction("x").evaluator!
+  const fns = [
+    { id: "sin", evaluator: sinFn, color: "#2563eb", visible: true },
+    { id: "line", evaluator: lineFn, color: "#d97706", visible: true },
+  ]
+
+  // Near (pi/2, 1) which is on sin(x), far from y = x
+  const sx = (Math.PI / 2) * defaultTransform.scaleX + defaultTransform.offsetX
+  const sy = defaultTransform.offsetY - 1 * defaultTransform.scaleY
+  const hit = findClosestSnapPoint(fns, sx, sy + 6, defaultTransform, 20)
+  assert.ok(hit)
+  assert.equal(hit.functionId, "sin")
+  assert.ok(Math.abs(hit.y - Math.sin(hit.x)) < 1e-4)
+
+  // Far away -> null
+  const miss = findClosestSnapPoint(fns, sx, sy + 120, defaultTransform, 20)
+  assert.equal(miss, null)
+
+  // Hidden function ignored
+  const hiddenHit = findClosestSnapPoint(
+    [{ ...fns[0], visible: false }],
+    sx,
+    sy + 4,
+    defaultTransform,
+    20,
+  )
+  assert.equal(hiddenHit, null)
+})
+
+test("computeDerivative returns accurate slopes and rejects corners and poles", () => {
+  const quad = compileRealFunction("x^2").evaluator!
+  const dQuad = computeDerivative(quad, 3)
+  assert.equal(dQuad.differentiable, true)
+  assert.ok(Math.abs((dQuad.slope ?? 0) - 6) < 1e-3)
+
+  const absFn = compileRealFunction("abs(x)").evaluator!
+  const dCorner = computeDerivative(absFn, 0)
+  assert.equal(dCorner.differentiable, false)
+
+  const inv = compileRealFunction("1 / x").evaluator!
+  const dPole = computeDerivative(inv, 0)
+  assert.equal(dPole.differentiable, false)
+
+  const sqrtFn = compileRealFunction("sqrt(x)").evaluator!
+  const dNeg = computeDerivative(sqrtFn, -2)
+  assert.equal(dNeg.differentiable, false)
+})
+
+test("computeDefiniteIntegral distinguishes signed integral from geometric area and flags poles", () => {
+  const sinFn = compileRealFunction("sin(x)").evaluator!
+  const posOnly = computeDefiniteIntegral(sinFn, 0, Math.PI)
+  assert.equal(posOnly.valid, true)
+  assert.ok(Math.abs((posOnly.signed ?? 0) - 2) < 1e-3)
+  assert.ok(Math.abs((posOnly.area ?? 0) - 2) < 1e-3)
+
+  const fullPeriod = computeDefiniteIntegral(sinFn, 0, 2 * Math.PI)
+  assert.equal(fullPeriod.valid, true)
+  assert.ok(Math.abs(fullPeriod.signed ?? 1) < 1e-3)
+  assert.ok(Math.abs((fullPeriod.area ?? 0) - 4) < 1e-2)
+
+  // Reversed bounds flip signed integral while keeping geometric area positive
+  const sq = compileRealFunction("x^2").evaluator!
+  const rev = computeDefiniteIntegral(sq, 2, 0)
+  assert.equal(rev.valid, true)
+  assert.ok(Math.abs((rev.signed ?? 0) + 8 / 3) < 1e-3)
+  assert.ok(Math.abs((rev.area ?? 0) - 8 / 3) < 1e-3)
+
+  // Non-integrable pole 1/x across [-1, 1]
+  const inv = compileRealFunction("1 / x").evaluator!
+  const bad = computeDefiniteIntegral(inv, -1, 1)
+  assert.equal(bad.valid, false)
+
+  // Undefined domain sqrt(x) across [-1, 2]
+  const sqrtFn = compileRealFunction("sqrt(x)").evaluator!
+  const badDomain = computeDefiniteIntegral(sqrtFn, -1, 2)
+  assert.equal(badDomain.valid, false)
+})
+
+test("buildIntegralFillTriangles separates positive and negative signs cleanly", () => {
+  const sinFn = compileRealFunction("sin(x)").evaluator!
+  const tris = buildIntegralFillTriangles(
+    sinFn,
+    0,
+    2 * Math.PI,
+    defaultTransform,
+    [0, 1, 0, 0.3],
+    [1, 0, 0, 0.3],
+    120,
+  )
+  assert.ok(tris.length > 0)
+  assert.equal(tris.some((v) => v.sign > 0), true)
+  assert.equal(tris.some((v) => v.sign < 0), true)
+})
+
+test("findRoots detects sign-change and tangent roots while ignoring poles", () => {
+  const sinFn = compileRealFunction("sin(x)").evaluator!
+  const sinRoots = findRoots(sinFn, -3.5, 3.5)
+  assert.equal(sinRoots.length, 3)
+  assert.ok(Math.abs(sinRoots[0].x + Math.PI) < 1e-4)
+  assert.ok(Math.abs(sinRoots[1].x) < 1e-4)
+  assert.ok(Math.abs(sinRoots[2].x - Math.PI) < 1e-4)
+
+  // Even-multiplicity tangent root at x = 0
+  const sq = compileRealFunction("x^2").evaluator!
+  const sqRoots = findRoots(sq, -2, 2)
+  assert.equal(sqRoots.length, 1)
+  assert.ok(Math.abs(sqRoots[0].x) < 1e-3)
+
+  // Pole of 1/x must NOT produce a false root
+  const inv = compileRealFunction("1 / x").evaluator!
+  const invRoots = findRoots(inv, -3, 3)
+  assert.equal(invRoots.length, 0)
+})
+
+test("findExtrema locates smooth minima/maxima and sharp corner minima", () => {
+  const sinFn = compileRealFunction("sin(x)").evaluator!
+  const sinExt = findExtrema(sinFn, -4, 4)
+  assert.equal(sinExt.length, 2)
+  const minPt = sinExt.find((e) => e.kind === "min")
+  const maxPt = sinExt.find((e) => e.kind === "max")
+  assert.ok(minPt && Math.abs(minPt.x + Math.PI / 2) < 1e-3 && Math.abs(minPt.y + 1) < 1e-4)
+  assert.ok(maxPt && Math.abs(maxPt.x - Math.PI / 2) < 1e-3 && Math.abs(maxPt.y - 1) < 1e-4)
+
+  // Sharp corner minimum of |x - 1|
+  const corner = compileRealFunction("abs(x - 1)").evaluator!
+  const cornerExt = findExtrema(corner, -2, 4)
+  assert.equal(cornerExt.length, 1)
+  assert.equal(cornerExt[0].kind, "min")
+  assert.ok(Math.abs(cornerExt[0].x - 1) < 1e-3 && Math.abs(cornerExt[0].y) < 1e-3)
+
+  // Pole 1/x should not report false extrema
+  const inv = compileRealFunction("1 / x").evaluator!
+  assert.equal(findExtrema(inv, -3, 3).length, 0)
+})
+
+test("findIntersections finds crossings between two functions accurately", () => {
+  const sinFn = compileRealFunction("sin(x)").evaluator!
+  const quadFn = compileRealFunction("0.25 * x^2 - 1").evaluator!
+  const hits = findIntersections(sinFn, quadFn, -4, 4)
+  assert.equal(hits.length, 2)
+  for (const h of hits) {
+    assert.ok(Math.abs(Math.sin(h.x) - (0.25 * h.x * h.x - 1)) < 1e-4)
+  }
+
+  // Tangent intersection: x^2 and y = 0 touch at (0, 0)
+  const sq = compileRealFunction("x^2").evaluator!
+  const zero = compileRealFunction("0").evaluator!
+  const tanHits = findIntersections(sq, zero, -2, 2)
+  assert.equal(tanHits.length, 1)
+  assert.ok(Math.abs(tanHits[0].x) < 1e-3 && Math.abs(tanHits[0].y) < 1e-3)
+})
+
+test("sampleRealFunction renders zoomed-out tan(x) edge-to-edge with no truncated spikes or cross-pole lines", () => {
+  const tanFn = compileRealFunction("tan(x)").evaluator!
+  const width = 1400
+  const height = 760
+  // Match screenshot view: x in [-100, 80], y in [-55, 40]
+  const scaleX = width / 180
+  const scaleY = height / 95
+  const transform: ViewTransform = {
+    scaleX,
+    scaleY,
+    offsetX: 100 * scaleX,
+    offsetY: 40 * scaleY,
+  }
+
+  const t0 = performance.now()
+  const segs = sampleRealFunction(tanFn, transform, width, height, [0.1, 0.4, 0.9, 1], 1.65, 2)
+  const elapsedMs = performance.now() - t0
+  assert.ok(elapsedMs < 200, `Expected fast sampling, got ${elapsedMs.toFixed(1)}ms`)
+  assert.ok(segs.length > 500)
+
+  // Every segment must be finite and vertically clipped close to viewport
+  for (const s of segs) {
+    assert.ok(Number.isFinite(s.x1) && Number.isFinite(s.y1))
+    assert.ok(Number.isFinite(s.x2) && Number.isFinite(s.y2))
+    assert.ok(s.y1 >= -40 && s.y1 <= height + 40)
+    assert.ok(s.y2 >= -40 && s.y2 <= height + 40)
+    // No segment should jump across an asymptote k*pi + pi/2
+    const wx1 = (s.x1 - transform.offsetX) / transform.scaleX
+    const wx2 = (s.x2 - transform.offsetX) / transform.scaleX
+    const p1 = Math.floor((wx1 - Math.PI / 2) / Math.PI)
+    const p2 = Math.floor((wx2 - Math.PI / 2) / Math.PI)
+    assert.equal(p1, p2, `Segment crossed asymptote between x=${wx1.toFixed(3)} and x=${wx2.toFixed(3)}`)
+  }
+
+  // Every complete visible period must reach BOTH top (<= 0) and bottom (>= height) viewport edges
+  const firstK = Math.ceil((-95 - Math.PI / 2) / Math.PI)
+  const lastK = Math.floor((75 - Math.PI / 2) / Math.PI)
+  for (let k = firstK; k < lastK; k++) {
+    const leftPole = Math.PI / 2 + k * Math.PI
+    const rightPole = leftPole + Math.PI
+    let minY = Number.POSITIVE_INFINITY
+    let maxY = Number.NEGATIVE_INFINITY
+    for (const s of segs) {
+      const wxMid = (((s.x1 + s.x2) * 0.5) - transform.offsetX) / transform.scaleX
+      if (wxMid > leftPole && wxMid < rightPole) {
+        minY = Math.min(minY, s.y1, s.y2)
+        maxY = Math.max(maxY, s.y1, s.y2)
+      }
+    }
+    assert.ok(minY <= 0, `Branch k=${k} truncated before top edge (minY=${minY.toFixed(1)})`)
+    assert.ok(maxY >= height, `Branch k=${k} truncated before bottom edge (maxY=${maxY.toFixed(1)})`)
+  }
+})
+
+test("sampleRealFunction handles 1/x, 1/x^2, floor(x), sign(x), sqrt(x), and sin(1/x) cleanly", () => {
+  const width = 900
+  const height = 600
+  const transform: ViewTransform = {
+    scaleX: 75,
+    scaleY: 75,
+    offsetX: 450,
+    offsetY: 300,
+  }
+
+  // 1/x reaches top & bottom edges and never crosses x=0
+  const inv = compileRealFunction("1 / x").evaluator!
+  const invSegs = sampleRealFunction(inv, transform, width, height, [1, 0, 0, 1], 1.65, 2)
+  assert.equal(invSegs.some((s) => s.x1 < 450 && s.x2 > 450), false)
+  assert.ok(Math.min(...invSegs.map((s) => Math.min(s.y1, s.y2))) <= 0)
+  assert.ok(Math.max(...invSegs.map((s) => Math.max(s.y1, s.y2))) >= height)
+
+  // 1/x^2 reaches top edge on both sides and never bridges across x=0
+  const invSq = compileRealFunction("1 / (x^2)").evaluator!
+  const invSqSegs = sampleRealFunction(invSq, transform, width, height, [1, 0, 0, 1], 1.65, 2)
+  assert.equal(invSqSegs.some((s) => s.x1 < 450 && s.x2 > 450), false)
+  const leftMinY = Math.min(...invSqSegs.filter((s) => s.x2 <= 450).map((s) => Math.min(s.y1, s.y2)))
+  const rightMinY = Math.min(...invSqSegs.filter((s) => s.x1 >= 450).map((s) => Math.min(s.y1, s.y2)))
+  assert.ok(leftMinY <= 0, `Left branch of 1/x^2 truncated (minY=${leftMinY.toFixed(1)})`)
+  assert.ok(rightMinY <= 0, `Right branch of 1/x^2 truncated (minY=${rightMinY.toFixed(1)})`)
+
+  // floor(x) has NO vertical connector lines crossing integer jumps
+  const floorFn = compileRealFunction("floor(x)").evaluator!
+  const floorSegs = sampleRealFunction(floorFn, transform, width, height, [0, 1, 0, 1], 1.65, 2)
+  assert.ok(floorSegs.length > 20)
+  for (const s of floorSegs) {
+    assert.ok(Math.abs(s.y2 - s.y1) < 2, `floor(x) drew a jump connector dy=${(s.y2 - s.y1).toFixed(2)}`)
+  }
+  // Check left side reaches close to x=1 (within 0.01 world units)
+  const leftOfOne = floorSegs.filter((s) => (s.x2 - transform.offsetX) / transform.scaleX < 1)
+  const maxLeftX = Math.max(...leftOfOne.map((s) => (s.x2 - transform.offsetX) / transform.scaleX))
+  assert.ok(maxLeftX > 0.99, `floor(x) left branch stopped too early at x=${maxLeftX.toFixed(4)}`)
+
+  // sign(x) has NO vertical connector across x=0
+  const signFn = compileRealFunction("sign(x)").evaluator!
+  const signSegs = sampleRealFunction(signFn, transform, width, height, [0, 1, 1, 1], 1.65, 2)
+  assert.ok(signSegs.length > 10)
+  for (const s of signSegs) {
+    assert.ok(Math.abs(s.y2 - s.y1) < 2, `sign(x) drew a jump connector dy=${(s.y2 - s.y1).toFixed(2)}`)
+  }
+
+  // sqrt(x) approaches x=0 accurately without NaN
+  const sqrtFn = compileRealFunction("sqrt(x)").evaluator!
+  const sqrtSegs = sampleRealFunction(sqrtFn, transform, width, height, [1, 1, 0, 1], 1.65, 2)
+  assert.ok(sqrtSegs.length > 10)
+  const minSqrtX = Math.min(...sqrtSegs.map((s) => (s.x1 - transform.offsetX) / transform.scaleX))
+  assert.ok(minSqrtX >= -1e-4 && minSqrtX < 0.01, `sqrt(x) started at x=${minSqrtX.toFixed(5)}`)
+
+  // Steep continuous curve 20*sin(x) stays connected without spurious gaps near x=0
+  const steepFn = compileRealFunction("20 * sin(x)").evaluator!
+  const steepSegs = sampleRealFunction(steepFn, transform, width, height, [0.5, 0.5, 1, 1], 1.65, 2)
+  const nearZero = steepSegs.filter((s) => Math.abs((s.x1 - 450) / 75) < 0.25)
+  assert.ok(nearZero.length > 5)
+
+  // sin(1/x) essential singularity stays bounded and finite
+  const oscFn = compileRealFunction("sin(1 / x)").evaluator!
+  const oscSegs = sampleRealFunction(oscFn, transform, width, height, [1, 0.5, 0, 1], 1.65, 2)
+  assert.ok(oscSegs.length > 50 && oscSegs.length <= 24000)
+  for (const s of oscSegs) {
+    assert.ok(Number.isFinite(s.x1) && Number.isFinite(s.y1) && Number.isFinite(s.x2) && Number.isFinite(s.y2))
+  }
+})
+
+test("buildIntegralFillTriangles aligns positive and negative fills tightly at poles without drift or jitter", () => {
+  const inv = compileRealFunction("1 / x").evaluator!
+  const t: ViewTransform = {
+    scaleX: 280,
+    scaleY: 280,
+    offsetX: 380,
+    offsetY: 380,
+  }
+  const height = 760
+
+  // Sweep negative bound across multiple grid phases to ensure zero drift/jitter at x=0
+  for (const a of [-0.75, -0.71, -0.7, -0.69, -0.67, -0.53]) {
+    const tris = buildIntegralFillTriangles(
+      inv,
+      a,
+      3.8,
+      t,
+      [0, 1, 0, 0.3],
+      [1, 0, 0, 0.3],
+      180,
+      height,
+    )
+    const negXs = tris.filter((v) => v.sign < 0).map((v) => (v.x - t.offsetX) / t.scaleX)
+    const posXs = tris.filter((v) => v.sign > 0).map((v) => (v.x - t.offsetX) / t.scaleX)
+    assert.ok(negXs.length > 0 && posXs.length > 0)
+    const negMaxX = Math.max(...negXs)
+    const posMinX = Math.min(...posXs)
+    assert.ok(
+      Math.abs(negMaxX) < 1e-4,
+      `a=${a}: negative fill drifted from x=0 to ${negMaxX.toFixed(6)}`,
+    )
+    assert.ok(
+      Math.abs(posMinX) < 1e-4,
+      `a=${a}: positive fill drifted from x=0 to ${posMinX.toFixed(6)}`,
+    )
+    assert.ok(
+      Math.abs(posMinX - negMaxX) < 1e-4,
+      `a=${a}: gap/overlap between neg (${negMaxX}) and pos (${posMinX})`,
+    )
+    // Pole integral must be flagged invalid
+    assert.equal(computeDefiniteIntegral(inv, a, 3.8).valid, false)
+  }
+
+  // tan(x) across pi/2
+  const tanFn = compileRealFunction("tan(x)").evaluator!
+  const tanTris = buildIntegralFillTriangles(
+    tanFn,
+    0,
+    3,
+    t,
+    [0, 1, 0, 0.3],
+    [1, 0, 0, 0.3],
+    180,
+    height,
+  )
+  const tanPosMax = Math.max(
+    ...tanTris.filter((v) => v.sign > 0).map((v) => (v.x - t.offsetX) / t.scaleX),
+  )
+  const tanNegMin = Math.min(
+    ...tanTris.filter((v) => v.sign < 0).map((v) => (v.x - t.offsetX) / t.scaleX),
+  )
+  assert.ok(Math.abs(tanPosMax - Math.PI / 2) < 1e-4, `tan posMax=${tanPosMax}`)
+  assert.ok(Math.abs(tanNegMin - Math.PI / 2) < 1e-4, `tan negMin=${tanNegMin}`)
+
+  // sign(x) across x=0: crisp vertical boundary with full height -1 and +1
+  const signFn = compileRealFunction("sign(x)").evaluator!
+  const signTris = buildIntegralFillTriangles(
+    signFn,
+    -2,
+    2,
+    t,
+    [0, 1, 0, 0.3],
+    [1, 0, 0, 0.3],
+    180,
+    height,
+  )
+  const sNeg = signTris.filter((v) => v.sign < 0)
+  const sPos = signTris.filter((v) => v.sign > 0)
+  const sNegMaxX = Math.max(...sNeg.map((v) => (v.x - t.offsetX) / t.scaleX))
+  const sPosMinX = Math.min(...sPos.map((v) => (v.x - t.offsetX) / t.scaleX))
+  assert.ok(Math.abs(sNegMaxX) < 1e-4, `sign negMaxX=${sNegMaxX}`)
+  assert.ok(Math.abs(sPosMinX) < 1e-4, `sign posMinX=${sPosMinX}`)
+  // No intermediate slanted y values between -1 and 0 or 0 and +1
+  for (const v of sNeg) {
+    const wy = (t.offsetY - v.y) / t.scaleY
+    assert.ok(Math.abs(wy) < 1e-6 || Math.abs(wy + 1) < 1e-6, `Unexpected sign neg y=${wy}`)
+  }
+  for (const v of sPos) {
+    const wy = (t.offsetY - v.y) / t.scaleY
+    assert.ok(Math.abs(wy) < 1e-6 || Math.abs(wy - 1) < 1e-6, `Unexpected sign pos y=${wy}`)
+  }
+})
+
+
+

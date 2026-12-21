@@ -19,7 +19,7 @@ export const SITE_KATEX_MACROS: Record<string, string> = {
   "\\label": "\\htmlId{#1}{\\text{#1}}",
   "\\unit": "\\,\\mathrm{#1}",
   "\\tunit": "\\mathrm{#1}",
-  "\\sinc": "\\operatorname{#1}",
+  "\\sinc": "\\operatorname{sinc}",
   "\\scinot": "#1 \\times 10^{#2}",
 };
 

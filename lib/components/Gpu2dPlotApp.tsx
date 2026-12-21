@@ -9,8 +9,51 @@ import {
   useState,
 } from "react";
 import { Gpu2dPlot } from "lib/controller/gpu2dPlotController";
+import ComplexControlsPanel from "lib/components/ComplexControlsPanel";
 import PolarControlsPanel from "lib/components/PolarControlsPanel";
+import Slider from "lib/components/Slider";
 import Tex from "lib/components/Tex";
+import { detectComplexFeatures } from "lib/graphing/complexAnalysis";
+import {
+  buildContourStrokesAndArrows,
+  findContourEdgeInsertion,
+  hitTestContour,
+  insertContourVertex,
+  integrateContour,
+  removeContourVertex,
+  reverseContour,
+  translateContour,
+} from "lib/graphing/complexContour";
+import {
+  buildHueLegendGradientCss,
+  cAbs,
+  cArg,
+  cIsFinite,
+  compileComplexExpression,
+  evalComplexDerivative,
+  formatComplexAngle,
+  formatComplexPolar,
+  formatComplexRect,
+  formatRealFixed,
+  type CompiledComplexExpression,
+} from "lib/graphing/complexEngine";
+import {
+  DEFAULT_COMPLEX_EXPRESSION,
+  DEFAULT_COMPLEX_FEATURE_CONFIG,
+  DEFAULT_COMPLEX_INSPECTION_CONFIG,
+  DEFAULT_COMPLEX_INTEGRATION_CONFIG,
+  DEFAULT_COMPLEX_RENDER_CONFIG,
+  type Complex,
+  type ComplexContourItem,
+  type ComplexContourResult,
+  type ComplexContourTool,
+  type ComplexFeature,
+  type ComplexFeatureConfig,
+  type ComplexInspectionConfig,
+  type ComplexIntegrationConfig,
+  type ComplexPinPoint,
+  type ComplexRenderConfig,
+} from "lib/graphing/complexTypes";
 import {
   buildContourSegments,
   buildHeatmapTexture,
@@ -132,6 +175,33 @@ type DragState =
       functionId: string;
       end: "a" | "b";
       lastAngle: number;
+    }
+  | {
+      kind: "complexPin";
+      pointerId: number;
+      pinId: string;
+    }
+  | {
+      kind: "complexVertex";
+      pointerId: number;
+      contourId: string;
+      index: number;
+    }
+  | {
+      kind: "complexCenter";
+      pointerId: number;
+      contourId: string;
+    }
+  | {
+      kind: "complexRadius";
+      pointerId: number;
+      contourId: string;
+    }
+  | {
+      kind: "complexBody";
+      pointerId: number;
+      contourId: string;
+      lastWorld: Complex;
     };
 
 interface PendingIntegral {
@@ -389,6 +459,42 @@ export default function Gpu2dPlotApp() {
   );
   const [pendingPolarIntegral, setPendingPolarIntegral] =
     useState<PendingIntegral | null>(null);
+
+  // Independent Complex workspace (default: OKLCH + log bands on (z^2-1)/(z^2+1))
+  const [complexExpr, setComplexExpr] = useState<string>(
+    DEFAULT_COMPLEX_EXPRESSION,
+  );
+  const [complexRenderConfig, setComplexRenderConfig] =
+    useState<ComplexRenderConfig>(DEFAULT_COMPLEX_RENDER_CONFIG);
+  const [complexFeatureConfig, setComplexFeatureConfig] =
+    useState<ComplexFeatureConfig>(DEFAULT_COMPLEX_FEATURE_CONFIG);
+  const [complexInspectionConfig, setComplexInspectionConfig] =
+    useState<ComplexInspectionConfig>(DEFAULT_COMPLEX_INSPECTION_CONFIG);
+  const [complexIntegrationConfig, setComplexIntegrationConfig] =
+    useState<ComplexIntegrationConfig>(DEFAULT_COMPLEX_INTEGRATION_CONFIG);
+  const [complexPins, setComplexPins] = useState<ComplexPinPoint[]>([]);
+  const [complexFeatures, setComplexFeatures] = useState<ComplexFeature[]>([]);
+  const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(
+    null,
+  );
+  const [complexContours, setComplexContours] = useState<ComplexContourItem[]>(
+    [],
+  );
+  const [selectedContourId, setSelectedContourId] = useState<string | null>(
+    null,
+  );
+  const [contourTool, setContourTool] = useState<ComplexContourTool>("select");
+  const [contourDraftVertices, setContourDraftVertices] = useState<Complex[]>(
+    [],
+  );
+  const [contourDraftCircleCenter, setContourDraftCircleCenter] =
+    useState<Complex | null>(null);
+  const [contourResults, setContourResults] = useState<
+    Map<string, ComplexContourResult>
+  >(() => new Map());
+  const complexValidRef = useRef<CompiledComplexExpression | null>(null);
+  const complexAnalysisGenRef = useRef(0);
+  const complexContourGenRef = useRef(0);
 
   const [pointerScreen, setPointerScreen] = useState<{
     x: number;
@@ -671,7 +777,22 @@ export default function Gpu2dPlotApp() {
     return out;
   }, [polarFunctions, compiled.polarMap, angleUnit]);
 
+  const compiledComplex = useMemo(
+    () => compileComplexExpression(complexExpr),
+    [complexExpr],
+  );
+
+  // Preserve last valid compiled complex expression so typing mid-formula stays smooth
+  const activeCompiledComplex = useMemo(() => {
+    if (compiledComplex.ok) {
+      complexValidRef.current = compiledComplex;
+      return compiledComplex;
+    }
+    return complexValidRef.current;
+  }, [compiledComplex]);
+
   const snapHit = useMemo(() => {
+    if (coordSystem === "complex") return null;
     if (!pointerScreen) return null;
     if (!snapping.enabled && mode === "pan") return null;
     const thresh =
@@ -764,10 +885,7 @@ export default function Gpu2dPlotApp() {
         });
         continue;
       }
-      map.set(
-        tan.id,
-        computePolarDerivative(c.evaluator, tan.theta, angleUnit),
-      );
+      map.set(tan.id, computePolarDerivative(c.evaluator, tan.theta, angleUnit));
     }
     return map;
   }, [polarTangents, compiled.polarMap, angleUnit]);
@@ -858,8 +976,132 @@ export default function Gpu2dPlotApp() {
     visibleBounds.xMax,
   ]);
 
+  // Debounced, cancellable complex feature detection (opt-in only)
+  useEffect(() => {
+    if (coordSystem !== "complex") return;
+    const ev = activeCompiledComplex?.evaluator;
+    const meta = activeCompiledComplex?.meta;
+    const anyEnabled =
+      complexFeatureConfig.showZeros ||
+      complexFeatureConfig.showPoles ||
+      complexFeatureConfig.showCritical ||
+      complexFeatureConfig.showSingularities;
+    if (!ev || !meta || !anyEnabled) {
+      setComplexFeatures([]);
+      return;
+    }
+    const gen = ++complexAnalysisGenRef.current;
+    const timer = window.setTimeout(() => {
+      if (gen !== complexAnalysisGenRef.current) return;
+      const detected = detectComplexFeatures(
+        ev,
+        visibleBounds,
+        complexFeatureConfig,
+        meta,
+        () => gen !== complexAnalysisGenRef.current,
+      );
+      if (gen === complexAnalysisGenRef.current) {
+        setComplexFeatures(detected);
+      }
+    }, 140);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    coordSystem,
+    activeCompiledComplex,
+    visibleBounds,
+    complexFeatureConfig,
+  ]);
+
+  // Debounced, cancellable adaptive contour integration
+  useEffect(() => {
+    if (coordSystem !== "complex" || complexContours.length === 0) {
+      setContourResults(new Map());
+      return;
+    }
+    const ev = activeCompiledComplex?.evaluator;
+    const meta = activeCompiledComplex?.meta;
+    if (!ev || !meta) {
+      setContourResults(new Map());
+      return;
+    }
+    const gen = ++complexContourGenRef.current;
+    const timer = window.setTimeout(() => {
+      if (gen !== complexContourGenRef.current) return;
+      const map = new Map<string, ComplexContourResult>();
+      for (const c of complexContours) {
+        if (gen !== complexContourGenRef.current) return;
+        map.set(
+          c.id,
+          integrateContour(
+            ev,
+            c,
+            complexIntegrationConfig,
+            meta,
+            complexFeatures,
+            () => gen !== complexContourGenRef.current,
+          ),
+        );
+      }
+      if (gen === complexContourGenRef.current) {
+        setContourResults(map);
+      }
+    }, 90);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    coordSystem,
+    activeCompiledComplex,
+    complexContours,
+    complexIntegrationConfig,
+    complexFeatures,
+  ]);
+
+  // Live hover inspection readout in Complex mode
+  const complexHoverReadout = useMemo(() => {
+    if (coordSystem !== "complex" || !pointerScreen) return null;
+    const wPos = screenToWorld(pointerScreen.x, pointerScreen.y, transform);
+    const z: Complex = { re: wPos.x, im: wPos.y };
+    const ev = activeCompiledComplex?.evaluator ?? null;
+    const fz = ev ? ev(z) : null;
+    const dfz =
+      ev && complexInspectionConfig.showDerivative
+        ? evalComplexDerivative(ev, z)
+        : null;
+    return { z, fz, dfz };
+  }, [
+    coordSystem,
+    pointerScreen,
+    transform,
+    activeCompiledComplex,
+    complexInspectionConfig.showDerivative,
+  ]);
+
+  const complexHueLegendCss = useMemo(
+    () =>
+      buildHueLegendGradientCss(
+        complexRenderConfig.colorSpace,
+        complexRenderConfig.hueRotationDeg,
+        complexRenderConfig.invertHue,
+        complexRenderConfig.oklchLightness,
+        complexRenderConfig.oklchChroma,
+      ),
+    [
+      complexRenderConfig.colorSpace,
+      complexRenderConfig.hueRotationDeg,
+      complexRenderConfig.invertHue,
+      complexRenderConfig.oklchLightness,
+      complexRenderConfig.oklchChroma,
+    ],
+  );
+
   // Expensive 2D field data (heatmap / contour / quiver) memoized separately from pointer hover
   const fieldSceneData = useMemo(() => {
+    if (coordSystem === "complex") {
+      return { heatmap: null, strokes: [] as StrokeSegmentInstance[] };
+    }
     const { width, height } = canvasSize;
     const bounds = getWorldBounds(transform, width, height);
     let heatmap: HeatmapGpuData | null = null;
@@ -947,6 +1189,277 @@ export default function Gpu2dPlotApp() {
         ? [0.11, 0.098, 0.09, 0.95]
         : [0.99, 0.99, 0.985, 0.95];
 
+    if (coordSystem === "complex") {
+      // --- COMPLEX DOMAIN-COLORING SCENE ASSEMBLY (reuses GPU device & overlays) ---
+      // 1. Coordinate axis labels when domain grid is visible
+      if (complexRenderConfig.domainGrid !== "none") {
+        const tickPalette = {
+          ...palette,
+          labelText: [0.98, 0.98, 0.99, 0.94] as [number, number, number, number],
+          labelBg: [0.06, 0.07, 0.09, 0.56] as [number, number, number, number],
+        };
+        const { ticks } = computeAxisTicks(transform, width, height, "cross");
+        for (const t of ticks) {
+          labels.push({
+            text: t.axis === "y" && t.value !== 0 ? `${t.text}i` : t.text,
+            x: t.x,
+            y: t.y,
+            alignX: t.alignX,
+            alignY: t.alignY,
+            color: tickPalette.labelText,
+            bg: tickPalette.labelBg,
+            fontSizePx: 11,
+          });
+        }
+      }
+
+      // 2. Editable contours, orientation arrows, vertex/center/radius handles
+      for (const c of complexContours) {
+        if (!c.visible) continue;
+        const isSel = c.id === selectedContourId;
+        const segs = buildContourStrokesAndArrows(c, transform, isSel);
+        for (const s of segs) strokes.push(s);
+        const col = hexToRgba(c.color, 1);
+        if (c.kind === "circle") {
+          const centerSc = worldToScreen(c.center.re, c.center.im, transform);
+          const radSc = worldToScreen(c.center.re + c.radius, c.center.im, transform);
+          markers.push({
+            cx: centerSc.x,
+            cy: centerSc.y,
+            radius: isSel ? 5.8 : 4.5,
+            fill: col,
+            stroke: bgContrastRing,
+            strokeWidth: 2,
+          });
+          markers.push({
+            cx: radSc.x,
+            cy: radSc.y,
+            radius: isSel ? 5.4 : 4.2,
+            fill: [0.98, 0.98, 0.99, 1],
+            stroke: col,
+            strokeWidth: 2,
+            shape: 4,
+          });
+        } else {
+          for (let vIdx = 0; vIdx < c.vertices.length; vIdx++) {
+            const v = c.vertices[vIdx];
+            const sc = worldToScreen(v.re, v.im, transform);
+            markers.push({
+              cx: sc.x,
+              cy: sc.y,
+              radius: isSel ? 5.4 : 4.2,
+              fill:
+                c.kind === "polyline" && (vIdx === 0 || vIdx === c.vertices.length - 1)
+                  ? [0.98, 0.98, 0.99, 1]
+                  : col,
+              stroke:
+                c.kind === "polyline" && (vIdx === 0 || vIdx === c.vertices.length - 1)
+                  ? col
+                  : bgContrastRing,
+              strokeWidth: 2,
+            });
+          }
+        }
+      }
+
+      // 3. Draft contour preview while creating polyline/polygon/circle
+      if (contourDraftVertices.length > 0) {
+        const draftCol: [number, number, number, number] = [0.22, 0.74, 0.97, 0.92];
+        for (let i = 0; i < contourDraftVertices.length; i++) {
+          const p = worldToScreen(
+            contourDraftVertices[i].re,
+            contourDraftVertices[i].im,
+            transform,
+          );
+          markers.push({
+            cx: p.x,
+            cy: p.y,
+            radius: 4.5,
+            fill: draftCol,
+            stroke: bgContrastRing,
+            strokeWidth: 1.5,
+          });
+          if (i > 0) {
+            const prev = worldToScreen(
+              contourDraftVertices[i - 1].re,
+              contourDraftVertices[i - 1].im,
+              transform,
+            );
+            strokes.push({
+              x1: prev.x,
+              y1: prev.y,
+              x2: p.x,
+              y2: p.y,
+              halfWidth: 1.6,
+              color: draftCol,
+              dashPeriod: 7,
+            });
+          }
+        }
+        if (pointerScreen) {
+          const last = worldToScreen(
+            contourDraftVertices[contourDraftVertices.length - 1].re,
+            contourDraftVertices[contourDraftVertices.length - 1].im,
+            transform,
+          );
+          strokes.push({
+            x1: last.x,
+            y1: last.y,
+            x2: pointerScreen.x,
+            y2: pointerScreen.y,
+            halfWidth: 1.3,
+            color: [0.22, 0.74, 0.97, 0.65],
+            dashPeriod: 5,
+          });
+        }
+      } else if (contourDraftCircleCenter && pointerScreen) {
+        const cSc = worldToScreen(
+          contourDraftCircleCenter.re,
+          contourDraftCircleCenter.im,
+          transform,
+        );
+        const rW = Math.hypot(
+          screenToWorld(pointerScreen.x, pointerScreen.y, transform).x -
+            contourDraftCircleCenter.re,
+          screenToWorld(pointerScreen.x, pointerScreen.y, transform).y -
+            contourDraftCircleCenter.im,
+        );
+        const draftCol: [number, number, number, number] = [0.22, 0.74, 0.97, 0.85];
+        const segs = 48;
+        for (let i = 0; i < segs; i++) {
+          const a1 = (i / segs) * Math.PI * 2;
+          const a2 = ((i + 1) / segs) * Math.PI * 2;
+          const p1 = worldToScreen(
+            contourDraftCircleCenter.re + rW * Math.cos(a1),
+            contourDraftCircleCenter.im + rW * Math.sin(a1),
+            transform,
+          );
+          const p2 = worldToScreen(
+            contourDraftCircleCenter.re + rW * Math.cos(a2),
+            contourDraftCircleCenter.im + rW * Math.sin(a2),
+            transform,
+          );
+          strokes.push({
+            x1: p1.x,
+            y1: p1.y,
+            x2: p2.x,
+            y2: p2.y,
+            halfWidth: 1.5,
+            color: draftCol,
+          });
+        }
+        markers.push({
+          cx: cSc.x,
+          cy: cSc.y,
+          radius: 4.5,
+          fill: draftCol,
+          stroke: bgContrastRing,
+          strokeWidth: 1.5,
+        });
+      }
+
+      // 4. Detected feature markers (distinct shapes & colors)
+      for (const f of complexFeatures) {
+        const sc = worldToScreen(f.z.re, f.z.im, transform);
+        if (sc.x < -16 || sc.x > width + 16 || sc.y < -16 || sc.y > height + 16)
+          continue;
+        const isSel = f.id === selectedFeatureId;
+        let fill: [number, number, number, number] = [0.06, 0.73, 0.51, 1];
+        let shape: 0 | 1 | 2 | 3 | 4 | 5 = 0;
+        if (f.kind === "pole") {
+          fill = [0.94, 0.27, 0.27, 1];
+          shape = 5;
+        } else if (f.kind === "critical") {
+          fill = [0.96, 0.62, 0.05, 1];
+          shape = 1;
+        } else if (f.kind === "singularity") {
+          fill = [0.66, 0.33, 0.97, 1];
+          shape = 2;
+        } else if (f.kind === "branch") {
+          fill = [0.58, 0.64, 0.72, 1];
+          shape = 4;
+        }
+        markers.push({
+          cx: sc.x,
+          cy: sc.y,
+          radius: isSel ? 8.5 : 6.6,
+          fill,
+          stroke: isSel ? [1, 1, 1, 1] : [0.05, 0.06, 0.08, 0.92],
+          strokeWidth: isSel ? 2.4 : 1.8,
+          shape,
+        });
+        if (isSel) {
+          const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 145);
+          labels.push({
+            text: `${f.kind}${f.order ? `(m=${f.order})` : ""}: ${formatComplexRect(f.z, 2)}`,
+            x: pos.x,
+            y: pos.y,
+            alignX: pos.alignX,
+            alignY: pos.alignY,
+            color: [0.98, 0.98, 0.99, 1],
+            bg: [0.08, 0.09, 0.12, 0.88],
+            fontSizePx: 11,
+          });
+        }
+      }
+
+      // 5. Pinned inspection points
+      for (const pin of complexPins) {
+        const sc = worldToScreen(pin.z.re, pin.z.im, transform);
+        if (sc.x < -16 || sc.x > width + 16 || sc.y < -16 || sc.y > height + 16)
+          continue;
+        markers.push({
+          cx: sc.x,
+          cy: sc.y,
+          radius: 5.8,
+          fill: [0.98, 0.98, 0.99, 1],
+          stroke: [0.26, 0.22, 0.79, 1],
+          strokeWidth: 2.3,
+        });
+        const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 120);
+        labels.push({
+          text: pin.label,
+          x: pos.x,
+          y: pos.y,
+          alignX: pos.alignX,
+          alignY: pos.alignY,
+          color: [0.98, 0.98, 0.99, 1],
+          bg: [0.12, 0.11, 0.24, 0.88],
+          fontSizePx: 11,
+        });
+      }
+
+      const scene: PlotSceneData = {
+        transform,
+        coordSystem,
+        angleUnit,
+        axisLayout,
+        theme: palette,
+        showCrosshair,
+        pointerScreen,
+        pointerWorld: pointerScreen
+          ? screenToWorld(pointerScreen.x, pointerScreen.y, transform)
+          : null,
+        snapHit: null,
+        heatmap: null,
+        integralTriangles: [],
+        strokes,
+        markers,
+        labels,
+        complexDomain: activeCompiledComplex
+          ? {
+              exprKey: activeCompiledComplex.expression,
+              wgslExpr: activeCompiledComplex.wgslExpr,
+              glslExpr: activeCompiledComplex.glslExpr,
+              config: complexRenderConfig,
+              knownNonHolomorphic: activeCompiledComplex.meta.usesNonHolomorphic,
+            }
+          : null,
+      };
+      plot.renderScene(scene);
+      return;
+    }
+
     if (coordSystem === "polar") {
       // --- POLAR SCENE ASSEMBLY (reuses shared GPU buffers & pipelines) ---
       // 1. Sector-area fills
@@ -989,11 +1502,7 @@ export default function Gpu2dPlotApp() {
             snapHit &&
             snapHit.functionId === pendingPolarIntegral.functionId &&
             snapHit.theta !== undefined
-              ? unwrapAngleNear(
-                  snapHit.theta,
-                  pendingPolarIntegral.a,
-                  angleUnit,
-                )
+              ? unwrapAngleNear(snapHit.theta, pendingPolarIntegral.a, angleUnit)
               : unwrapAngleNear(rawAngle, pendingPolarIntegral.a, angleUnit);
           const tris = buildPolarSectorTriangles(
             c.evaluator,
@@ -1500,9 +2009,7 @@ export default function Gpu2dPlotApp() {
           ) {
             const bits: string[] = [];
             if (tan.showCoords) {
-              bits.push(
-                `(${formatValue(tan.x, 2)}, ${formatValue(deriv.y, 2)})`,
-              );
+              bits.push(`(${formatValue(tan.x, 2)}, ${formatValue(deriv.y, 2)})`);
             }
             if (tan.showDerivative) {
               bits.push(
@@ -1535,12 +2042,7 @@ export default function Gpu2dPlotApp() {
         const fnColor = hexToRgba(fnItem.color, 1);
         for (const ep of pts) {
           const sc = worldToScreen(ep.x, ep.y, transform);
-          if (
-            sc.x < -12 ||
-            sc.x > width + 12 ||
-            sc.y < -12 ||
-            sc.y > height + 12
-          )
+          if (sc.x < -12 || sc.x > width + 12 || sc.y < -12 || sc.y > height + 12)
             continue;
           markers.push({
             cx: sc.x,
@@ -1585,12 +2087,7 @@ export default function Gpu2dPlotApp() {
         const fnColor = hexToRgba(fnItem.color, 1);
         for (const rp of pts) {
           const sc = worldToScreen(rp.x, 0, transform);
-          if (
-            sc.x < -12 ||
-            sc.x > width + 12 ||
-            sc.y < -12 ||
-            sc.y > height + 12
-          )
+          if (sc.x < -12 || sc.x > width + 12 || sc.y < -12 || sc.y > height + 12)
             continue;
           markers.push({
             cx: sc.x,
@@ -1632,12 +2129,7 @@ export default function Gpu2dPlotApp() {
         );
         for (const ip of pts) {
           const sc = worldToScreen(ip.x, ip.y, transform);
-          if (
-            sc.x < -12 ||
-            sc.x > width + 12 ||
-            sc.y < -12 ||
-            sc.y > height + 12
-          )
+          if (sc.x < -12 || sc.x > width + 12 || sc.y < -12 || sc.y > height + 12)
             continue;
           markers.push({
             cx: sc.x,
@@ -1832,6 +2324,15 @@ export default function Gpu2dPlotApp() {
     rootResults,
     intersectionItems,
     intersectionResults,
+    activeCompiledComplex,
+    complexRenderConfig,
+    complexFeatures,
+    selectedFeatureId,
+    complexPins,
+    complexContours,
+    selectedContourId,
+    contourDraftVertices,
+    contourDraftCircleCenter,
   ]);
 
   // Pointer hit-testing for existing draggable handles (works in ANY mode)
@@ -1840,6 +2341,56 @@ export default function Gpu2dPlotApp() {
       const hitRadius = 13;
       let bestDist = hitRadius;
       let best: DragState | null = null;
+
+      if (coordSystem === "complex") {
+        // Check pinned inspection points first
+        for (const pin of complexPins) {
+          const p = worldToScreen(pin.z.re, pin.z.im, transform);
+          const d = Math.hypot(p.x - sx, p.y - sy);
+          if (d < bestDist) {
+            bestDist = d;
+            best = { kind: "complexPin", pointerId: -1, pinId: pin.id };
+          }
+        }
+        if (best) return best;
+
+        // Check contour handles/bodies (always draggable in Contour Edit mode, or when clicking handle directly)
+        const cHit = hitTestContour(complexContours, sx, sy, transform, 14);
+        if (cHit && (mode === "contour" || cHit.kind !== "body")) {
+          if (cHit.kind === "vertex") {
+            return {
+              kind: "complexVertex",
+              pointerId: -1,
+              contourId: cHit.contourId,
+              index: cHit.index,
+            };
+          }
+          if (cHit.kind === "center") {
+            return {
+              kind: "complexCenter",
+              pointerId: -1,
+              contourId: cHit.contourId,
+            };
+          }
+          if (cHit.kind === "radius") {
+            return {
+              kind: "complexRadius",
+              pointerId: -1,
+              contourId: cHit.contourId,
+            };
+          }
+          if (cHit.kind === "body" && mode === "contour" && contourTool === "select") {
+            const w = screenToWorld(sx, sy, transform);
+            return {
+              kind: "complexBody",
+              pointerId: -1,
+              contourId: cHit.contourId,
+              lastWorld: { re: w.x, im: w.y },
+            };
+          }
+        }
+        return null;
+      }
 
       if (coordSystem === "polar") {
         for (const tan of polarTangents) {
@@ -1951,6 +2502,10 @@ export default function Gpu2dPlotApp() {
       polarFunctions,
       compiled.polarMap,
       transform,
+      complexPins,
+      complexContours,
+      mode,
+      contourTool,
     ],
   );
 
@@ -1965,9 +2520,68 @@ export default function Gpu2dPlotApp() {
     pointerDownPosRef.current = pos;
     setPointerScreen(pos);
 
-    // 1. Always allow directly dragging existing tangent/integral handles
+    // 0. Contour Edit modifier shortcuts: Alt+click deletes clicked vertex, Ctrl+click inserts vertex on clicked edge
+    if (
+      coordSystem === "complex" &&
+      mode === "contour" &&
+      contourDraftVertices.length === 0 &&
+      !contourDraftCircleCenter
+    ) {
+      if (e.altKey && !e.ctrlKey) {
+        const cHit = hitTestContour(complexContours, pos.x, pos.y, transform, 14);
+        if (cHit && cHit.kind === "vertex") {
+          e.preventDefault();
+          setSelectedContourId(cHit.contourId);
+          setComplexContours((prev) =>
+            prev.map((c) =>
+              c.id === cHit.contourId ? removeContourVertex(c, cHit.index) : c,
+            ),
+          );
+          pointerDownPosRef.current = null;
+          return;
+        }
+      } else if (e.ctrlKey && !e.altKey) {
+        const insertion = findContourEdgeInsertion(
+          complexContours,
+          pos.x,
+          pos.y,
+          transform,
+          selectedContourId,
+          14,
+        );
+        if (insertion) {
+          e.preventDefault();
+          setSelectedContourId(insertion.contourId);
+          setComplexContours((prev) =>
+            prev.map((c) =>
+              c.id === insertion.contourId
+                ? insertContourVertex(c, insertion.insertIndex, insertion.point)
+                : c,
+            ),
+          );
+          e.currentTarget.setPointerCapture(e.pointerId);
+          dragRef.current = {
+            kind: "complexVertex",
+            pointerId: e.pointerId,
+            contourId: insertion.contourId,
+            index: insertion.insertIndex,
+          };
+          return;
+        }
+      }
+    }
+
+    // 1. Always allow directly dragging existing tangent/integral/pin/contour handles
     const handleHit = hitTestHandle(pos.x, pos.y);
     if (handleHit) {
+      if (
+        handleHit.kind === "complexVertex" ||
+        handleHit.kind === "complexCenter" ||
+        handleHit.kind === "complexRadius" ||
+        handleHit.kind === "complexBody"
+      ) {
+        setSelectedContourId(handleHit.contourId);
+      }
       e.currentTarget.setPointerCapture(e.pointerId);
       dragRef.current = { ...handleHit, pointerId: e.pointerId };
       return;
@@ -2039,6 +2653,59 @@ export default function Gpu2dPlotApp() {
             : item,
         ),
       );
+    } else if (drag.kind === "complexPin") {
+      const w = screenToWorld(pos.x, pos.y, transform);
+      setComplexPins((prev) =>
+        prev.map((p) =>
+          p.id === drag.pinId ? { ...p, z: { re: w.x, im: w.y } } : p,
+        ),
+      );
+    } else if (drag.kind === "complexVertex") {
+      const w = screenToWorld(pos.x, pos.y, transform);
+      setComplexContours((prev) =>
+        prev.map((c) => {
+          if (c.id !== drag.contourId) return c;
+          const nextV = [...c.vertices];
+          nextV[drag.index] = { re: w.x, im: w.y };
+          return { ...c, vertices: nextV };
+        }),
+      );
+    } else if (drag.kind === "complexCenter") {
+      const w = screenToWorld(pos.x, pos.y, transform);
+      setComplexContours((prev) =>
+        prev.map((c) =>
+          c.id === drag.contourId
+            ? { ...c, center: { re: w.x, im: w.y } }
+            : c,
+        ),
+      );
+    } else if (drag.kind === "complexRadius") {
+      const w = screenToWorld(pos.x, pos.y, transform);
+      setComplexContours((prev) =>
+        prev.map((c) =>
+          c.id === drag.contourId
+            ? {
+                ...c,
+                radius: Math.max(
+                  0.05,
+                  Math.hypot(w.x - c.center.re, w.y - c.center.im),
+                ),
+              }
+            : c,
+        ),
+      );
+    } else if (drag.kind === "complexBody") {
+      const w = screenToWorld(pos.x, pos.y, transform);
+      const dz: Complex = {
+        re: w.x - drag.lastWorld.re,
+        im: w.y - drag.lastWorld.im,
+      };
+      dragRef.current = { ...drag, lastWorld: { re: w.x, im: w.y } };
+      setComplexContours((prev) =>
+        prev.map((c) =>
+          c.id === drag.contourId ? translateContour(c, dz) : c,
+        ),
+      );
     }
   };
 
@@ -2056,6 +2723,86 @@ export default function Gpu2dPlotApp() {
     if (!drag || drag.kind !== "pan" || !downPos) return;
     const movedPx = Math.hypot(pos.x - downPos.x, pos.y - downPos.y);
     if (movedPx > 5) return;
+
+    // Short click in Complex mode
+    if (coordSystem === "complex") {
+      const w = screenToWorld(pos.x, pos.y, transform);
+      const zClick: Complex = { re: w.x, im: w.y };
+
+      // Check feature marker selection first (works in Pan and Inspect modes)
+      if (mode !== "contour") {
+        let hitFeat: ComplexFeature | null = null;
+        let minD = 14;
+        for (const f of complexFeatures) {
+          const sc = worldToScreen(f.z.re, f.z.im, transform);
+          const d = Math.hypot(sc.x - pos.x, sc.y - pos.y);
+          if (d < minD) {
+            minD = d;
+            hitFeat = f;
+          }
+        }
+        if (hitFeat) {
+          setSelectedFeatureId(hitFeat.id);
+          return;
+        }
+      }
+
+      if (mode === "inspect") {
+        setComplexPins((prev) => [
+          ...prev,
+          {
+            id: nextId("cpin", idCounterRef),
+            label: `P${prev.length + 1}`,
+            z: zClick,
+          },
+        ]);
+        return;
+      }
+
+      if (mode === "contour") {
+        if (contourTool === "polyline" || contourTool === "polygon") {
+          setContourDraftVertices((prev) => [...prev, zClick]);
+          return;
+        }
+        if (contourTool === "circle") {
+          if (!contourDraftCircleCenter) {
+            setContourDraftCircleCenter(zClick);
+          } else {
+            const radius = Math.max(
+              0.08,
+              Math.hypot(
+                zClick.re - contourDraftCircleCenter.re,
+                zClick.im - contourDraftCircleCenter.im,
+              ),
+            );
+            const id = nextId("cc", idCounterRef);
+            setComplexContours((prev) => [
+              ...prev,
+              {
+                id,
+                name: `γ${prev.length + 1}`,
+                kind: "circle",
+                vertices: [],
+                center: contourDraftCircleCenter,
+                radius,
+                orientation: "ccw",
+                color:
+                  DEFAULT_CURVE_COLORS[prev.length % DEFAULT_CURVE_COLORS.length],
+                visible: true,
+              },
+            ]);
+            setSelectedContourId(id);
+            setContourDraftCircleCenter(null);
+            setContourTool("select");
+          }
+          return;
+        }
+        // Select contour body if clicked
+        const hit = hitTestContour(complexContours, pos.x, pos.y, transform, 14);
+        if (hit) setSelectedContourId(hit.contourId);
+      }
+      return;
+    }
 
     // Short click in Polar mode
     if (coordSystem === "polar") {
@@ -2320,7 +3067,7 @@ export default function Gpu2dPlotApp() {
 
   const handleResetView = () => {
     const base = makeDefaultTransform(canvasSize.width, canvasSize.height);
-    if (coordSystem === "polar") {
+    if (coordSystem === "polar" || coordSystem === "complex") {
       setTransform({
         ...base,
         offsetX: canvasSize.width * 0.5,
@@ -2337,9 +3084,30 @@ export default function Gpu2dPlotApp() {
     setPendingIntegral(null);
     setPendingPolarIntegral(null);
     setPendingIntersectFnId(null);
-    if (
+    setContourDraftVertices([]);
+    setContourDraftCircleCenter(null);
+    if (next === "complex") {
+      setMode("pan");
+      const base = makeDefaultTransform(canvasSize.width, canvasSize.height);
+      setTransform({
+        ...base,
+        scaleX: Math.max(base.scaleX, 92),
+        scaleY: Math.max(base.scaleY, 92),
+        offsetX: canvasSize.width * 0.5,
+        offsetY: canvasSize.height * 0.5,
+      });
+    } else if (
       next === "polar" &&
-      (mode === "extremum" || mode === "root" || mode === "intersect")
+      (mode === "extremum" ||
+        mode === "root" ||
+        mode === "intersect" ||
+        mode === "inspect" ||
+        mode === "contour")
+    ) {
+      setMode("pan");
+    } else if (
+      next === "cartesian" &&
+      (mode === "inspect" || mode === "contour")
     ) {
       setMode("pan");
     }
@@ -2384,6 +3152,107 @@ export default function Gpu2dPlotApp() {
     if (next !== "intersect") {
       setPendingIntersectFnId(null);
     }
+    if (next !== "contour") {
+      setContourDraftVertices([]);
+      setContourDraftCircleCenter(null);
+    }
+  };
+
+  const finishContourDraft = () => {
+    const minPts = contourTool === "polygon" ? 3 : 2;
+    if (contourDraftVertices.length < minPts) return;
+    const kind = contourTool === "polygon" ? "polygon" : "polyline";
+    const id = nextId("cc", idCounterRef);
+    setComplexContours((prev) => [
+      ...prev,
+      {
+        id,
+        name: `γ${prev.length + 1}`,
+        kind,
+        vertices: contourDraftVertices,
+        center: { re: 0, im: 0 },
+        radius: 1,
+        orientation: "ccw",
+        color: DEFAULT_CURVE_COLORS[prev.length % DEFAULT_CURVE_COLORS.length],
+        visible: true,
+      },
+    ]);
+    setSelectedContourId(id);
+    setContourDraftVertices([]);
+    setContourTool("select");
+  };
+
+  const addQuickComplexContour = (kind: "circle" | "polygon" | "polyline") => {
+    const id = nextId("cc", idCounterRef);
+    const centerW = screenToWorld(
+      canvasSize.width * 0.5,
+      canvasSize.height * 0.5,
+      transform,
+    );
+    const cx = Number(centerW.x.toFixed(2));
+    const cy = Number(centerW.y.toFixed(2));
+    setComplexContours((prev) => {
+      const color = DEFAULT_CURVE_COLORS[prev.length % DEFAULT_CURVE_COLORS.length];
+      const name = `γ${prev.length + 1}`;
+      if (kind === "circle") {
+        return [
+          ...prev,
+          {
+            id,
+            name,
+            kind: "circle",
+            vertices: [],
+            center: { re: cx, im: cy + 1 },
+            radius: 0.75,
+            orientation: "ccw",
+            color,
+            visible: true,
+          },
+        ];
+      }
+      if (kind === "polygon") {
+        return [
+          ...prev,
+          {
+            id,
+            name,
+            kind: "polygon",
+            vertices: [
+              { re: cx - 1, im: cy - 0.6 },
+              { re: cx + 1, im: cy - 0.6 },
+              { re: cx + 1, im: cy + 0.6 },
+              { re: cx - 1, im: cy + 0.6 },
+            ],
+            center: { re: 0, im: 0 },
+            radius: 1,
+            orientation: "ccw",
+            color,
+            visible: true,
+          },
+        ];
+      }
+      return [
+        ...prev,
+        {
+          id,
+          name,
+          kind: "polyline",
+          vertices: [
+            { re: cx - 1.5, im: cy },
+            { re: cx, im: cy + 0.8 },
+            { re: cx + 1.5, im: cy },
+          ],
+          center: { re: 0, im: 0 },
+          radius: 1,
+          orientation: "ccw",
+          color,
+          visible: true,
+        },
+      ];
+    });
+    setSelectedContourId(id);
+    setMode("contour");
+    setContourTool("select");
   };
 
   // Add visualization helpers (compute color & name inside updater so rapid adds stay distinct)
@@ -2707,6 +3576,7 @@ export default function Gpu2dPlotApp() {
               [
                 { id: "cartesian", label: "Cartesian" },
                 { id: "polar", label: "Polar" },
+                { id: "complex", label: "Complex" },
               ] as const
             ).map((item) => {
               const active = coordSystem === item.id;
@@ -2734,69 +3604,108 @@ export default function Gpu2dPlotApp() {
             aria-label="Interaction mode"
             className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
           >
-            {(
-              [
-                {
-                  id: "pan",
-                  label: "Pan",
-                  title: "Pan viewport and drag handles",
-                  polar: true,
-                },
-                {
-                  id: "tangent",
-                  label: "Tangent",
-                  title: "Click a curve to add a tangent line",
-                  polar: true,
-                },
-                {
-                  id: "integral",
-                  label: coordSystem === "polar" ? "Sector" : "Integral",
-                  title:
-                    coordSystem === "polar"
-                      ? "Click two angles on an r(θ) curve to shade a sector area"
-                      : "Click two points on a curve for a definite integral",
-                  polar: true,
-                },
-                {
-                  id: "extremum",
-                  label: "Extrema",
-                  title: "Click a curve to mark local minima and maxima",
-                  polar: false,
-                },
-                {
-                  id: "root",
-                  label: "Roots",
-                  title: "Click a curve to mark roots f(x) = 0",
-                  polar: false,
-                },
-                {
-                  id: "intersect",
-                  label: "Intersect",
-                  title: "Click two curves consecutively to mark intersections",
-                  polar: false,
-                },
-              ] as const
-            )
-              .filter((item) => coordSystem === "cartesian" || item.polar)
-              .map((item) => {
-                const active = mode === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    title={item.title}
-                    onClick={() => handleModeChange(item.id)}
-                    aria-pressed={active}
-                    className={`px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
-                      active
-                        ? "bg-secondary text-white"
-                        : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
+            {coordSystem === "complex"
+              ? (
+                  [
+                    {
+                      id: "pan",
+                      label: "Pan",
+                      title: "Pan and zoom complex plane; hover inspects values",
+                    },
+                    {
+                      id: "inspect",
+                      label: "Inspect/Pin",
+                      title: "Click to pin inspection points on the complex plane",
+                    },
+                    {
+                      id: "contour",
+                      label: "Contour Edit",
+                      title: "Create, drag, and edit integration contours",
+                    },
+                  ] as const
+                ).map((item) => {
+                  const active = mode === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      title={item.title}
+                      onClick={() => handleModeChange(item.id)}
+                      aria-pressed={active}
+                      className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
+                        active
+                          ? "bg-secondary text-white"
+                          : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })
+              : (
+                  [
+                    {
+                      id: "pan",
+                      label: "Pan",
+                      title: "Pan viewport and drag handles",
+                      polar: true,
+                    },
+                    {
+                      id: "tangent",
+                      label: "Tangent",
+                      title: "Click a curve to add a tangent line",
+                      polar: true,
+                    },
+                    {
+                      id: "integral",
+                      label: coordSystem === "polar" ? "Sector" : "Integral",
+                      title:
+                        coordSystem === "polar"
+                          ? "Click two angles on an r(θ) curve to shade a sector area"
+                          : "Click two points on a curve for a definite integral",
+                      polar: true,
+                    },
+                    {
+                      id: "extremum",
+                      label: "Extrema",
+                      title: "Click a curve to mark local minima and maxima",
+                      polar: false,
+                    },
+                    {
+                      id: "root",
+                      label: "Roots",
+                      title: "Click a curve to mark roots f(x) = 0",
+                      polar: false,
+                    },
+                    {
+                      id: "intersect",
+                      label: "Intersect",
+                      title:
+                        "Click two curves consecutively to mark intersections",
+                      polar: false,
+                    },
+                  ] as const
+                )
+                  .filter((item) => coordSystem === "cartesian" || item.polar)
+                  .map((item) => {
+                    const active = mode === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={item.title}
+                        onClick={() => handleModeChange(item.id)}
+                        aria-pressed={active}
+                        className={`px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
+                          active
+                            ? "bg-secondary text-white"
+                            : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
           </div>
 
           {/* Axis layout toggle (Cartesian) or Angle unit toggle (Polar) */}
@@ -2875,20 +3784,22 @@ export default function Gpu2dPlotApp() {
             Crosshair
           </button>
 
-          <button
-            type="button"
-            onClick={() =>
-              setSnapping((prev) => ({ ...prev, enabled: !prev.enabled }))
-            }
-            aria-pressed={snapping.enabled}
-            className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 rounded-sm border transition-colors focus-visible:outline-2 focus-visible:outline-secondary ${
-              snapping.enabled
-                ? "border-secondary text-secondary bg-secondary/10 dark:border-indigo-400/60 dark:text-indigo-200 dark:bg-indigo-500/20"
-                : "border-text/20 text-text/75 hover:bg-text/5 dark:border-white/20 dark:hover:bg-white/10"
-            }`}
-          >
-            Snap
-          </button>
+          {coordSystem !== "complex" && (
+            <button
+              type="button"
+              onClick={() =>
+                setSnapping((prev) => ({ ...prev, enabled: !prev.enabled }))
+              }
+              aria-pressed={snapping.enabled}
+              className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 rounded-sm border transition-colors focus-visible:outline-2 focus-visible:outline-secondary ${
+                snapping.enabled
+                  ? "border-secondary text-secondary bg-secondary/10 dark:border-indigo-400/60 dark:text-indigo-200 dark:bg-indigo-500/20"
+                  : "border-text/20 text-text/75 hover:bg-text/5 dark:border-white/20 dark:hover:bg-white/10"
+              }`}
+            >
+              Snap
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -2924,31 +3835,124 @@ export default function Gpu2dPlotApp() {
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
             onPointerLeave={handlePointerLeave}
+            onContextMenu={(e) => {
+              if (coordSystem === "complex" && mode === "contour" && e.ctrlKey) {
+                e.preventDefault();
+              }
+            }}
+            onDoubleClick={() => {
+              if (
+                coordSystem === "complex" &&
+                mode === "contour" &&
+                contourDraftVertices.length >=
+                  (contourTool === "polygon" ? 3 : 2)
+              ) {
+                finishContourDraft();
+              }
+            }}
             className={`block h-full w-full touch-none select-none ${cursorClass}`}
           />
 
           {/* Subtle mode cue at top-left only when placing analysis tools */}
           {mode !== "pan" && (
             <div className="pointer-events-none absolute top-2.5 left-2.5 bg-primary/90 border border-text/15 dark:border-white/15 px-2.5 py-1 text-xs text-text/90">
-              {coordSystem === "polar"
-                ? mode === "tangent"
-                  ? "Click an r(θ) curve to add a polar tangent point."
-                  : pendingPolarIntegral
-                    ? `Click a second angle on ${pendingPolarFn?.name ?? "curve"} to set θ₂ (θ₁ = ${formatAngle(pendingPolarIntegral.a, angleUnit)}).`
-                    : "Click an r(θ) curve to place the first sector angle (θ₁)."
-                : mode === "tangent"
-                  ? "Click a function curve to add a tangent point."
-                  : mode === "extremum"
-                    ? "Click a function curve to show its local extrema."
-                    : mode === "root"
-                      ? "Click a function curve to show its roots."
-                      : mode === "intersect"
-                        ? pendingIntersectFn
-                          ? `Selected ${pendingIntersectFn.name}. Click a second function curve to find intersections.`
-                          : "Click the first function curve to find intersections."
-                        : pendingIntegral
-                          ? `Click a second point on ${pendingFn?.name ?? "curve"} to set b (a = ${formatValue(pendingIntegral.a, 2)}).`
-                          : "Click a function curve to place the first integral bound (a)."}
+              {coordSystem === "complex"
+                ? mode === "inspect"
+                  ? "Click anywhere to pin an inspection point; drag existing pins to move."
+                  : contourTool === "circle"
+                    ? contourDraftCircleCenter
+                      ? "Click to set the circle radius."
+                      : "Click to place the circle center."
+                    : contourTool === "polyline" || contourTool === "polygon"
+                      ? `Click to add vertices (${contourDraftVertices.length}); double-click or press Finish path.`
+                      : "Drag vertices or edges to edit · Ctrl+click edge to add vertex · Alt+click vertex to delete."
+                : coordSystem === "polar"
+                  ? mode === "tangent"
+                    ? "Click an r(θ) curve to add a polar tangent point."
+                    : pendingPolarIntegral
+                      ? `Click a second angle on ${pendingPolarFn?.name ?? "curve"} to set θ₂ (θ₁ = ${formatAngle(pendingPolarIntegral.a, angleUnit)}).`
+                      : "Click an r(θ) curve to place the first sector angle (θ₁)."
+                  : mode === "tangent"
+                    ? "Click a function curve to add a tangent point."
+                    : mode === "extremum"
+                      ? "Click a function curve to show its local extrema."
+                      : mode === "root"
+                        ? "Click a function curve to show its roots."
+                        : mode === "intersect"
+                          ? pendingIntersectFn
+                            ? `Selected ${pendingIntersectFn.name}. Click a second function curve to find intersections.`
+                            : "Click the first function curve to find intersections."
+                          : pendingIntegral
+                            ? `Click a second point on ${pendingFn?.name ?? "curve"} to set b (a = ${formatValue(pendingIntegral.a, 2)}).`
+                            : "Click a function curve to place the first integral bound (a)."}
+            </div>
+          )}
+
+          {/* Optional Complex argument hue legend */}
+          {coordSystem === "complex" && complexRenderConfig.showHueLegend && (
+            <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-48 space-y-1">
+              <div className="flex items-center justify-between text-[10px] text-text/75">
+                <span>arg(f(z))</span>
+                <span className="font-mono">{complexRenderConfig.colorSpace.toUpperCase()}</span>
+              </div>
+              <div
+                className="h-2.5 w-full rounded-[1px] border border-text/15 dark:border-white/15"
+                style={{ background: complexHueLegendCss }}
+              />
+              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-text/75">
+                <span>{angleUnit === "deg" ? "−180°" : "−π"}</span>
+                <span>0</span>
+                <span>{angleUnit === "deg" ? "+180°" : "+π"}</span>
+              </div>
+            </div>
+          )}
+
+          {/* Live Complex pointer inspection HUD */}
+          {coordSystem === "complex" && complexHoverReadout && (
+            <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
+              <div>
+                <span className="text-text/60">z = </span>
+                {formatComplexRect(complexHoverReadout.z, complexInspectionConfig.precision)}
+                <span className="text-text/50 ml-2">
+                  |z|={formatRealFixed(cAbs(complexHoverReadout.z), complexInspectionConfig.precision)}{" "}
+                  arg={formatComplexAngle(cArg(complexHoverReadout.z), angleUnit, complexInspectionConfig.precision)}
+                </span>
+              </div>
+              <div>
+                <span className="text-text/60">f(z) = </span>
+                {complexHoverReadout.fz && cIsFinite(complexHoverReadout.fz) ? (
+                  <>
+                    {formatComplexRect(complexHoverReadout.fz, complexInspectionConfig.precision)}
+                    {complexInspectionConfig.showPolar && (
+                      <span className="text-text/70 ml-2">
+                        ({formatComplexPolar(complexHoverReadout.fz, angleUnit, complexInspectionConfig.precision)})
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-amber-700 dark:text-amber-300">
+                    undefined / non-finite
+                  </span>
+                )}
+              </div>
+              {complexInspectionConfig.showDerivative && (
+                <div>
+                  <span className="text-text/60">f&prime;(z) = </span>
+                  {complexHoverReadout.dfz && cIsFinite(complexHoverReadout.dfz) ? (
+                    <>
+                      {formatComplexRect(complexHoverReadout.dfz, complexInspectionConfig.precision)}
+                      <span className="text-text/60 ml-2">
+                        |f&prime;|={formatRealFixed(cAbs(complexHoverReadout.dfz), complexInspectionConfig.precision)}{" "}
+                        arg={formatComplexAngle(cArg(complexHoverReadout.dfz), angleUnit, complexInspectionConfig.precision)}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-amber-700 dark:text-amber-300">
+                      undefined
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -2968,7 +3972,98 @@ export default function Gpu2dPlotApp() {
             aria-label="Graph controls"
             className="w-full lg:w-95 xl:w-05 max-h-[46vh] lg:max-h-none shrink-0 overflow-y-auto border-t lg:border-t-0 lg:border-l border-text/15 dark:border-white/15 bg-black/1.5 dark:bg-white/2"
           >
-            {coordSystem === "polar" ? (
+            {coordSystem === "complex" ? (
+              <ComplexControlsPanel
+                expression={complexExpr}
+                compiled={compiledComplex}
+                activeEvaluator={activeCompiledComplex?.evaluator ?? null}
+                angleUnit={angleUnit}
+                renderConfig={complexRenderConfig}
+                featureConfig={complexFeatureConfig}
+                features={complexFeatures}
+                selectedFeatureId={selectedFeatureId}
+                inspectionConfig={complexInspectionConfig}
+                pins={complexPins}
+                contours={complexContours}
+                selectedContourId={selectedContourId}
+                contourTool={contourTool}
+                hasDraftVertices={contourDraftVertices.length > 0}
+                integrationConfig={complexIntegrationConfig}
+                contourResults={contourResults}
+                onExpressionChange={setComplexExpr}
+                onUpdateRender={(patch) =>
+                  setComplexRenderConfig((prev) => ({ ...prev, ...patch }))
+                }
+                onUpdateFeatureConfig={(patch) =>
+                  setComplexFeatureConfig((prev) => ({ ...prev, ...patch }))
+                }
+                onSelectFeature={setSelectedFeatureId}
+                onUpdateInspectionConfig={(patch) =>
+                  setComplexInspectionConfig((prev) => ({ ...prev, ...patch }))
+                }
+                onRemovePin={(id) =>
+                  setComplexPins((prev) => prev.filter((p) => p.id !== id))
+                }
+                onClearPins={() => setComplexPins([])}
+                onSetContourTool={(t) => {
+                  setContourTool(t);
+                  setContourDraftVertices([]);
+                  setContourDraftCircleCenter(null);
+                }}
+                onFinishContourDraft={finishContourDraft}
+                onCancelContourDraft={() => {
+                  setContourDraftVertices([]);
+                  setContourDraftCircleCenter(null);
+                }}
+                onAddQuickContour={addQuickComplexContour}
+                onSelectContour={setSelectedContourId}
+                onUpdateContour={(id, patch) =>
+                  setComplexContours((prev) =>
+                    prev.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+                  )
+                }
+                onReverseContour={(id) =>
+                  setComplexContours((prev) =>
+                    prev.map((c) => (c.id === id ? reverseContour(c) : c)),
+                  )
+                }
+                onDuplicateContour={(id) => {
+                  setComplexContours((prev) => {
+                    const src = prev.find((c) => c.id === id);
+                    if (!src) return prev;
+                    const copy = translateContour(
+                      {
+                        ...src,
+                        id: nextId("cc", idCounterRef),
+                        name: `${src.name} copy`,
+                        color:
+                          DEFAULT_CURVE_COLORS[
+                            prev.length % DEFAULT_CURVE_COLORS.length
+                          ],
+                      },
+                      { re: 0.35, im: 0.35 },
+                    );
+                    setSelectedContourId(copy.id);
+                    return [...prev, copy];
+                  });
+                }}
+                onRemoveContour={(id) => {
+                  setComplexContours((prev) => prev.filter((c) => c.id !== id));
+                  if (selectedContourId === id) setSelectedContourId(null);
+                }}
+                onRemoveContourVertex={(id, index) =>
+                  setComplexContours((prev) =>
+                    prev.map((c) =>
+                      c.id === id ? removeContourVertex(c, index) : c,
+                    ),
+                  )
+                }
+                onUpdateIntegrationConfig={(patch) =>
+                  setComplexIntegrationConfig((prev) => ({ ...prev, ...patch }))
+                }
+                onEnterContourMode={() => setMode("contour")}
+              />
+            ) : coordSystem === "polar" ? (
               <PolarControlsPanel
                 angleUnit={angleUnit}
                 visualizations={polarVisualizations}
@@ -3005,1176 +4100,1132 @@ export default function Gpu2dPlotApp() {
                 }
               />
             ) : (
-              <>
-                {/* Section: Visualizations */}
-                <div className="border-b border-text/12 dark:border-white/12 p-3.5">
-                  <div className="flex items-center justify-between gap-2 mb-2.5">
-                    <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
-                      Visualizations
-                    </h2>
-                    <span className="text-[11px] text-text/50 tabular-nums">
-                      {visualizations.length}
-                    </span>
-                  </div>
+            <>
+            {/* Section: Visualizations */}
+            <div className="border-b border-text/12 dark:border-white/12 p-3.5">
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
+                  Visualizations
+                </h2>
+                <span className="text-[11px] text-text/50 tabular-nums">
+                  {visualizations.length}
+                </span>
+              </div>
 
-                  <div className="grid grid-cols-3 gap-1.5 mb-3">
-                    {(
-                      [
-                        "function",
-                        "parametric",
-                        "contour",
-                        "quiver",
-                        "heatmap",
-                      ] as const
-                    ).map((kind) => (
-                      <button
-                        key={kind}
-                        type="button"
-                        onClick={() => addVisualization(kind)}
-                        className="px-2 py-1 text-[11px] font-medium border border-text/20 dark:border-white/20 rounded-sm hover:bg-text/5 dark:hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-secondary whitespace-nowrap text-center"
-                      >
-                        + {KIND_LABELS[kind]}
-                      </button>
-                    ))}
-                  </div>
+              <div className="grid grid-cols-3 gap-1.5 mb-3">
+                {(
+                  [
+                    "function",
+                    "parametric",
+                    "contour",
+                    "quiver",
+                    "heatmap",
+                  ] as const
+                ).map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => addVisualization(kind)}
+                    className="px-2 py-1 text-[11px] font-medium border border-text/20 dark:border-white/20 rounded-sm hover:bg-text/5 dark:hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-secondary whitespace-nowrap text-center"
+                  >
+                    + {KIND_LABELS[kind]}
+                  </button>
+                ))}
+              </div>
 
-                  {visualizations.length === 0 && (
-                    <p className="text-xs text-text/55">
-                      No visualizations yet. Add a function, curve, or field
-                      above.
-                    </p>
-                  )}
+              {visualizations.length === 0 && (
+                <p className="text-xs text-text/55">
+                  No visualizations yet. Add a function, curve, or field above.
+                </p>
+              )}
 
-                  <div className="divide-y divide-text/10 dark:divide-white/10">
-                    {visualizations.map((item) => {
-                      const isHiddenHeatmap =
-                        item.kind === "heatmap" &&
-                        item.visible &&
-                        visibleHeatmapIds[0] !== item.id;
+              <div className="divide-y divide-text/10 dark:divide-white/10">
+                {visualizations.map((item) => {
+                  const isHiddenHeatmap =
+                    item.kind === "heatmap" &&
+                    item.visible &&
+                    visibleHeatmapIds[0] !== item.id;
 
-                      return (
-                        <div
-                          key={item.id}
-                          className="py-3 first:pt-1 last:pb-0 space-y-2"
-                        >
-                          {/* Header row: color picker, name, kind, visibility, delete */}
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <label className="relative flex items-center cursor-pointer shrink-0">
-                                <span className="sr-only">
-                                  Color for {item.name}
-                                </span>
-                                <input
-                                  type="color"
-                                  value={item.color}
-                                  onChange={(e) =>
-                                    updateVis(item.id, {
-                                      color: e.target.value,
-                                    })
-                                  }
-                                  className="h-5 w-5 cursor-pointer rounded-sm border border-text/20 bg-transparent p-0"
-                                />
-                              </label>
-                              <span className="text-xs font-semibold truncate">
-                                {item.kind === "function"
-                                  ? `${item.name}(x)`
-                                  : item.kind === "parametric"
-                                    ? `${item.name}(t)`
-                                    : item.kind === "quiver"
-                                      ? `${item.name}(x, y)`
-                                      : `${item.name}(x, y)`}
-                              </span>
-                              <span className="text-[11px] text-text/55">
-                                {KIND_LABELS[item.kind]}
-                              </span>
-                              {isHiddenHeatmap && (
-                                <span className="text-[10px] text-amber-600 dark:text-amber-400">
-                                  obscured
-                                </span>
+                  return (
+                    <div
+                      key={item.id}
+                      className="py-3 first:pt-1 last:pb-0 space-y-2"
+                    >
+                      {/* Header row: color picker, name, kind, visibility, delete */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <label className="relative flex items-center cursor-pointer shrink-0">
+                            <span className="sr-only">
+                              Color for {item.name}
+                            </span>
+                            <input
+                              type="color"
+                              value={item.color}
+                              onChange={(e) =>
+                                updateVis(item.id, { color: e.target.value })
+                              }
+                              className="h-5 w-5 cursor-pointer rounded-sm border border-text/20 bg-transparent p-0"
+                            />
+                          </label>
+                          <span className="text-xs font-semibold truncate">
+                            {item.kind === "function"
+                              ? `${item.name}(x)`
+                              : item.kind === "parametric"
+                                ? `${item.name}(t)`
+                                : item.kind === "quiver"
+                                  ? `${item.name}(x, y)`
+                                  : `${item.name}(x, y)`}
+                          </span>
+                          <span className="text-[11px] text-text/55">
+                            {KIND_LABELS[item.kind]}
+                          </span>
+                          {isHiddenHeatmap && (
+                            <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                              obscured
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateVis(item.id, { visible: !item.visible })
+                            }
+                            aria-pressed={item.visible}
+                            className="px-1.5 py-0.5 text-[11px] border border-text/15 dark:border-white/15 rounded-sm text-text/75 hover:bg-text/5 focus-visible:outline-2 focus-visible:outline-secondary"
+                          >
+                            {item.visible ? "Hide" : "Show"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeVis(item.id)}
+                            aria-label={`Remove ${item.name}`}
+                            className="px-1.5 py-0.5 text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400 focus-visible:outline-2 focus-visible:outline-secondary"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Expression editors by type */}
+                      {item.kind === "function" &&
+                        (() => {
+                          const c = compiled.realMap.get(item.id);
+                          return (
+                            <div className="space-y-1.5">
+                              <input
+                                type="text"
+                                value={item.expression}
+                                onChange={(e) =>
+                                  updateVis(item.id, {
+                                    expression: e.target.value,
+                                  })
+                                }
+                                aria-label={`${item.name}(x) expression`}
+                                placeholder="e.g. sin(x) + 0.5 * x"
+                                className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono focus-visible:outline-2 focus-visible:outline-secondary"
+                              />
+                              {c?.error ? (
+                                <p className="text-[11px] text-red-600 dark:text-red-400">
+                                  {c.error}
+                                </p>
+                              ) : (
+                                c?.tex && (
+                                  <div className="flex items-center justify-between gap-2 text-xs text-text/80">
+                                    <div className="overflow-x-auto min-w-0">
+                                      <Tex
+                                        math={`${item.name}(x) = ${c.tex}`}
+                                        errorColor="#dc2626"
+                                      />
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => addTangentForFn(item.id)}
+                                        className="text-[11px] text-secondary dark:text-indigo-300 hover:underline whitespace-nowrap"
+                                      >
+                                        + Tangent
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          addIntegralForFn(item.id)
+                                        }
+                                        className="text-[11px] text-secondary dark:text-indigo-300 hover:underline whitespace-nowrap"
+                                      >
+                                        + Integral
+                                      </button>
+                                    </div>
+                                  </div>
+                                )
                               )}
                             </div>
+                          );
+                        })()}
 
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateVis(item.id, { visible: !item.visible })
-                                }
-                                aria-pressed={item.visible}
-                                className="px-1.5 py-0.5 text-[11px] border border-text/15 dark:border-white/15 rounded-sm text-text/75 hover:bg-text/5 focus-visible:outline-2 focus-visible:outline-secondary"
-                              >
-                                {item.visible ? "Hide" : "Show"}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => removeVis(item.id)}
-                                aria-label={`Remove ${item.name}`}
-                                className="px-1.5 py-0.5 text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400 focus-visible:outline-2 focus-visible:outline-secondary"
-                              >
-                                Remove
-                              </button>
+                      {item.kind === "parametric" &&
+                        (() => {
+                          const c = compiled.paramMap.get(item.id);
+                          return (
+                            <div className="space-y-1.5">
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <label className="text-[11px] text-text/70 space-y-0.5">
+                                  <span>x(t)</span>
+                                  <input
+                                    type="text"
+                                    value={item.xExpr}
+                                    onChange={(e) =>
+                                      updateVis(item.id, {
+                                        xExpr: e.target.value,
+                                      })
+                                    }
+                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
+                                  />
+                                </label>
+                                <label className="text-[11px] text-text/70 space-y-0.5">
+                                  <span>y(t)</span>
+                                  <input
+                                    type="text"
+                                    value={item.yExpr}
+                                    onChange={(e) =>
+                                      updateVis(item.id, {
+                                        yExpr: e.target.value,
+                                      })
+                                    }
+                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
+                                  />
+                                </label>
+                              </div>
+                              <div className="grid grid-cols-3 gap-1.5">
+                                <label className="text-[11px] text-text/70 space-y-0.5">
+                                  <span>t min</span>
+                                  <input
+                                    type="number"
+                                    step="0.5"
+                                    value={item.tMin}
+                                    onChange={(e) =>
+                                      updateVis(item.id, {
+                                        tMin: Number(e.target.value),
+                                      })
+                                    }
+                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
+                                  />
+                                </label>
+                                <label className="text-[11px] text-text/70 space-y-0.5">
+                                  <span>t max</span>
+                                  <input
+                                    type="number"
+                                    step="0.5"
+                                    value={item.tMax}
+                                    onChange={(e) =>
+                                      updateVis(item.id, {
+                                        tMax: Number(e.target.value),
+                                      })
+                                    }
+                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
+                                  />
+                                </label>
+                                <label className="text-[11px] text-text/70 space-y-0.5">
+                                  <span>samples</span>
+                                  <input
+                                    type="number"
+                                    min={32}
+                                    max={2000}
+                                    step={50}
+                                    value={item.samples}
+                                    onChange={(e) =>
+                                      updateVis(item.id, {
+                                        samples: Number(e.target.value),
+                                      })
+                                    }
+                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
+                                  />
+                                </label>
+                              </div>
+                              {c?.error && (
+                                <p className="text-[11px] text-red-600 dark:text-red-400">
+                                  {c.error}
+                                </p>
+                              )}
                             </div>
-                          </div>
+                          );
+                        })()}
 
-                          {/* Expression editors by type */}
-                          {item.kind === "function" &&
-                            (() => {
-                              const c = compiled.realMap.get(item.id);
-                              return (
-                                <div className="space-y-1.5">
+                      {item.kind === "contour" &&
+                        (() => {
+                          const c = compiled.scalarMap.get(item.id);
+                          return (
+                            <div className="space-y-1.5">
+                              <input
+                                type="text"
+                                value={item.expression}
+                                onChange={(e) =>
+                                  updateVis(item.id, {
+                                    expression: e.target.value,
+                                  })
+                                }
+                                aria-label="Contour scalar field f(x, y)"
+                                className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono focus-visible:outline-2 focus-visible:outline-secondary"
+                              />
+                              <div className="grid grid-cols-2 gap-2 text-[11px] text-text/70">
+                                <label className="space-y-0.5">
+                                  <span className="flex justify-between">
+                                    <span>Levels</span>
+                                    <span className="tabular-nums">
+                                      {item.levels}
+                                    </span>
+                                  </span>
+                                  <Slider
+                                    min={3}
+                                    max={24}
+                                    value={item.levels}
+                                    defaultValue={10}
+                                    onValueChange={(levels) =>
+                                      updateVis(item.id, { levels })
+                                    }
+                                  />
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span className="flex justify-between">
+                                    <span>Width</span>
+                                    <span className="tabular-nums">
+                                      {item.lineWidth}
+                                    </span>
+                                  </span>
+                                  <Slider
+                                    min={1}
+                                    max={5}
+                                    step={0.5}
+                                    value={item.lineWidth}
+                                    defaultValue={2}
+                                    onValueChange={(lineWidth) =>
+                                      updateVis(item.id, { lineWidth })
+                                    }
+                                  />
+                                </label>
+                              </div>
+                              {c?.error && (
+                                <p className="text-[11px] text-red-600 dark:text-red-400">
+                                  {c.error}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                      {item.kind === "quiver" &&
+                        (() => {
+                          const c = compiled.quiverMap.get(item.id);
+                          return (
+                            <div className="space-y-1.5">
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <label className="text-[11px] text-text/70 space-y-0.5">
+                                  <span>P(x, y)</span>
                                   <input
                                     type="text"
-                                    value={item.expression}
+                                    value={item.pExpr}
                                     onChange={(e) =>
                                       updateVis(item.id, {
-                                        expression: e.target.value,
+                                        pExpr: e.target.value,
                                       })
                                     }
-                                    aria-label={`${item.name}(x) expression`}
-                                    placeholder="e.g. sin(x) + 0.5 * x"
-                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono focus-visible:outline-2 focus-visible:outline-secondary"
+                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
                                   />
-                                  {c?.error ? (
-                                    <p className="text-[11px] text-red-600 dark:text-red-400">
-                                      {c.error}
-                                    </p>
-                                  ) : (
-                                    c?.tex && (
-                                      <div className="flex items-center justify-between gap-2 text-xs text-text/80">
-                                        <div className="overflow-x-auto min-w-0">
-                                          <Tex
-                                            math={`${item.name}(x) = ${c.tex}`}
-                                            errorColor="#dc2626"
-                                          />
-                                        </div>
-                                        <div className="flex items-center gap-1.5 shrink-0">
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              addTangentForFn(item.id)
-                                            }
-                                            className="text-[11px] text-secondary dark:text-indigo-300 hover:underline whitespace-nowrap"
-                                          >
-                                            + Tangent
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              addIntegralForFn(item.id)
-                                            }
-                                            className="text-[11px] text-secondary dark:text-indigo-300 hover:underline whitespace-nowrap"
-                                          >
-                                            + Integral
-                                          </button>
-                                        </div>
-                                      </div>
-                                    )
-                                  )}
-                                </div>
-                              );
-                            })()}
-
-                          {item.kind === "parametric" &&
-                            (() => {
-                              const c = compiled.paramMap.get(item.id);
-                              return (
-                                <div className="space-y-1.5">
-                                  <div className="grid grid-cols-2 gap-1.5">
-                                    <label className="text-[11px] text-text/70 space-y-0.5">
-                                      <span>x(t)</span>
-                                      <input
-                                        type="text"
-                                        value={item.xExpr}
-                                        onChange={(e) =>
-                                          updateVis(item.id, {
-                                            xExpr: e.target.value,
-                                          })
-                                        }
-                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
-                                      />
-                                    </label>
-                                    <label className="text-[11px] text-text/70 space-y-0.5">
-                                      <span>y(t)</span>
-                                      <input
-                                        type="text"
-                                        value={item.yExpr}
-                                        onChange={(e) =>
-                                          updateVis(item.id, {
-                                            yExpr: e.target.value,
-                                          })
-                                        }
-                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
-                                      />
-                                    </label>
-                                  </div>
-                                  <div className="grid grid-cols-3 gap-1.5">
-                                    <label className="text-[11px] text-text/70 space-y-0.5">
-                                      <span>t min</span>
-                                      <input
-                                        type="number"
-                                        step="0.5"
-                                        value={item.tMin}
-                                        onChange={(e) =>
-                                          updateVis(item.id, {
-                                            tMin: Number(e.target.value),
-                                          })
-                                        }
-                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
-                                      />
-                                    </label>
-                                    <label className="text-[11px] text-text/70 space-y-0.5">
-                                      <span>t max</span>
-                                      <input
-                                        type="number"
-                                        step="0.5"
-                                        value={item.tMax}
-                                        onChange={(e) =>
-                                          updateVis(item.id, {
-                                            tMax: Number(e.target.value),
-                                          })
-                                        }
-                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
-                                      />
-                                    </label>
-                                    <label className="text-[11px] text-text/70 space-y-0.5">
-                                      <span>samples</span>
-                                      <input
-                                        type="number"
-                                        min={32}
-                                        max={2000}
-                                        step={50}
-                                        value={item.samples}
-                                        onChange={(e) =>
-                                          updateVis(item.id, {
-                                            samples: Number(e.target.value),
-                                          })
-                                        }
-                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
-                                      />
-                                    </label>
-                                  </div>
-                                  {c?.error && (
-                                    <p className="text-[11px] text-red-600 dark:text-red-400">
-                                      {c.error}
-                                    </p>
-                                  )}
-                                </div>
-                              );
-                            })()}
-
-                          {item.kind === "contour" &&
-                            (() => {
-                              const c = compiled.scalarMap.get(item.id);
-                              return (
-                                <div className="space-y-1.5">
+                                </label>
+                                <label className="text-[11px] text-text/70 space-y-0.5">
+                                  <span>Q(x, y)</span>
                                   <input
                                     type="text"
-                                    value={item.expression}
+                                    value={item.qExpr}
                                     onChange={(e) =>
                                       updateVis(item.id, {
-                                        expression: e.target.value,
+                                        qExpr: e.target.value,
                                       })
                                     }
-                                    aria-label="Contour scalar field f(x, y)"
-                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono focus-visible:outline-2 focus-visible:outline-secondary"
+                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
                                   />
-                                  <div className="grid grid-cols-2 gap-2 text-[11px] text-text/70">
-                                    <label className="space-y-0.5">
-                                      <span className="flex justify-between">
-                                        <span>Levels</span>
-                                        <span className="tabular-nums">
-                                          {item.levels}
-                                        </span>
-                                      </span>
-                                      <input
-                                        type="range"
-                                        min={3}
-                                        max={24}
-                                        value={item.levels}
-                                        onChange={(e) =>
-                                          updateVis(item.id, {
-                                            levels: Number(e.target.value),
-                                          })
-                                        }
-                                        className="w-full accent-secondary"
-                                      />
-                                    </label>
-                                    <label className="space-y-0.5">
-                                      <span className="flex justify-between">
-                                        <span>Width</span>
-                                        <span className="tabular-nums">
-                                          {item.lineWidth}
-                                        </span>
-                                      </span>
-                                      <input
-                                        type="range"
-                                        min={1}
-                                        max={5}
-                                        step={0.5}
-                                        value={item.lineWidth}
-                                        onChange={(e) =>
-                                          updateVis(item.id, {
-                                            lineWidth: Number(e.target.value),
-                                          })
-                                        }
-                                        className="w-full accent-secondary"
-                                      />
-                                    </label>
-                                  </div>
-                                  {c?.error && (
-                                    <p className="text-[11px] text-red-600 dark:text-red-400">
-                                      {c.error}
-                                    </p>
-                                  )}
-                                </div>
-                              );
-                            })()}
+                                </label>
+                              </div>
+                              <div className="grid grid-cols-2 gap-2 text-[11px] text-text/70">
+                                <label className="space-y-0.5">
+                                  <span className="flex justify-between">
+                                    <span>Density</span>
+                                    <span className="tabular-nums">
+                                      {item.density}
+                                    </span>
+                                  </span>
+                                  <Slider
+                                    min={6}
+                                    max={26}
+                                    value={item.density}
+                                    defaultValue={14}
+                                    onValueChange={(density) =>
+                                      updateVis(item.id, { density })
+                                    }
+                                  />
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span className="flex justify-between">
+                                    <span>Scale</span>
+                                    <span className="tabular-nums">
+                                      {item.scale.toFixed(1)}
+                                    </span>
+                                  </span>
+                                  <Slider
+                                    min={0.3}
+                                    max={1.6}
+                                    step={0.1}
+                                    value={item.scale}
+                                    defaultValue={0.9}
+                                    onValueChange={(scale) =>
+                                      updateVis(item.id, { scale })
+                                    }
+                                  />
+                                </label>
+                              </div>
+                              <label className="flex items-center gap-1.5 text-[11px] text-text/80 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={item.colorByMagnitude}
+                                  onChange={(e) =>
+                                    updateVis(item.id, {
+                                      colorByMagnitude: e.target.checked,
+                                    })
+                                  }
+                                  className="accent-secondary"
+                                />
+                                <span>Color arrows by magnitude</span>
+                              </label>
+                              {c?.error && (
+                                <p className="text-[11px] text-red-600 dark:text-red-400">
+                                  {c.error}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
 
-                          {item.kind === "quiver" &&
-                            (() => {
-                              const c = compiled.quiverMap.get(item.id);
-                              return (
-                                <div className="space-y-1.5">
-                                  <div className="grid grid-cols-2 gap-1.5">
-                                    <label className="text-[11px] text-text/70 space-y-0.5">
-                                      <span>P(x, y)</span>
-                                      <input
-                                        type="text"
-                                        value={item.pExpr}
-                                        onChange={(e) =>
-                                          updateVis(item.id, {
-                                            pExpr: e.target.value,
-                                          })
-                                        }
-                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
-                                      />
-                                    </label>
-                                    <label className="text-[11px] text-text/70 space-y-0.5">
-                                      <span>Q(x, y)</span>
-                                      <input
-                                        type="text"
-                                        value={item.qExpr}
-                                        onChange={(e) =>
-                                          updateVis(item.id, {
-                                            qExpr: e.target.value,
-                                          })
-                                        }
-                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
-                                      />
-                                    </label>
-                                  </div>
-                                  <div className="grid grid-cols-2 gap-2 text-[11px] text-text/70">
-                                    <label className="space-y-0.5">
-                                      <span className="flex justify-between">
-                                        <span>Density</span>
-                                        <span className="tabular-nums">
-                                          {item.density}
-                                        </span>
-                                      </span>
-                                      <input
-                                        type="range"
-                                        min={6}
-                                        max={26}
-                                        value={item.density}
-                                        onChange={(e) =>
-                                          updateVis(item.id, {
-                                            density: Number(e.target.value),
-                                          })
-                                        }
-                                        className="w-full accent-secondary"
-                                      />
-                                    </label>
-                                    <label className="space-y-0.5">
-                                      <span className="flex justify-between">
-                                        <span>Scale</span>
-                                        <span className="tabular-nums">
-                                          {item.scale.toFixed(1)}
-                                        </span>
-                                      </span>
-                                      <input
-                                        type="range"
-                                        min={0.3}
-                                        max={1.6}
-                                        step={0.1}
-                                        value={item.scale}
-                                        onChange={(e) =>
-                                          updateVis(item.id, {
-                                            scale: Number(e.target.value),
-                                          })
-                                        }
-                                        className="w-full accent-secondary"
-                                      />
-                                    </label>
-                                  </div>
-                                  <label className="flex items-center gap-1.5 text-[11px] text-text/80 cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={item.colorByMagnitude}
-                                      onChange={(e) =>
-                                        updateVis(item.id, {
-                                          colorByMagnitude: e.target.checked,
-                                        })
-                                      }
-                                      className="accent-secondary"
-                                    />
-                                    <span>Color arrows by magnitude</span>
-                                  </label>
-                                  {c?.error && (
-                                    <p className="text-[11px] text-red-600 dark:text-red-400">
-                                      {c.error}
-                                    </p>
-                                  )}
-                                </div>
-                              );
-                            })()}
-
-                          {item.kind === "heatmap" &&
-                            (() => {
-                              const c = compiled.scalarMap.get(item.id);
-                              return (
-                                <div className="space-y-1.5">
-                                  <input
-                                    type="text"
-                                    value={item.expression}
+                      {item.kind === "heatmap" &&
+                        (() => {
+                          const c = compiled.scalarMap.get(item.id);
+                          return (
+                            <div className="space-y-1.5">
+                              <input
+                                type="text"
+                                value={item.expression}
+                                onChange={(e) =>
+                                  updateVis(item.id, {
+                                    expression: e.target.value,
+                                  })
+                                }
+                                aria-label="Heatmap scalar field f(x, y)"
+                                className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono focus-visible:outline-2 focus-visible:outline-secondary"
+                              />
+                              <div className="grid grid-cols-2 gap-2 text-[11px] text-text/70">
+                                <label className="space-y-0.5">
+                                  <span>Colormap</span>
+                                  <select
+                                    value={item.colormap}
                                     onChange={(e) =>
                                       updateVis(item.id, {
-                                        expression: e.target.value,
+                                        colormap: e.target
+                                          .value as HeatmapColormap,
                                       })
                                     }
-                                    aria-label="Heatmap scalar field f(x, y)"
-                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono focus-visible:outline-2 focus-visible:outline-secondary"
+                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs text-text"
+                                  >
+                                    <option value="viridis">Viridis</option>
+                                    <option value="plasma">Plasma</option>
+                                    <option value="coolwarm">Coolwarm</option>
+                                    <option value="grayscale">Grayscale</option>
+                                  </select>
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span className="flex justify-between">
+                                    <span>Opacity</span>
+                                    <span className="tabular-nums">
+                                      {Math.round(item.opacity * 100)}%
+                                    </span>
+                                  </span>
+                                  <Slider
+                                    min={0.1}
+                                    max={1}
+                                    step={0.05}
+                                    value={item.opacity}
+                                    defaultValue={0.55}
+                                    onValueChange={(opacity) =>
+                                      updateVis(item.id, { opacity })
+                                    }
                                   />
-                                  <div className="grid grid-cols-2 gap-2 text-[11px] text-text/70">
-                                    <label className="space-y-0.5">
-                                      <span>Colormap</span>
-                                      <select
-                                        value={item.colormap}
-                                        onChange={(e) =>
-                                          updateVis(item.id, {
-                                            colormap: e.target
-                                              .value as HeatmapColormap,
-                                          })
-                                        }
-                                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs text-text"
-                                      >
-                                        <option value="viridis">Viridis</option>
-                                        <option value="plasma">Plasma</option>
-                                        <option value="coolwarm">
-                                          Coolwarm
-                                        </option>
-                                        <option value="grayscale">
-                                          Grayscale
-                                        </option>
-                                      </select>
-                                    </label>
-                                    <label className="space-y-0.5">
-                                      <span className="flex justify-between">
-                                        <span>Opacity</span>
-                                        <span className="tabular-nums">
-                                          {Math.round(item.opacity * 100)}%
-                                        </span>
-                                      </span>
-                                      <input
-                                        type="range"
-                                        min={0.1}
-                                        max={1}
-                                        step={0.05}
-                                        value={item.opacity}
-                                        onChange={(e) =>
-                                          updateVis(item.id, {
-                                            opacity: Number(e.target.value),
-                                          })
-                                        }
-                                        className="w-full accent-secondary"
-                                      />
-                                    </label>
-                                  </div>
-                                  {c?.error && (
-                                    <p className="text-[11px] text-red-600 dark:text-red-400">
-                                      {c.error}
-                                    </p>
-                                  )}
-                                </div>
-                              );
-                            })()}
+                                </label>
+                              </div>
+                              {c?.error && (
+                                <p className="text-[11px] text-red-600 dark:text-red-400">
+                                  {c.error}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Section: Tangents & Derivatives */}
+            <div className="border-b border-text/12 dark:border-white/12 p-3.5">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
+                  Tangents &amp; Derivatives
+                </h2>
+                <span className="text-[11px] text-text/50 tabular-nums">
+                  {tangents.length}
+                </span>
+              </div>
+
+              {tangents.length === 0 ? (
+                <p className="text-xs text-text/55">
+                  Switch to Tangent mode and click a curve, or use + Tangent
+                  above.
+                </p>
+              ) : (
+                <div className="divide-y divide-text/10 dark:divide-white/10">
+                  {tangents.map((tan) => {
+                    const fnItem = realFunctions.find(
+                      (f) => f.id === tan.functionId,
+                    );
+                    const deriv = tangentResults.get(tan.id);
+                    return (
+                      <div
+                        key={tan.id}
+                        className="py-2.5 first:pt-0 last:pb-0 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={tan.enabled}
+                              onChange={(e) =>
+                                setTangents((prev) =>
+                                  prev.map((t) =>
+                                    t.id === tan.id
+                                      ? { ...t, enabled: e.target.checked }
+                                      : t,
+                                  ),
+                                )
+                              }
+                              className="accent-secondary"
+                            />
+                            <span
+                              className="h-2.5 w-2.5 rounded-full shrink-0"
+                              style={{
+                                backgroundColor: fnItem?.color ?? "#666",
+                              }}
+                            />
+                            <span>{fnItem?.name ?? "f"} tangent</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTangents((prev) =>
+                                prev.filter((t) => t.id !== tan.id),
+                              )
+                            }
+                            className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
+                          >
+                            Remove
+                          </button>
                         </div>
-                      );
-                    })}
-                  </div>
+
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <label className="flex items-center gap-1.5 text-text/75">
+                            <span>x =</span>
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={Number(tan.x.toFixed(3))}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                if (!Number.isFinite(v)) return;
+                                setTangents((prev) =>
+                                  prev.map((t) =>
+                                    t.id === tan.id ? { ...t, x: v } : t,
+                                  ),
+                                );
+                              }}
+                              className="w-20 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
+                            />
+                          </label>
+                          <div className="text-right tabular-nums text-[11px]">
+                            {deriv?.y !== null && deriv?.y !== undefined ? (
+                              <span>y = {formatValue(deriv.y, 3)}</span>
+                            ) : (
+                              <span className="text-amber-600 dark:text-amber-400">
+                                y undef
+                              </span>
+                            )}
+                            <span className="mx-1.5 text-text/30">·</span>
+                            {deriv?.differentiable && deriv.slope !== null ? (
+                              <span className="font-semibold">
+                                {fnItem?.name ?? "f"}&apos; ={" "}
+                                {formatValue(deriv.slope, 4)}
+                              </span>
+                            ) : (
+                              <span className="text-amber-600 dark:text-amber-400">
+                                {deriv?.reason ?? "Derivative undefined"}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text/75">
+                          <label className="flex items-center gap-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={tan.showLine}
+                              onChange={(e) =>
+                                setTangents((prev) =>
+                                  prev.map((t) =>
+                                    t.id === tan.id
+                                      ? { ...t, showLine: e.target.checked }
+                                      : t,
+                                  ),
+                                )
+                              }
+                              className="accent-secondary"
+                            />
+                            <span>Line</span>
+                          </label>
+                          <label className="flex items-center gap-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={tan.showCoords}
+                              onChange={(e) =>
+                                setTangents((prev) =>
+                                  prev.map((t) =>
+                                    t.id === tan.id
+                                      ? { ...t, showCoords: e.target.checked }
+                                      : t,
+                                  ),
+                                )
+                              }
+                              className="accent-secondary"
+                            />
+                            <span>Coords</span>
+                          </label>
+                          <label className="flex items-center gap-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={tan.showDerivative}
+                              onChange={(e) =>
+                                setTangents((prev) =>
+                                  prev.map((t) =>
+                                    t.id === tan.id
+                                      ? {
+                                          ...t,
+                                          showDerivative: e.target.checked,
+                                        }
+                                      : t,
+                                  ),
+                                )
+                              }
+                              className="accent-secondary"
+                            />
+                            <span>f&apos;(x)</span>
+                          </label>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
+              )}
+            </div>
 
-                {/* Section: Tangents & Derivatives */}
-                <div className="border-b border-text/12 dark:border-white/12 p-3.5">
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
-                      Tangents &amp; Derivatives
-                    </h2>
-                    <span className="text-[11px] text-text/50 tabular-nums">
-                      {tangents.length}
-                    </span>
-                  </div>
+            {/* Section: Definite Integrals */}
+            <div className="border-b border-text/12 dark:border-white/12 p-3.5">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
+                  Definite Integrals
+                </h2>
+                <span className="text-[11px] text-text/50 tabular-nums">
+                  {integrals.length}
+                </span>
+              </div>
 
-                  {tangents.length === 0 ? (
-                    <p className="text-xs text-text/55">
-                      Switch to Tangent mode and click a curve, or use + Tangent
-                      above.
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-text/10 dark:divide-white/10">
-                      {tangents.map((tan) => {
-                        const fnItem = realFunctions.find(
-                          (f) => f.id === tan.functionId,
-                        );
-                        const deriv = tangentResults.get(tan.id);
-                        return (
-                          <div
-                            key={tan.id}
-                            className="py-2.5 first:pt-0 last:pb-0 space-y-1.5"
+              <p className="text-[11px] text-text/60 mb-2.5 flex items-center gap-3">
+                <span className="inline-flex items-center gap-1">
+                  <span className="inline-block h-2.5 w-2.5 bg-emerald-600/45 border border-emerald-700/50" />
+                  Positive
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span
+                    className="inline-block h-2.5 w-2.5 bg-red-600/35 border border-red-700/50"
+                    style={{
+                      backgroundImage:
+                        "repeating-linear-gradient(-45deg, transparent, transparent 2px, rgba(185,28,28,0.45) 2px, rgba(185,28,28,0.45) 3.5px)",
+                    }}
+                  />
+                  Negative (hatched)
+                </span>
+              </p>
+
+              {integrals.length === 0 ? (
+                <p className="text-xs text-text/55">
+                  Switch to Integral mode and click two points on a curve, or
+                  use + Integral above.
+                </p>
+              ) : (
+                <div className="divide-y divide-text/10 dark:divide-white/10">
+                  {integrals.map((item) => {
+                    const fnItem = realFunctions.find(
+                      (f) => f.id === item.functionId,
+                    );
+                    const res = integralResults.get(item.id);
+                    return (
+                      <div
+                        key={item.id}
+                        className="py-2.5 first:pt-0 last:pb-0 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={item.enabled}
+                              onChange={(e) =>
+                                setIntegrals((prev) =>
+                                  prev.map((x) =>
+                                    x.id === item.id
+                                      ? { ...x, enabled: e.target.checked }
+                                      : x,
+                                  ),
+                                )
+                              }
+                              className="accent-secondary"
+                            />
+                            <span
+                              className="h-2.5 w-2.5 rounded-full shrink-0"
+                              style={{
+                                backgroundColor: fnItem?.color ?? "#666",
+                              }}
+                            />
+                            <Tex
+                              math={`I = \\int_{${formatValue(item.a, 2)}}^{${formatValue(item.b, 2)}} ${fnItem?.name ?? "f"}(x)\\,dx`}
+                              errorColor="#dc2626"
+                              className="text-xs"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setIntegrals((prev) =>
+                                prev.filter((x) => x.id !== item.id),
+                              )
+                            }
+                            className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={tan.enabled}
-                                  onChange={(e) =>
-                                    setTangents((prev) =>
-                                      prev.map((t) =>
-                                        t.id === tan.id
-                                          ? { ...t, enabled: e.target.checked }
-                                          : t,
-                                      ),
-                                    )
-                                  }
-                                  className="accent-secondary"
-                                />
-                                <span
-                                  className="h-2.5 w-2.5 rounded-full shrink-0"
-                                  style={{
-                                    backgroundColor: fnItem?.color ?? "#666",
-                                  }}
-                                />
-                                <span>{fnItem?.name ?? "f"} tangent</span>
-                              </label>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setTangents((prev) =>
-                                    prev.filter((t) => t.id !== tan.id),
+                            Remove
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 text-[11px] text-text/75">
+                          <label className="flex items-center gap-1.5">
+                            <span className="whitespace-nowrap shrink-0">
+                              a =
+                            </span>
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={Number(item.a.toFixed(3))}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                if (!Number.isFinite(v)) return;
+                                setIntegrals((prev) =>
+                                  prev.map((x) =>
+                                    x.id === item.id ? { ...x, a: v } : x,
+                                  ),
+                                );
+                              }}
+                              className="w-full min-w-0 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
+                            />
+                          </label>
+                          <label className="flex items-center gap-1.5">
+                            <span className="whitespace-nowrap shrink-0">
+                              b =
+                            </span>
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={Number(item.b.toFixed(3))}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                if (!Number.isFinite(v)) return;
+                                setIntegrals((prev) =>
+                                  prev.map((x) =>
+                                    x.id === item.id ? { ...x, b: v } : x,
+                                  ),
+                                );
+                              }}
+                              className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
+                            />
+                          </label>
+                        </div>
+
+                        {res?.valid ? (
+                          <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+                            <div>
+                              <span className="text-[11px] text-text/60 block">
+                                Signed integral
+                              </span>
+                              <span className="font-semibold">
+                                {formatValue(res.signed ?? 0, 5)}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-[11px] text-text/60 block">
+                                Geometric area
+                              </span>
+                              <span className="font-semibold">
+                                {formatValue(res.area ?? 0, 5)}
+                              </span>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                            {res?.warning ?? "Interval cannot be integrated"}
+                          </p>
+                        )}
+
+                        <div className="flex gap-3 text-[11px] text-text/75">
+                          <label className="flex items-center gap-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={item.showSigned}
+                              onChange={(e) =>
+                                setIntegrals((prev) =>
+                                  prev.map((x) =>
+                                    x.id === item.id
+                                      ? { ...x, showSigned: e.target.checked }
+                                      : x,
+                                  ),
+                                )
+                              }
+                              className="accent-secondary"
+                            />
+                            <span>Label I</span>
+                          </label>
+                          <label className="flex items-center gap-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={item.showArea}
+                              onChange={(e) =>
+                                setIntegrals((prev) =>
+                                  prev.map((x) =>
+                                    x.id === item.id
+                                      ? { ...x, showArea: e.target.checked }
+                                      : x,
+                                  ),
+                                )
+                              }
+                              className="accent-secondary"
+                            />
+                            <span>Label area</span>
+                          </label>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Section: Extrema, Roots & Intersections */}
+            <div className="border-b border-text/12 dark:border-white/12 p-3.5">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
+                  Critical Points
+                </h2>
+                <span className="text-[11px] text-text/50 tabular-nums">
+                  {extremaItems.length +
+                    rootItems.length +
+                    intersectionItems.length}
+                </span>
+              </div>
+
+              {extremaItems.length === 0 &&
+              rootItems.length === 0 &&
+              intersectionItems.length === 0 ? (
+                <p className="text-xs text-text/55">
+                  Use Extrema, Roots, or Intersect in the toolbar and click a
+                  curve.
+                </p>
+              ) : (
+                <div className="divide-y divide-text/10 dark:divide-white/10">
+                  {extremaItems.map((item) => {
+                    const fnItem = realFunctions.find(
+                      (f) => f.id === item.functionId,
+                    );
+                    const pts = extremaResults.get(item.id) ?? [];
+                    return (
+                      <div
+                        key={item.id}
+                        className="py-2 first:pt-0 last:pb-0 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={item.enabled}
+                              onChange={(e) =>
+                                setExtremaItems((prev) =>
+                                  prev.map((x) =>
+                                    x.id === item.id
+                                      ? { ...x, enabled: e.target.checked }
+                                      : x,
+                                  ),
+                                )
+                              }
+                              className="accent-secondary"
+                            />
+                            <span
+                              className="inline-block h-2.5 w-2.5 shrink-0"
+                              style={{
+                                backgroundColor: fnItem?.color ?? "#666",
+                                clipPath: "polygon(50% 0%, 100% 100%, 0% 100%)",
+                              }}
+                            />
+                            <span>{fnItem?.name ?? "f"} extrema</span>
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <label className="flex items-center gap-1 text-[11px] text-text/70 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={item.showCoords}
+                                onChange={(e) =>
+                                  setExtremaItems((prev) =>
+                                    prev.map((x) =>
+                                      x.id === item.id
+                                        ? { ...x, showCoords: e.target.checked }
+                                        : x,
+                                    ),
                                   )
                                 }
-                                className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
-                              >
-                                Remove
-                              </button>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2 text-xs">
-                              <label className="flex items-center gap-1.5 text-text/75">
-                                <span>x =</span>
-                                <input
-                                  type="number"
-                                  step="0.1"
-                                  value={Number(tan.x.toFixed(3))}
-                                  onChange={(e) => {
-                                    const v = Number(e.target.value);
-                                    if (!Number.isFinite(v)) return;
-                                    setTangents((prev) =>
-                                      prev.map((t) =>
-                                        t.id === tan.id ? { ...t, x: v } : t,
-                                      ),
-                                    );
-                                  }}
-                                  className="w-20 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
-                                />
-                              </label>
-                              <div className="text-right tabular-nums text-[11px]">
-                                {deriv?.y !== null && deriv?.y !== undefined ? (
-                                  <span>y = {formatValue(deriv.y, 3)}</span>
-                                ) : (
-                                  <span className="text-amber-600 dark:text-amber-400">
-                                    y undef
-                                  </span>
-                                )}
-                                <span className="mx-1.5 text-text/30">·</span>
-                                {deriv?.differentiable &&
-                                deriv.slope !== null ? (
-                                  <span className="font-semibold">
-                                    {fnItem?.name ?? "f"}&apos; ={" "}
-                                    {formatValue(deriv.slope, 4)}
-                                  </span>
-                                ) : (
-                                  <span className="text-amber-600 dark:text-amber-400">
-                                    {deriv?.reason ?? "Derivative undefined"}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-
-                            <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text/75">
-                              <label className="flex items-center gap-1 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={tan.showLine}
-                                  onChange={(e) =>
-                                    setTangents((prev) =>
-                                      prev.map((t) =>
-                                        t.id === tan.id
-                                          ? { ...t, showLine: e.target.checked }
-                                          : t,
-                                      ),
-                                    )
-                                  }
-                                  className="accent-secondary"
-                                />
-                                <span>Line</span>
-                              </label>
-                              <label className="flex items-center gap-1 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={tan.showCoords}
-                                  onChange={(e) =>
-                                    setTangents((prev) =>
-                                      prev.map((t) =>
-                                        t.id === tan.id
-                                          ? {
-                                              ...t,
-                                              showCoords: e.target.checked,
-                                            }
-                                          : t,
-                                      ),
-                                    )
-                                  }
-                                  className="accent-secondary"
-                                />
-                                <span>Coords</span>
-                              </label>
-                              <label className="flex items-center gap-1 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={tan.showDerivative}
-                                  onChange={(e) =>
-                                    setTangents((prev) =>
-                                      prev.map((t) =>
-                                        t.id === tan.id
-                                          ? {
-                                              ...t,
-                                              showDerivative: e.target.checked,
-                                            }
-                                          : t,
-                                      ),
-                                    )
-                                  }
-                                  className="accent-secondary"
-                                />
-                                <span>f&apos;(x)</span>
-                              </label>
-                            </div>
+                                className="accent-secondary"
+                              />
+                              <span>Labels</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExtremaItems((prev) =>
+                                  prev.filter((x) => x.id !== item.id),
+                                )
+                              }
+                              className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
+                            >
+                              Remove
+                            </button>
                           </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+                        </div>
+                        {pts.length === 0 ? (
+                          <p className="text-[11px] text-text/55">
+                            None in visible range.
+                          </p>
+                        ) : (
+                          <ul className="space-y-0.5 text-[11px] tabular-nums text-text/80 pl-5">
+                            {pts.map((pt, idx) => (
+                              <li key={`${item.id}-${idx}`}>
+                                {pt.kind === "max" ? "Max ▲" : "Min ▼"} (
+                                {formatValue(pt.x, 3)}, {formatValue(pt.y, 3)})
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })}
 
-                {/* Section: Definite Integrals */}
-                <div className="border-b border-text/12 dark:border-white/12 p-3.5">
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
-                      Definite Integrals
-                    </h2>
-                    <span className="text-[11px] text-text/50 tabular-nums">
-                      {integrals.length}
-                    </span>
-                  </div>
-
-                  <p className="text-[11px] text-text/60 mb-2.5 flex items-center gap-3">
-                    <span className="inline-flex items-center gap-1">
-                      <span className="inline-block h-2.5 w-2.5 bg-emerald-600/45 border border-emerald-700/50" />
-                      Positive
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span
-                        className="inline-block h-2.5 w-2.5 bg-red-600/35 border border-red-700/50"
-                        style={{
-                          backgroundImage:
-                            "repeating-linear-gradient(-45deg, transparent, transparent 2px, rgba(185,28,28,0.45) 2px, rgba(185,28,28,0.45) 3.5px)",
-                        }}
-                      />
-                      Negative (hatched)
-                    </span>
-                  </p>
-
-                  {integrals.length === 0 ? (
-                    <p className="text-xs text-text/55">
-                      Switch to Integral mode and click two points on a curve,
-                      or use + Integral above.
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-text/10 dark:divide-white/10">
-                      {integrals.map((item) => {
-                        const fnItem = realFunctions.find(
-                          (f) => f.id === item.functionId,
-                        );
-                        const res = integralResults.get(item.id);
-                        return (
-                          <div
-                            key={item.id}
-                            className="py-2.5 first:pt-0 last:pb-0 space-y-2"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={item.enabled}
-                                  onChange={(e) =>
-                                    setIntegrals((prev) =>
-                                      prev.map((x) =>
-                                        x.id === item.id
-                                          ? { ...x, enabled: e.target.checked }
-                                          : x,
-                                      ),
-                                    )
-                                  }
-                                  className="accent-secondary"
-                                />
-                                <span
-                                  className="h-2.5 w-2.5 rounded-full shrink-0"
-                                  style={{
-                                    backgroundColor: fnItem?.color ?? "#666",
-                                  }}
-                                />
-                                <Tex
-                                  math={`I = \\int_{${formatValue(item.a, 2)}}^{${formatValue(item.b, 2)}} ${fnItem?.name ?? "f"}(x)\\,dx`}
-                                  errorColor="#dc2626"
-                                  className="text-xs"
-                                />
-                              </label>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setIntegrals((prev) =>
-                                    prev.filter((x) => x.id !== item.id),
+                  {rootItems.map((item) => {
+                    const fnItem = realFunctions.find(
+                      (f) => f.id === item.functionId,
+                    );
+                    const pts = rootResults.get(item.id) ?? [];
+                    return (
+                      <div
+                        key={item.id}
+                        className="py-2 first:pt-0 last:pb-0 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={item.enabled}
+                              onChange={(e) =>
+                                setRootItems((prev) =>
+                                  prev.map((x) =>
+                                    x.id === item.id
+                                      ? { ...x, enabled: e.target.checked }
+                                      : x,
+                                  ),
+                                )
+                              }
+                              className="accent-secondary"
+                            />
+                            <span
+                              className="inline-block h-2.5 w-2.5 shrink-0"
+                              style={{
+                                backgroundColor: fnItem?.color ?? "#666",
+                              }}
+                            />
+                            <span>{fnItem?.name ?? "f"} roots</span>
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <label className="flex items-center gap-1 text-[11px] text-text/70 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={item.showCoords}
+                                onChange={(e) =>
+                                  setRootItems((prev) =>
+                                    prev.map((x) =>
+                                      x.id === item.id
+                                        ? { ...x, showCoords: e.target.checked }
+                                        : x,
+                                    ),
                                   )
                                 }
-                                className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
-                              >
-                                Remove
-                              </button>
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-2 text-[11px] text-text/75">
-                              <label className="flex items-center gap-1.5">
-                                <span className="whitespace-nowrap shrink-0">
-                                  a =
-                                </span>
-                                <input
-                                  type="number"
-                                  step="0.1"
-                                  value={Number(item.a.toFixed(3))}
-                                  onChange={(e) => {
-                                    const v = Number(e.target.value);
-                                    if (!Number.isFinite(v)) return;
-                                    setIntegrals((prev) =>
-                                      prev.map((x) =>
-                                        x.id === item.id ? { ...x, a: v } : x,
-                                      ),
-                                    );
-                                  }}
-                                  className="w-full min-w-0 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
-                                />
-                              </label>
-                              <label className="flex items-center gap-1.5">
-                                <span className="whitespace-nowrap shrink-0">
-                                  b =
-                                </span>
-                                <input
-                                  type="number"
-                                  step="0.1"
-                                  value={Number(item.b.toFixed(3))}
-                                  onChange={(e) => {
-                                    const v = Number(e.target.value);
-                                    if (!Number.isFinite(v)) return;
-                                    setIntegrals((prev) =>
-                                      prev.map((x) =>
-                                        x.id === item.id ? { ...x, b: v } : x,
-                                      ),
-                                    );
-                                  }}
-                                  className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
-                                />
-                              </label>
-                            </div>
-
-                            {res?.valid ? (
-                              <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
-                                <div>
-                                  <span className="text-[11px] text-text/60 block">
-                                    Signed integral
-                                  </span>
-                                  <span className="font-semibold">
-                                    {formatValue(res.signed ?? 0, 5)}
-                                  </span>
-                                </div>
-                                <div>
-                                  <span className="text-[11px] text-text/60 block">
-                                    Geometric area
-                                  </span>
-                                  <span className="font-semibold">
-                                    {formatValue(res.area ?? 0, 5)}
-                                  </span>
-                                </div>
-                              </div>
-                            ) : (
-                              <p className="text-[11px] text-amber-600 dark:text-amber-400">
-                                {res?.warning ??
-                                  "Interval cannot be integrated"}
-                              </p>
-                            )}
-
-                            <div className="flex gap-3 text-[11px] text-text/75">
-                              <label className="flex items-center gap-1 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={item.showSigned}
-                                  onChange={(e) =>
-                                    setIntegrals((prev) =>
-                                      prev.map((x) =>
-                                        x.id === item.id
-                                          ? {
-                                              ...x,
-                                              showSigned: e.target.checked,
-                                            }
-                                          : x,
-                                      ),
-                                    )
-                                  }
-                                  className="accent-secondary"
-                                />
-                                <span>Label I</span>
-                              </label>
-                              <label className="flex items-center gap-1 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={item.showArea}
-                                  onChange={(e) =>
-                                    setIntegrals((prev) =>
-                                      prev.map((x) =>
-                                        x.id === item.id
-                                          ? { ...x, showArea: e.target.checked }
-                                          : x,
-                                      ),
-                                    )
-                                  }
-                                  className="accent-secondary"
-                                />
-                                <span>Label area</span>
-                              </label>
-                            </div>
+                                className="accent-secondary"
+                              />
+                              <span>Labels</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRootItems((prev) =>
+                                  prev.filter((x) => x.id !== item.id),
+                                )
+                              }
+                              className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
+                            >
+                              Remove
+                            </button>
                           </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                        </div>
+                        {pts.length === 0 ? (
+                          <p className="text-[11px] text-text/55">
+                            None in visible range.
+                          </p>
+                        ) : (
+                          <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-text/80 pl-5">
+                            {pts.map((pt, idx) => (
+                              <li key={`${item.id}-${idx}`}>
+                                ({formatValue(pt.x, 3)}, 0)
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {intersectionItems.map((item) => {
+                    const fnA = realFunctions.find(
+                      (f) => f.id === item.functionIdA,
+                    );
+                    const fnB = realFunctions.find(
+                      (f) => f.id === item.functionIdB,
+                    );
+                    const pts = intersectionResults.get(item.id) ?? [];
+                    return (
+                      <div
+                        key={item.id}
+                        className="py-2 first:pt-0 last:pb-0 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={item.enabled}
+                              onChange={(e) =>
+                                setIntersectionItems((prev) =>
+                                  prev.map((x) =>
+                                    x.id === item.id
+                                      ? { ...x, enabled: e.target.checked }
+                                      : x,
+                                  ),
+                                )
+                              }
+                              className="accent-secondary"
+                            />
+                            <span className="inline-flex items-center gap-0.5 shrink-0">
+                              <span
+                                className="inline-block h-2 w-2 rotate-45"
+                                style={{
+                                  backgroundColor: fnA?.color ?? "#666",
+                                }}
+                              />
+                              <span
+                                className="inline-block h-2 w-2 rotate-45"
+                                style={{
+                                  backgroundColor: fnB?.color ?? "#666",
+                                }}
+                              />
+                            </span>
+                            <span>
+                              {fnA?.name ?? "f"} ∩ {fnB?.name ?? "g"}
+                            </span>
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <label className="flex items-center gap-1 text-[11px] text-text/70 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={item.showCoords}
+                                onChange={(e) =>
+                                  setIntersectionItems((prev) =>
+                                    prev.map((x) =>
+                                      x.id === item.id
+                                        ? { ...x, showCoords: e.target.checked }
+                                        : x,
+                                    ),
+                                  )
+                                }
+                                className="accent-secondary"
+                              />
+                              <span>Labels</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setIntersectionItems((prev) =>
+                                  prev.filter((x) => x.id !== item.id),
+                                )
+                              }
+                              className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                        {pts.length === 0 ? (
+                          <p className="text-[11px] text-text/55">
+                            None in visible range.
+                          </p>
+                        ) : (
+                          <ul className="space-y-0.5 text-[11px] tabular-nums text-text/80 pl-5">
+                            {pts.map((pt, idx) => (
+                              <li key={`${item.id}-${idx}`}>
+                                ({formatValue(pt.x, 3)}, {formatValue(pt.y, 3)})
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-
-                {/* Section: Extrema, Roots & Intersections */}
-                <div className="border-b border-text/12 dark:border-white/12 p-3.5">
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
-                      Critical Points
-                    </h2>
-                    <span className="text-[11px] text-text/50 tabular-nums">
-                      {extremaItems.length +
-                        rootItems.length +
-                        intersectionItems.length}
-                    </span>
-                  </div>
-
-                  {extremaItems.length === 0 &&
-                  rootItems.length === 0 &&
-                  intersectionItems.length === 0 ? (
-                    <p className="text-xs text-text/55">
-                      Use Extrema, Roots, or Intersect in the toolbar and click
-                      a curve.
-                    </p>
-                  ) : (
-                    <div className="divide-y divide-text/10 dark:divide-white/10">
-                      {extremaItems.map((item) => {
-                        const fnItem = realFunctions.find(
-                          (f) => f.id === item.functionId,
-                        );
-                        const pts = extremaResults.get(item.id) ?? [];
-                        return (
-                          <div
-                            key={item.id}
-                            className="py-2 first:pt-0 last:pb-0 space-y-1"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={item.enabled}
-                                  onChange={(e) =>
-                                    setExtremaItems((prev) =>
-                                      prev.map((x) =>
-                                        x.id === item.id
-                                          ? { ...x, enabled: e.target.checked }
-                                          : x,
-                                      ),
-                                    )
-                                  }
-                                  className="accent-secondary"
-                                />
-                                <span
-                                  className="inline-block h-2.5 w-2.5 shrink-0"
-                                  style={{
-                                    backgroundColor: fnItem?.color ?? "#666",
-                                    clipPath:
-                                      "polygon(50% 0%, 100% 100%, 0% 100%)",
-                                  }}
-                                />
-                                <span>{fnItem?.name ?? "f"} extrema</span>
-                              </label>
-                              <div className="flex items-center gap-2">
-                                <label className="flex items-center gap-1 text-[11px] text-text/70 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={item.showCoords}
-                                    onChange={(e) =>
-                                      setExtremaItems((prev) =>
-                                        prev.map((x) =>
-                                          x.id === item.id
-                                            ? {
-                                                ...x,
-                                                showCoords: e.target.checked,
-                                              }
-                                            : x,
-                                        ),
-                                      )
-                                    }
-                                    className="accent-secondary"
-                                  />
-                                  <span>Labels</span>
-                                </label>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExtremaItems((prev) =>
-                                      prev.filter((x) => x.id !== item.id),
-                                    )
-                                  }
-                                  className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
-                                >
-                                  Remove
-                                </button>
-                              </div>
-                            </div>
-                            {pts.length === 0 ? (
-                              <p className="text-[11px] text-text/55">
-                                None in visible range.
-                              </p>
-                            ) : (
-                              <ul className="space-y-0.5 text-[11px] tabular-nums text-text/80 pl-5">
-                                {pts.map((pt, idx) => (
-                                  <li key={`${item.id}-${idx}`}>
-                                    {pt.kind === "max" ? "Max ▲" : "Min ▼"} (
-                                    {formatValue(pt.x, 3)},{" "}
-                                    {formatValue(pt.y, 3)})
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-                          </div>
-                        );
-                      })}
-
-                      {rootItems.map((item) => {
-                        const fnItem = realFunctions.find(
-                          (f) => f.id === item.functionId,
-                        );
-                        const pts = rootResults.get(item.id) ?? [];
-                        return (
-                          <div
-                            key={item.id}
-                            className="py-2 first:pt-0 last:pb-0 space-y-1"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={item.enabled}
-                                  onChange={(e) =>
-                                    setRootItems((prev) =>
-                                      prev.map((x) =>
-                                        x.id === item.id
-                                          ? { ...x, enabled: e.target.checked }
-                                          : x,
-                                      ),
-                                    )
-                                  }
-                                  className="accent-secondary"
-                                />
-                                <span
-                                  className="inline-block h-2.5 w-2.5 shrink-0"
-                                  style={{
-                                    backgroundColor: fnItem?.color ?? "#666",
-                                  }}
-                                />
-                                <span>{fnItem?.name ?? "f"} roots</span>
-                              </label>
-                              <div className="flex items-center gap-2">
-                                <label className="flex items-center gap-1 text-[11px] text-text/70 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={item.showCoords}
-                                    onChange={(e) =>
-                                      setRootItems((prev) =>
-                                        prev.map((x) =>
-                                          x.id === item.id
-                                            ? {
-                                                ...x,
-                                                showCoords: e.target.checked,
-                                              }
-                                            : x,
-                                        ),
-                                      )
-                                    }
-                                    className="accent-secondary"
-                                  />
-                                  <span>Labels</span>
-                                </label>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setRootItems((prev) =>
-                                      prev.filter((x) => x.id !== item.id),
-                                    )
-                                  }
-                                  className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
-                                >
-                                  Remove
-                                </button>
-                              </div>
-                            </div>
-                            {pts.length === 0 ? (
-                              <p className="text-[11px] text-text/55">
-                                None in visible range.
-                              </p>
-                            ) : (
-                              <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-text/80 pl-5">
-                                {pts.map((pt, idx) => (
-                                  <li key={`${item.id}-${idx}`}>
-                                    ({formatValue(pt.x, 3)}, 0)
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-                          </div>
-                        );
-                      })}
-
-                      {intersectionItems.map((item) => {
-                        const fnA = realFunctions.find(
-                          (f) => f.id === item.functionIdA,
-                        );
-                        const fnB = realFunctions.find(
-                          (f) => f.id === item.functionIdB,
-                        );
-                        const pts = intersectionResults.get(item.id) ?? [];
-                        return (
-                          <div
-                            key={item.id}
-                            className="py-2 first:pt-0 last:pb-0 space-y-1"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={item.enabled}
-                                  onChange={(e) =>
-                                    setIntersectionItems((prev) =>
-                                      prev.map((x) =>
-                                        x.id === item.id
-                                          ? { ...x, enabled: e.target.checked }
-                                          : x,
-                                      ),
-                                    )
-                                  }
-                                  className="accent-secondary"
-                                />
-                                <span className="inline-flex items-center gap-0.5 shrink-0">
-                                  <span
-                                    className="inline-block h-2 w-2 rotate-45"
-                                    style={{
-                                      backgroundColor: fnA?.color ?? "#666",
-                                    }}
-                                  />
-                                  <span
-                                    className="inline-block h-2 w-2 rotate-45"
-                                    style={{
-                                      backgroundColor: fnB?.color ?? "#666",
-                                    }}
-                                  />
-                                </span>
-                                <span>
-                                  {fnA?.name ?? "f"} ∩ {fnB?.name ?? "g"}
-                                </span>
-                              </label>
-                              <div className="flex items-center gap-2">
-                                <label className="flex items-center gap-1 text-[11px] text-text/70 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={item.showCoords}
-                                    onChange={(e) =>
-                                      setIntersectionItems((prev) =>
-                                        prev.map((x) =>
-                                          x.id === item.id
-                                            ? {
-                                                ...x,
-                                                showCoords: e.target.checked,
-                                              }
-                                            : x,
-                                        ),
-                                      )
-                                    }
-                                    className="accent-secondary"
-                                  />
-                                  <span>Labels</span>
-                                </label>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setIntersectionItems((prev) =>
-                                      prev.filter((x) => x.id !== item.id),
-                                    )
-                                  }
-                                  className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
-                                >
-                                  Remove
-                                </button>
-                              </div>
-                            </div>
-                            {pts.length === 0 ? (
-                              <p className="text-[11px] text-text/55">
-                                None in visible range.
-                              </p>
-                            ) : (
-                              <ul className="space-y-0.5 text-[11px] tabular-nums text-text/80 pl-5">
-                                {pts.map((pt, idx) => (
-                                  <li key={`${item.id}-${idx}`}>
-                                    ({formatValue(pt.x, 3)},{" "}
-                                    {formatValue(pt.y, 3)})
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              </>
+              )}
+            </div>
+            </>
             )}
 
             {/* Section: Display & Snapping */}
@@ -4190,19 +5241,18 @@ export default function Gpu2dPlotApp() {
                     {snapping.thresholdPx} px
                   </span>
                 </span>
-                <input
-                  type="range"
+                <Slider
                   min={6}
                   max={60}
                   step={2}
                   value={snapping.thresholdPx}
-                  onChange={(e) =>
+                  defaultValue={24}
+                  onValueChange={(thresholdPx) =>
                     setSnapping((prev) => ({
                       ...prev,
-                      thresholdPx: Number(e.target.value),
+                      thresholdPx,
                     }))
                   }
-                  className="w-full accent-secondary"
                 />
               </label>
 
