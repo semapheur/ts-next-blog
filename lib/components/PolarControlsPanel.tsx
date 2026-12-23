@@ -1,5 +1,3 @@
-
-
 "use client";
 
 import Tex from "lib/components/Tex";

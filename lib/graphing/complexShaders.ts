@@ -420,6 +420,14 @@ fn lineFromDeriv(coord: f32, fw: f32, halfPx: f32) -> f32 {
   return (1.0 - smoothstep(halfPx, halfPx + 1.0, px)) * fade;
 }
 
+fn bandSawAA(coord: f32, fw: f32) -> f32 {
+  let u = fract(coord);
+  let w = clamp(fw * 1.25, 0.002, 0.48);
+  let saw = select((1.0 - u) * (1.0 - w) / w, u, u <= 1.0 - w);
+  let nyquistFade = smoothstep(0.28, 0.58, fw);
+  return mix(saw, 0.5, nyquistFade);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4f {
   let px = in.uv * u.view0.xy;
@@ -451,6 +459,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   let fwLinR = fwidth(clamp(r, 0.0, 1.0e6) / gridScale);
   let angUnitNorm = (argRaw + PI) / TAU;
   let fwArgUnwrap = min(fwidth(angUnitNorm), fwidth(fract(angUnitNorm + 0.5)));
+  let fwBand = fwidth(log2R * max(0.05, u.color1.z));
   let fwModCont = fwidth(log2R / max(0.05, u.color2.w));
   let fwArgCont = fwArgUnwrap * max(2.0, u.color3.y);
 
@@ -493,8 +502,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
     modV = clamp(0.15 + 0.85 * g, 0.1, 1.0);
     modS = clamp(1.0 - 0.55 * max(0.0, g - 0.65) / 0.35, 0.25, 1.0);
   } else if (modMode == 2) {
-    // Periodic logarithmic modulus bands
-    let band = fract(log2R * freq);
+    // Anti-aliased periodic logarithmic modulus bands
+    let band = bandSawAA(log2R * freq, fwBand);
     var ramp = mix(1.0 - modContrast * 0.62, 1.0, band);
     // Subtle global magnitude cue so zeros darken and poles brighten slightly
     let globalT = 0.5 * (2.0 / PI) * atan(logR * 0.22);
@@ -984,6 +993,14 @@ float lineFromDeriv(float coord, float fw, float halfPx) {
   return (1.0 - smoothstep(halfPx, halfPx + 1.0, px)) * fade;
 }
 
+float bandSawAA(float coord, float fw) {
+  float u = fract(coord);
+  float w = clamp(fw * 1.25, 0.002, 0.48);
+  float saw = (u <= 1.0 - w) ? u : ((1.0 - u) * (1.0 - w) / w);
+  float nyquistFade = smoothstep(0.28, 0.58, fw);
+  return mix(saw, 0.5, nyquistFade);
+}
+
 void main() {
   vec4 view0 = u_data[0];
   vec4 view1 = u_data[1];
@@ -1025,6 +1042,7 @@ void main() {
   float fwLinR = fwidth(clamp(r, 0.0, 1.0e6) / gridScale);
   float angUnitNorm = (argRaw + PI) / TAU;
   float fwArgUnwrap = min(fwidth(angUnitNorm), fwidth(fract(angUnitNorm + 0.5)));
+  float fwBand = fwidth(log2R * max(0.05, color1.z));
   float fwModCont = fwidth(log2R / max(0.05, color2.w));
   float fwArgCont = fwArgUnwrap * max(2.0, color3.y);
 
@@ -1063,7 +1081,7 @@ void main() {
     modV = clamp(0.15 + 0.85 * g, 0.1, 1.0);
     modS = clamp(1.0 - 0.55 * max(0.0, g - 0.65) / 0.35, 0.25, 1.0);
   } else if (modMode == 2) {
-    float band = fract(log2R * freq);
+    float band = bandSawAA(log2R * freq, fwBand);
     float ramp = mix(1.0 - modContrast * 0.62, 1.0, band);
     float globalT = 0.5 * (2.0 / PI) * atan(logR * 0.22);
     ramp = clamp(ramp * (1.0 + globalT * 0.28 * modIntensity), 0.12, 1.15);
@@ -1247,3 +1265,725 @@ void main() {
 }
 `
 }
+
+// ============================================================================
+// 3D Per-Fragment Complex Domain Coloring (WebGPU + WebGL2)
+// ============================================================================
+
+export function packComplex3DUniforms(
+  cfg: ComplexRenderConfig,
+  knownNonHolomorphic: boolean,
+  majorX: number,
+  majorY: number,
+  opacity: number,
+  clampCeiling: number,
+  zMinClip: number,
+  zMaxClip: number,
+): Float32Array {
+  const b = new Float32Array(COMPLEX_UNIFORM_FLOATS)
+  const colorSpaceIdx =
+    cfg.colorSpace === "oklch" ? 0 : cfg.colorSpace === "hsl" ? 1 : 2
+  const modModeIdx =
+    cfg.modulusMode === "off" ? 0 : cfg.modulusMode === "continuous" ? 1 : 2
+  const domGridIdx =
+    cfg.domainGrid === "none" ? 0 : cfg.domainGrid === "cartesian" ? 1 : 2
+  const patIdx =
+    cfg.transformedPattern === "none"
+      ? 0
+      : cfg.transformedPattern === "cartesian"
+        ? 1
+        : cfg.transformedPattern === "polar"
+          ? 2
+          : 3
+  const confModeIdx =
+    cfg.conformalityMode === "mask"
+      ? 0
+      : cfg.conformalityMode === "scale"
+        ? 1
+        : 2
+
+  // 0..3: view0 = (opacity, clampCeiling, zMinClip, zMaxClip)
+  b[0] = opacity
+  b[1] = clampCeiling
+  b[2] = zMinClip
+  b[3] = zMaxClip
+  // 4..7: view1 = (0, 0, majorX, majorY)
+  b[6] = Math.max(0.05, majorX)
+  b[7] = Math.max(0.05, majorY)
+  // 8..11: pointer = (0, 0, 0, knownNonHolo)
+  b[11] = knownNonHolomorphic ? 1 : 0
+  // 12..15: color0 = (colorSpace, hueRotRad, invertHue, modulusMode)
+  b[12] = colorSpaceIdx
+  b[13] = (cfg.hueRotationDeg * Math.PI) / 180
+  b[14] = cfg.invertHue ? 1 : 0
+  b[15] = modModeIdx
+  // 16..19: color1 = (oklchL, oklchC, bandFreq, modContrast)
+  b[16] = cfg.oklchLightness
+  b[17] = cfg.oklchChroma
+  b[18] = Math.max(0.05, cfg.bandFrequency)
+  b[19] = cfg.modulusContrast
+  // 20..23: color2 = (modIntensity, invertMod, showModContours, modContourSpacing)
+  b[20] = cfg.modulusIntensity
+  b[21] = cfg.invertModulus ? 1 : 0
+  b[22] = cfg.showModulusContours ? 1 : 0
+  b[23] = Math.max(0.05, cfg.modulusContourSpacing)
+  // 24..27: color3 = (showArgContours, argDivs, domainGrid, transformedPattern)
+  b[24] = cfg.showArgumentContours ? 1 : 0
+  b[25] = Math.max(2, Math.round(cfg.argumentContourDivisions))
+  b[26] = domGridIdx
+  b[27] = patIdx
+  // 28..31: pattern0 = (gridSpacing, polarRadialLog, polarAngularDivs, checkerStyle)
+  b[28] = Math.max(0.02, cfg.gridSpacing)
+  b[29] = cfg.polarRadialLog ? 1 : 0
+  b[30] = Math.max(2, Math.round(cfg.polarAngularDivisions))
+  b[31] = cfg.checkerStyle === "saturation" ? 1 : 0
+  // 32..35: pattern1 = (patternDensity, patternContrast, patternOpacity, derivModEnabled)
+  b[32] = Math.max(0.1, cfg.patternDensity)
+  b[33] = cfg.patternContrast
+  b[34] = cfg.patternOpacity
+  b[35] = cfg.derivativeModulation ? 1 : 0
+  // 36..39: deriv0 = (lowThresh, highThresh, strength, smoothness)
+  b[36] = Math.max(1e-5, cfg.derivLowThreshold)
+  b[37] = Math.max(1e-4, cfg.derivHighThreshold)
+  b[38] = cfg.derivStrength
+  b[39] = Math.max(0.05, cfg.derivSmoothness)
+  // 40..43: conf0 = (enabled, mode, threshold, opacity)
+  b[40] = cfg.conformalityEnabled ? 1 : 0
+  b[41] = confModeIdx
+  b[42] = Math.max(1e-5, cfg.conformalityThreshold)
+  b[43] = cfg.conformalityOpacity
+  // 44..47: conf1 = (crTolerance, 0, 0, 0)
+  b[44] = Math.max(1e-4, cfg.crTolerance)
+  return b
+}
+
+function extractWgslComplexLib(wgslExpr: string): string {
+  const full = buildComplexWgslShader(wgslExpr)
+  const start = full.indexOf("const PI: f32")
+  const end = full.indexOf("@fragment")
+  if (start < 0 || end < 0) return ""
+  return full.slice(start, end).replaceAll("u.view0.x", "c.view0.x")
+}
+
+function extractGlslComplexLib(glslExpr: string): string {
+  const full = buildComplexGlslFragment(glslExpr)
+  const start = full.indexOf("const float PI =")
+  const end = full.indexOf("void main()")
+  if (start < 0 || end < 0) return ""
+  return full.slice(start, end)
+}
+
+export function buildComplex3DWgslShader(wgslExpr: string): string {
+  const lib = extractWgslComplexLib(wgslExpr)
+  return /* wgsl */ `
+struct Scene3D {
+  viewProj: mat4x4f,
+  eyeAndWire: vec4f,      // xyz = eye, w = wireframeWeight
+  keyDirAndTheme: vec4f,  // xyz = keyLight dir, w = isDark (0/1)
+  bgColor: vec4f,
+};
+
+struct ComplexUniforms {
+  view0: vec4f,    // opacity, clampCeiling, zMinClip, zMaxClip
+  view1: vec4f,    // 0, 0, majorX, majorY
+  pointer: vec4f,  // 0, 0, 0, knownNonHolo
+  color0: vec4f,   // colorSpace, hueRotRad, invertHue, modMode
+  color1: vec4f,   // oklchL, oklchC, bandFreq, modContrast
+  color2: vec4f,   // modIntensity, invertMod, showModContours, modContourSpacing
+  color3: vec4f,   // showArgContours, argDivs, domainGrid, transformedPattern
+  pattern0: vec4f, // gridSpacing, polarRadialLog, polarAngularDivs, checkerStyle
+  pattern1: vec4f, // patternDensity, patternContrast, patternOpacity, derivModEnabled
+  deriv0: vec4f,   // lowThresh, highThresh, strength, smoothness
+  conf0: vec4f,    // enabled, mode, threshold, opacity
+  conf1: vec4f,    // crTol, 0, 0, 0
+  bgColor: vec4f,
+  axisColor: vec4f,
+  crosshairColor: vec4f,
+};
+
+@group(0) @binding(0) var<uniform> u: Scene3D;
+@group(0) @binding(1) var<uniform> c: ComplexUniforms;
+
+struct VsIn {
+  @location(0) pos: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) color: vec4f,
+  @location(3) bary: vec3f,
+};
+
+struct VsOut {
+  @builtin(position) clipPos: vec4f,
+  @location(0) worldPos: vec3f,
+  @location(1) worldNormal: vec3f,
+  @location(2) color: vec4f,
+  @location(3) bary: vec3f,
+};
+
+@vertex
+fn vs_main(v: VsIn) -> VsOut {
+  var o: VsOut;
+  o.clipPos = u.viewProj * vec4f(v.pos, 1.0);
+  o.worldPos = v.pos;
+  o.worldNormal = v.normal;
+  o.color = v.color;
+  o.bary = v.bary;
+  return o;
+}
+
+${lib}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4f {
+  let z = vec2f(in.worldPos.x, in.worldPos.y);
+  let w = eval_f(z);
+  let badW = c_bad(w);
+  let safeW = select(w, vec2f(0.0, 0.0), badW);
+  let r = c_abs_s(safeW);
+  let logR = log(max(r, 1.0e-30));
+  let log2R = logR / LN2;
+  let argRaw = atan2(safeW.y, safeW.x);
+
+  // Unconditional fwidth derivatives (uniform control flow required by WebGPU/WGSL)
+  let fwZ = fwidth(z);
+  let fwBary = fwidth(in.bary);
+  let gridScale = max(0.02, c.pattern0.x) / max(0.1, c.pattern1.x);
+  let safeCart = clamp(safeW, vec2f(-1.0e6), vec2f(1.0e6)) / gridScale;
+  let fwCart = fwidth(safeCart);
+  let fwLogR = fwidth(log2R * max(0.1, c.pattern1.x));
+  let fwLinR = fwidth(clamp(r, 0.0, 1.0e6) / gridScale);
+  let angUnitNorm = (argRaw + PI) / TAU;
+  let fwArgUnwrap = min(fwidth(angUnitNorm), fwidth(fract(angUnitNorm + 0.5)));
+  let fwBand = fwidth(log2R * max(0.05, c.color1.z));
+  let fwModCont = fwidth(log2R / max(0.05, c.color2.w));
+  let fwArgCont = fwArgUnwrap * max(2.0, c.color3.y);
+  let fwDomainMajor = max(fwidth(z.x / max(0.05, c.view1.z)), fwidth(z.y / max(0.05, c.view1.w)));
+  let fwDomainMinor = fwDomainMajor * 5.0;
+  let rWorld = length(z);
+  let fwDomainR = fwidth(rWorld / max(0.05, c.view1.z));
+  let thetaDom = atan2(z.y, z.x);
+  let domAngNorm = (thetaDom + PI) / TAU;
+  let fwDomainAng = min(fwidth(domAngNorm), fwidth(fract(domAngNorm + 0.5))) * 12.0;
+  let fwDomAx = min(abs(z.x) / max(fwZ.x, 1.0e-5), abs(z.y) / max(fwZ.y, 1.0e-5));
+
+  // Local finite-difference Jacobian for derivative modulation / conformality overlay
+  let stepWorld = clamp(max(max(fwZ.x, fwZ.y), 1.0e-4) * 0.65, 1.0e-4, 0.04);
+  let wxp = eval_f(z + vec2f(stepWorld, 0.0));
+  let wxm = eval_f(z - vec2f(stepWorld, 0.0));
+  let wyp = eval_f(z + vec2f(0.0, stepWorld));
+  let wym = eval_f(z - vec2f(0.0, stepWorld));
+  let badJac = c_bad(wxp) || c_bad(wxm) || c_bad(wyp) || c_bad(wym);
+  let inv2h = 0.5 / stepWorld;
+  let ddx = (select(wxp, vec2f(0.0), badJac) - select(wxm, vec2f(0.0), badJac)) * inv2h;
+  let ddy = (select(wyp, vec2f(0.0), badJac) - select(wym, vec2f(0.0), badJac)) * inv2h;
+  let ux = ddx.x;
+  let vx = ddx.y;
+  let uy = ddy.x;
+  let vy = ddy.y;
+  let fprime = vec2f(0.5 * (ux + vy), 0.5 * (vx - uy));
+  let fpMag = c_abs_s(fprime);
+  let fpArg = atan2(fprime.y, fprime.x);
+  let jacNorm = max(1.0, sqrt(ux * ux + vx * vx + uy * uy + vy * vy));
+  let crRes = sqrt((ux - vy) * (ux - vy) + (uy + vx) * (uy + vx)) / jacNorm;
+
+  // Cyclic argument hue
+  let rawHue = ((argRaw % TAU) + TAU) % TAU / TAU;
+  let orientedHue = select(rawHue, 1.0 - rawHue, c.color0.z > 0.5);
+  let hue = fract(orientedHue + c.color0.y / TAU);
+
+  // Anti-aliased modulus modulation
+  let modMode = i32(round(c.color0.w));
+  var modL = c.color1.x;
+  var modS = 1.0;
+  var modV = 1.0;
+  let freq = max(0.05, c.color1.z);
+  let modContrast = clamp(c.color1.w, 0.0, 1.0);
+  let modIntensity = clamp(c.color2.x, 0.0, 1.0);
+  let invertMod = c.color2.y > 0.5;
+
+  if (modMode == 1) {
+    var g = 0.5 + 0.5 * (2.0 / PI) * atan(logR * 0.42 * freq);
+    g = mix(0.5, g, modIntensity);
+    if (invertMod) { g = 1.0 - g; }
+    modL = clamp(0.14 + 0.78 * g, 0.08, 0.96);
+    modV = clamp(0.15 + 0.85 * g, 0.1, 1.0);
+    modS = clamp(1.0 - 0.55 * max(0.0, g - 0.65) / 0.35, 0.25, 1.0);
+  } else if (modMode == 2) {
+    let band = bandSawAA(log2R * freq, fwBand);
+    var ramp = mix(1.0 - modContrast * 0.62, 1.0, band);
+    let globalT = 0.5 * (2.0 / PI) * atan(logR * 0.22);
+    ramp = clamp(ramp * (1.0 + globalT * 0.28 * modIntensity), 0.12, 1.15);
+    if (invertMod) { ramp = clamp(1.12 - ramp * 0.85, 0.12, 1.0); }
+    modL = clamp(c.color1.x * mix(1.0, ramp, modIntensity), 0.14, 0.94);
+    modV = clamp(mix(1.0, ramp, modIntensity), 0.15, 1.0);
+    modS = clamp(mix(1.0, 0.72 + 0.28 * band, modIntensity), 0.2, 1.0);
+  } else {
+    modL = c.color1.x;
+    modV = 0.92;
+    modS = 0.88;
+  }
+
+  var derivSatScale = 1.0;
+  if (c.pattern1.w > 0.5 && !badJac && !badW) {
+    let lowLog = log(max(1.0e-5, c.deriv0.x));
+    let highLog = log(max(1.0e-4, c.deriv0.y));
+    let fpLog = log(max(fpMag, 1.0e-20));
+    let sm = max(0.05, c.deriv0.w);
+    let lowFade = smoothstep(lowLog - sm, lowLog + sm, fpLog);
+    let highFade = 1.0 - smoothstep(highLog - sm, highLog + sm, fpLog);
+    derivSatScale = mix(1.0, lowFade * highFade, clamp(c.deriv0.z, 0.0, 1.0));
+  }
+
+  // Transformed grid patterns (Cartesian, Polar, Checkerboard)
+  let patMode = i32(round(c.color3.w));
+  let patContrast = clamp(c.pattern1.y, 0.0, 1.0);
+  let patOpacity = clamp(c.pattern1.z, 0.0, 1.0);
+  var lineDark = 0.0;
+  var checkerDelta = 0.0;
+  if (patMode == 1 && !badW && r < 1.0e6) {
+    let gx = lineFromDeriv(safeCart.x, fwCart.x, 0.42);
+    let gy = lineFromDeriv(safeCart.y, fwCart.y, 0.42);
+    lineDark = max(gx, gy) * patContrast * patOpacity;
+  } else if (patMode == 2 && !badW) {
+    let useLog = c.pattern0.y > 0.5;
+    let rCoord = select(clamp(r, 0.0, 1.0e6) / gridScale, log2R * max(0.1, c.pattern1.x), useLog);
+    let rFw = select(fwLinR, fwLogR, useLog);
+    let gr = lineFromDeriv(rCoord, rFw, 0.42);
+    let angDivs = max(2.0, c.pattern0.z);
+    let ga = lineFromDeriv(angUnitNorm * angDivs, fwArgUnwrap * angDivs, 0.42);
+    lineDark = max(gr, ga) * patContrast * patOpacity;
+  } else if (patMode == 3 && !badW && r < 1.0e6) {
+    let cx = floor(safeCart.x);
+    let cy = floor(safeCart.y);
+    let parity = ((cx + cy) % 2.0 + 2.0) % 2.0;
+    let fade = 1.0 - smoothstep(0.22, 0.55, max(fwCart.x, fwCart.y));
+    checkerDelta = select(-1.0, 1.0, parity > 0.5) * patContrast * patOpacity * 0.24 * fade;
+  }
+
+  // Constant |f(z)| & arg(f(z)) contours
+  var contourAlpha = 0.0;
+  if (c.color2.z > 0.5 && !badW) {
+    contourAlpha = max(contourAlpha, lineFromDeriv(log2R / max(0.05, c.color2.w), fwModCont, 0.5) * 0.88);
+  }
+  if (c.color3.x > 0.5 && !badW) {
+    let angDivs = max(2.0, c.color3.y);
+    contourAlpha = max(contourAlpha, lineFromDeriv(angUnitNorm * angDivs, fwArgCont, 0.45) * 0.76);
+  }
+
+  let checkerSat = c.pattern0.w > 0.5;
+  var base = vec3f(0.0);
+  let cs = i32(round(c.color0.x));
+  if (cs == 0) {
+    var L = select(modL, c.color1.x, modMode == 0);
+    var C = c.color1.y;
+    if (checkerSat) {
+      C = clamp(C * (1.0 + checkerDelta * 2.2), 0.0, 0.32);
+    } else {
+      L = clamp(L + checkerDelta, 0.05, 0.98);
+    }
+    base = oklchToSrgb(L, C * derivSatScale, hue * TAU);
+  } else if (cs == 1) {
+    var s = clamp(0.86 * modS * derivSatScale, 0.0, 1.0);
+    var l = modL;
+    if (modMode == 0) { l = 0.52; s = clamp(0.85 * derivSatScale, 0.0, 1.0); }
+    if (checkerSat) {
+      s = clamp(s * (1.0 + checkerDelta * 2.2), 0.0, 1.0);
+    } else {
+      l = clamp(l + checkerDelta, 0.06, 0.96);
+    }
+    base = hslToSrgb(hue, s, l);
+  } else {
+    var s = clamp(0.9 * modS * derivSatScale, 0.0, 1.0);
+    var v = modV;
+    if (modMode == 0) { v = 0.92; s = clamp(0.88 * derivSatScale, 0.0, 1.0); }
+    if (checkerSat) {
+      s = clamp(s * (1.0 + checkerDelta * 2.2), 0.0, 1.0);
+    } else {
+      v = clamp(v + checkerDelta, 0.08, 1.0);
+    }
+    base = hsvToSrgb(hue, s, v);
+  }
+
+  base = mix(base, vec3f(0.06, 0.07, 0.09), lineDark);
+  base = mix(base, vec3f(0.98, 0.98, 0.99), contourAlpha * 0.72);
+
+  if (badW) {
+    let hatch = (((floor(z.x * 6.0) + floor(z.y * 6.0)) % 2.0) + 2.0) % 2.0;
+    base = select(vec3f(0.18, 0.19, 0.22), vec3f(0.28, 0.29, 0.33), hatch > 0.5);
+  }
+
+  if (c.conf0.x > 0.5) {
+    let cMode = i32(round(c.conf0.y));
+    let cThresh = max(1.0e-5, c.conf0.z);
+    let cOp = clamp(c.conf0.w, 0.0, 1.0);
+    let crTol = max(1.0e-4, c.conf1.x);
+    let nonHolo = (c.pointer.w > 0.5) || (!badJac && crRes > crTol);
+    let uncertain = badW || badJac;
+    let isCritical = !uncertain && !nonHolo && fpMag < cThresh;
+    var tint = vec3f(0.06, 0.65, 0.45);
+    if (uncertain) { tint = vec3f(0.45, 0.45, 0.52); }
+    else if (nonHolo) { tint = vec3f(0.86, 0.20, 0.24); }
+    else if (isCritical) { tint = vec3f(0.96, 0.62, 0.05); }
+    else if (cMode == 1) {
+      let scT = 0.5 + 0.5 * (2.0 / PI) * atan(log(max(fpMag, 1.0e-12)) * 0.7);
+      tint = mix(vec3f(0.10, 0.24, 0.65), vec3f(0.98, 0.90, 0.25), scT);
+    } else if (cMode == 2) {
+      tint = oklchToSrgb(0.70, 0.14, fpArg);
+    }
+    base = mix(base, tint, cOp);
+  }
+
+  // Subtle input-domain grid draped on the 3D surface
+  let domGrid = i32(round(c.color3.z));
+  if (domGrid == 1) {
+    let mx = max(
+      lineFromDeriv(z.x / max(0.05, c.view1.z), fwDomainMajor, 0.35),
+      lineFromDeriv(z.y / max(0.05, c.view1.w), fwDomainMajor, 0.35)
+    );
+    let mn = max(
+      lineFromDeriv((z.x * 5.0) / max(0.05, c.view1.z), fwDomainMinor, 0.25),
+      lineFromDeriv((z.y * 5.0) / max(0.05, c.view1.w), fwDomainMinor, 0.25)
+    );
+    let axA = 1.0 - smoothstep(0.45, 1.4, fwDomAx);
+    base = mix(base, vec3f(1.0), mn * 0.08);
+    base = mix(base, vec3f(1.0), mx * 0.17);
+    base = mix(base, vec3f(0.98, 0.99, 1.0), axA * 0.35);
+  } else if (domGrid == 2) {
+    let ring = lineFromDeriv(rWorld / max(0.05, c.view1.z), fwDomainR, 0.38);
+    let spoke = lineFromDeriv(domAngNorm * 12.0, fwDomainAng, 0.32) * smoothstep(0.08, 0.28, rWorld);
+    let axA = 1.0 - smoothstep(0.45, 1.4, fwDomAx);
+    base = mix(base, vec3f(1.0), max(ring, spoke) * 0.2);
+    base = mix(base, vec3f(0.98, 0.99, 1.0), axA * 0.32);
+  }
+
+  // Subtle highlight on pole-clamped / bounds-clipped plateaus
+  if (abs(in.worldPos.z) >= c.view0.y - 0.015 || in.worldPos.z <= c.view0.z + 0.008 || in.worldPos.z >= c.view0.w - 0.008) {
+    base = mix(base, vec3f(0.96, 0.94, 0.94), 0.18);
+  }
+
+  // Double-sided three-point studio lighting
+  let V = normalize(u.eyeAndWire.xyz - in.worldPos);
+  var N = in.worldNormal;
+  let nLen = length(N);
+  if (nLen > 1.0e-5) { N = N / nLen; } else { N = vec3f(0.0, 0.0, 1.0); }
+  if (dot(N, V) < 0.0) { N = -N; }
+
+  let keyDir = normalize(u.keyDirAndTheme.xyz);
+  let fillDir = normalize(vec3f(-0.65, -0.55, 0.48));
+  let rimDir = normalize(vec3f(-0.3, 0.85, -0.25));
+  let diffKey = max(dot(N, keyDir), 0.0);
+  let diffFill = max(dot(N, fillDir), 0.0);
+  let rim = pow(max(1.0 - abs(dot(N, V)), 0.0), 2.8) * 0.22;
+  let H = normalize(keyDir + V);
+  let spec = pow(max(dot(N, H), 0.0), 36.0) * 0.18;
+  let ambient = select(0.42, 0.34, u.keyDirAndTheme.w > 0.5);
+  var rgb = clamp(
+    base * (ambient + 0.52 * diffKey + 0.20 * diffFill) +
+      vec3f(1.0, 0.97, 0.92) * spec +
+      vec3f(0.76, 0.86, 1.0) * rim * (0.4 + 0.6 * max(dot(N, rimDir), 0.0)),
+    vec3f(0.0),
+    vec3f(1.0)
+  );
+
+  var alpha = in.color.a;
+  if (u.eyeAndWire.w > 0.01) {
+    let edge = min(min(in.bary.x / max(fwBary.x, 1.0e-4), in.bary.y / max(fwBary.y, 1.0e-4)), in.bary.z / max(fwBary.z, 1.0e-4));
+    let wire = 1.0 - smoothstep(0.45, 1.35, edge);
+    let wireColor = select(vec3f(0.08, 0.10, 0.14), vec3f(0.95, 0.97, 1.0), u.keyDirAndTheme.w > 0.5);
+    rgb = mix(rgb, wireColor, wire * 0.52 * u.eyeAndWire.w);
+    alpha = max(alpha, wire * 0.72 * u.eyeAndWire.w);
+  }
+  return vec4f(rgb, alpha);
+}
+`
+}
+
+export const GLSL_COMPLEX_3D_VS = `#version 300 es
+precision highp float;
+uniform mat4 u_viewProj;
+in vec3 a_pos;
+in vec3 a_normal;
+in vec4 a_color;
+in vec3 a_bary;
+out vec3 v_worldPos;
+out vec3 v_normal;
+out vec4 v_color;
+out vec3 v_bary;
+void main() {
+  gl_Position = u_viewProj * vec4(a_pos, 1.0);
+  v_worldPos = a_pos;
+  v_normal = a_normal;
+  v_color = a_color;
+  v_bary = a_bary;
+}
+`
+
+export function buildComplex3DGlslFragment(glslExpr: string): string {
+  const lib = extractGlslComplexLib(glslExpr)
+  return `#version 300 es
+precision highp float;
+uniform vec4 u_eyeAndWire;
+uniform vec4 u_keyDirAndTheme;
+uniform vec4 u_cfg[15];
+in vec3 v_worldPos;
+in vec3 v_normal;
+in vec4 v_color;
+in vec3 v_bary;
+out vec4 fragColor;
+
+${lib}
+
+void main() {
+  vec4 view0 = u_cfg[0];
+  vec4 view1 = u_cfg[1];
+  vec4 ptr = u_cfg[2];
+  vec4 color0 = u_cfg[3];
+  vec4 color1 = u_cfg[4];
+  vec4 color2 = u_cfg[5];
+  vec4 color3 = u_cfg[6];
+  vec4 pattern0 = u_cfg[7];
+  vec4 pattern1 = u_cfg[8];
+  vec4 deriv0 = u_cfg[9];
+  vec4 conf0 = u_cfg[10];
+  vec4 conf1 = u_cfg[11];
+
+  vec2 z = vec2(v_worldPos.x, v_worldPos.y);
+  vec2 w = eval_f(z);
+  bool badW = c_bad(w);
+  vec2 safeW = badW ? vec2(0.0, 0.0) : w;
+  float r = c_abs_s(safeW);
+  float logR = log(max(r, 1.0e-30));
+  float log2R = logR / LN2;
+  float argRaw = atan(safeW.y, safeW.x);
+
+  vec2 fwZ = fwidth(z);
+  vec3 fwBary = fwidth(v_bary);
+  float gridScale = max(0.02, pattern0.x) / max(0.1, pattern1.x);
+  vec2 safeCart = clamp(safeW, vec2(-1.0e6), vec2(1.0e6)) / gridScale;
+  vec2 fwCart = fwidth(safeCart);
+  float fwLogR = fwidth(log2R * max(0.1, pattern1.x));
+  float fwLinR = fwidth(clamp(r, 0.0, 1.0e6) / gridScale);
+  float angUnitNorm = (argRaw + PI) / TAU;
+  float fwArgUnwrap = min(fwidth(angUnitNorm), fwidth(fract(angUnitNorm + 0.5)));
+  float fwBand = fwidth(log2R * max(0.05, color1.z));
+  float fwModCont = fwidth(log2R / max(0.05, color2.w));
+  float fwArgCont = fwArgUnwrap * max(2.0, color3.y);
+  float fwDomainMajor = max(fwidth(z.x / max(0.05, view1.z)), fwidth(z.y / max(0.05, view1.w)));
+  float fwDomainMinor = fwDomainMajor * 5.0;
+  float rWorld = length(z);
+  float fwDomainR = fwidth(rWorld / max(0.05, view1.z));
+  float thetaDom = atan(z.y, z.x);
+  float domAngNorm = (thetaDom + PI) / TAU;
+  float fwDomainAng = min(fwidth(domAngNorm), fwidth(fract(domAngNorm + 0.5))) * 12.0;
+  float fwDomAx = min(abs(z.x) / max(fwZ.x, 1.0e-5), abs(z.y) / max(fwZ.y, 1.0e-5));
+
+  float stepWorld = clamp(max(max(fwZ.x, fwZ.y), 1.0e-4) * 0.65, 1.0e-4, 0.04);
+  vec2 wxp = eval_f(z + vec2(stepWorld, 0.0));
+  vec2 wxm = eval_f(z - vec2(stepWorld, 0.0));
+  vec2 wyp = eval_f(z + vec2(0.0, stepWorld));
+  vec2 wym = eval_f(z - vec2(0.0, stepWorld));
+  bool badJac = c_bad(wxp) || c_bad(wxm) || c_bad(wyp) || c_bad(wym);
+  float inv2h = 0.5 / stepWorld;
+  vec2 ddx = badJac ? vec2(0.0) : (wxp - wxm) * inv2h;
+  vec2 ddy = badJac ? vec2(0.0) : (wyp - wym) * inv2h;
+  float ux = ddx.x;
+  float vx = ddx.y;
+  float uy = ddy.x;
+  float vy = ddy.y;
+  vec2 fprime = vec2(0.5 * (ux + vy), 0.5 * (vx - uy));
+  float fpMag = c_abs_s(fprime);
+  float fpArg = atan(fprime.y, fprime.x);
+  float jacNorm = max(1.0, sqrt(ux * ux + vx * vx + uy * uy + vy * vy));
+  float crRes = sqrt((ux - vy) * (ux - vy) + (uy + vx) * (uy + vx)) / jacNorm;
+
+  float rawHue = mod(mod(argRaw, TAU) + TAU, TAU) / TAU;
+  float orientedHue = color0.z > 0.5 ? (1.0 - rawHue) : rawHue;
+  float hue = fract(orientedHue + color0.y / TAU);
+
+  int modMode = int(color0.w + 0.5);
+  float freq = max(0.05, color1.z);
+  float modContrast = clamp(color1.w, 0.0, 1.0);
+  float modIntensity = clamp(color2.x, 0.0, 1.0);
+  bool invertMod = color2.y > 0.5;
+  float modL = color1.x;
+  float modS = 1.0;
+  float modV = 1.0;
+
+  if (modMode == 1) {
+    float g = 0.5 + 0.5 * (2.0 / PI) * atan(logR * 0.42 * freq);
+    g = mix(0.5, g, modIntensity);
+    if (invertMod) g = 1.0 - g;
+    modL = clamp(0.14 + 0.78 * g, 0.08, 0.96);
+    modV = clamp(0.15 + 0.85 * g, 0.1, 1.0);
+    modS = clamp(1.0 - 0.55 * max(0.0, g - 0.65) / 0.35, 0.25, 1.0);
+  } else if (modMode == 2) {
+    float band = bandSawAA(log2R * freq, fwBand);
+    float ramp = mix(1.0 - modContrast * 0.62, 1.0, band);
+    float globalT = 0.5 * (2.0 / PI) * atan(logR * 0.22);
+    ramp = clamp(ramp * (1.0 + globalT * 0.28 * modIntensity), 0.12, 1.15);
+    if (invertMod) ramp = clamp(1.12 - ramp * 0.85, 0.12, 1.0);
+    modL = clamp(color1.x * mix(1.0, ramp, modIntensity), 0.14, 0.94);
+    modV = clamp(mix(1.0, ramp, modIntensity), 0.15, 1.0);
+    modS = clamp(mix(1.0, 0.72 + 0.28 * band, modIntensity), 0.2, 1.0);
+  } else {
+    modL = color1.x;
+    modV = 0.92;
+    modS = 0.88;
+  }
+
+  float derivSatScale = 1.0;
+  if (pattern1.w > 0.5 && !badJac && !badW) {
+    float lowLog = log(max(1.0e-5, deriv0.x));
+    float highLog = log(max(1.0e-4, deriv0.y));
+    float fpLog = log(max(fpMag, 1.0e-20));
+    float sm = max(0.05, deriv0.w);
+    float lowFade = smoothstep(lowLog - sm, lowLog + sm, fpLog);
+    float highFade = 1.0 - smoothstep(highLog - sm, highLog + sm, fpLog);
+    derivSatScale = mix(1.0, lowFade * highFade, clamp(deriv0.z, 0.0, 1.0));
+  }
+
+  int patMode = int(color3.w + 0.5);
+  float patContrast = clamp(pattern1.y, 0.0, 1.0);
+  float patOpacity = clamp(pattern1.z, 0.0, 1.0);
+  float lineDark = 0.0;
+  float checkerDelta = 0.0;
+  if (patMode == 1 && !badW && r < 1.0e6) {
+    lineDark = max(lineFromDeriv(safeCart.x, fwCart.x, 0.42), lineFromDeriv(safeCart.y, fwCart.y, 0.42)) * patContrast * patOpacity;
+  } else if (patMode == 2 && !badW) {
+    bool useLog = pattern0.y > 0.5;
+    float rCoord = useLog ? log2R * max(0.1, pattern1.x) : clamp(r, 0.0, 1.0e6) / gridScale;
+    float rFw = useLog ? fwLogR : fwLinR;
+    float gr = lineFromDeriv(rCoord, rFw, 0.42);
+    float angDivs = max(2.0, pattern0.z);
+    float ga = lineFromDeriv(angUnitNorm * angDivs, fwArgUnwrap * angDivs, 0.42);
+    lineDark = max(gr, ga) * patContrast * patOpacity;
+  } else if (patMode == 3 && !badW && r < 1.0e6) {
+    float cx = floor(safeCart.x);
+    float cy = floor(safeCart.y);
+    float parity = mod(mod(cx + cy, 2.0) + 2.0, 2.0);
+    float fade = 1.0 - smoothstep(0.22, 0.55, max(fwCart.x, fwCart.y));
+    checkerDelta = (parity > 0.5 ? 1.0 : -1.0) * patContrast * patOpacity * 0.24 * fade;
+  }
+
+  float contourAlpha = 0.0;
+  if (color2.z > 0.5 && !badW) {
+    contourAlpha = max(contourAlpha, lineFromDeriv(log2R / max(0.05, color2.w), fwModCont, 0.5) * 0.88);
+  }
+  if (color3.x > 0.5 && !badW) {
+    float angDivs = max(2.0, color3.y);
+    contourAlpha = max(contourAlpha, lineFromDeriv(angUnitNorm * angDivs, fwArgCont, 0.45) * 0.76);
+  }
+
+  bool checkerSat = pattern0.w > 0.5;
+  int cs = int(color0.x + 0.5);
+  vec3 base = vec3(0.0);
+  if (cs == 0) {
+    float L = modMode == 0 ? color1.x : modL;
+    float C = color1.y;
+    if (checkerSat) C = clamp(C * (1.0 + checkerDelta * 2.2), 0.0, 0.32);
+    else L = clamp(L + checkerDelta, 0.05, 0.98);
+    base = oklchToSrgb(L, C * derivSatScale, hue * TAU);
+  } else if (cs == 1) {
+    float s = modMode == 0 ? clamp(0.85 * derivSatScale, 0.0, 1.0) : clamp(0.86 * modS * derivSatScale, 0.0, 1.0);
+    float l = modMode == 0 ? 0.52 : modL;
+    if (checkerSat) s = clamp(s * (1.0 + checkerDelta * 2.2), 0.0, 1.0);
+    else l = clamp(l + checkerDelta, 0.06, 0.96);
+    base = hslToSrgb(hue, s, l);
+  } else {
+    float s = modMode == 0 ? clamp(0.88 * derivSatScale, 0.0, 1.0) : clamp(0.9 * modS * derivSatScale, 0.0, 1.0);
+    float v = modMode == 0 ? 0.92 : modV;
+    if (checkerSat) s = clamp(s * (1.0 + checkerDelta * 2.2), 0.0, 1.0);
+    else v = clamp(v + checkerDelta, 0.08, 1.0);
+    base = hsvToSrgb(hue, s, v);
+  }
+
+  base = mix(base, vec3(0.06, 0.07, 0.09), lineDark);
+  base = mix(base, vec3(0.98, 0.98, 0.99), contourAlpha * 0.72);
+
+  if (badW) {
+    float hatch = mod(mod(floor(z.x * 6.0) + floor(z.y * 6.0), 2.0) + 2.0, 2.0);
+    base = hatch > 0.5 ? vec3(0.28, 0.29, 0.33) : vec3(0.18, 0.19, 0.22);
+  }
+
+  if (conf0.x > 0.5) {
+    int cMode = int(conf0.y + 0.5);
+    float cThresh = max(1.0e-5, conf0.z);
+    float cOp = clamp(conf0.w, 0.0, 1.0);
+    float crTol = max(1.0e-4, conf1.x);
+    bool nonHolo = (ptr.w > 0.5) || (!badJac && crRes > crTol);
+    bool uncertain = badW || badJac;
+    bool isCritical = !uncertain && !nonHolo && fpMag < cThresh;
+    vec3 tint = vec3(0.06, 0.65, 0.45);
+    if (uncertain) tint = vec3(0.45, 0.45, 0.52);
+    else if (nonHolo) tint = vec3(0.86, 0.20, 0.24);
+    else if (isCritical) tint = vec3(0.96, 0.62, 0.05);
+    else if (cMode == 1) {
+      float scT = 0.5 + 0.5 * (2.0 / PI) * atan(log(max(fpMag, 1.0e-12)) * 0.7);
+      tint = mix(vec3(0.10, 0.24, 0.65), vec3(0.98, 0.90, 0.25), scT);
+    } else if (cMode == 2) {
+      tint = oklchToSrgb(0.70, 0.14, fpArg);
+    }
+    base = mix(base, tint, cOp);
+  }
+
+  int domGrid = int(color3.z + 0.5);
+  if (domGrid == 1) {
+    float mx = max(
+      lineFromDeriv(z.x / max(0.05, view1.z), fwDomainMajor, 0.35),
+      lineFromDeriv(z.y / max(0.05, view1.w), fwDomainMajor, 0.35)
+    );
+    float mn = max(
+      lineFromDeriv((z.x * 5.0) / max(0.05, view1.z), fwDomainMinor, 0.25),
+      lineFromDeriv((z.y * 5.0) / max(0.05, view1.w), fwDomainMinor, 0.25)
+    );
+    float axA = 1.0 - smoothstep(0.45, 1.4, fwDomAx);
+    base = mix(base, vec3(1.0), mn * 0.08);
+    base = mix(base, vec3(1.0), mx * 0.17);
+    base = mix(base, vec3(0.98, 0.99, 1.0), axA * 0.35);
+  } else if (domGrid == 2) {
+    float ring = lineFromDeriv(rWorld / max(0.05, view1.z), fwDomainR, 0.38);
+    float spoke = lineFromDeriv(domAngNorm * 12.0, fwDomainAng, 0.32) * smoothstep(0.08, 0.28, rWorld);
+    float axA = 1.0 - smoothstep(0.45, 1.4, fwDomAx);
+    base = mix(base, vec3(1.0), max(ring, spoke) * 0.2);
+    base = mix(base, vec3(0.98, 0.99, 1.0), axA * 0.32);
+  }
+
+  if (abs(v_worldPos.z) >= view0.y - 0.015 || v_worldPos.z <= view0.z + 0.008 || v_worldPos.z >= view0.w - 0.008) {
+    base = mix(base, vec3(0.96, 0.94, 0.94), 0.18);
+  }
+
+  vec3 V = normalize(u_eyeAndWire.xyz - v_worldPos);
+  vec3 N = v_normal;
+  float nLen = length(N);
+  N = nLen > 1.0e-5 ? (N / nLen) : vec3(0.0, 0.0, 1.0);
+  if (dot(N, V) < 0.0) N = -N;
+
+  vec3 keyDir = normalize(u_keyDirAndTheme.xyz);
+  vec3 fillDir = normalize(vec3(-0.65, -0.55, 0.48));
+  vec3 rimDir = normalize(vec3(-0.3, 0.85, -0.25));
+  float diffKey = max(dot(N, keyDir), 0.0);
+  float diffFill = max(dot(N, fillDir), 0.0);
+  float rim = pow(max(1.0 - abs(dot(N, V)), 0.0), 2.8) * 0.22;
+  vec3 H = normalize(keyDir + V);
+  float spec = pow(max(dot(N, H), 0.0), 36.0) * 0.18;
+  float ambient = u_keyDirAndTheme.w > 0.5 ? 0.34 : 0.42;
+  vec3 rgb = clamp(
+    base * (ambient + 0.52 * diffKey + 0.20 * diffFill) +
+      vec3(1.0, 0.97, 0.92) * spec +
+      vec3(0.76, 0.86, 1.0) * rim * (0.4 + 0.6 * max(dot(N, rimDir), 0.0)),
+    vec3(0.0),
+    vec3(1.0)
+  );
+
+  float alpha = v_color.a;
+  if (u_eyeAndWire.w > 0.01) {
+    float edge = min(min(v_bary.x / max(fwBary.x, 1.0e-4), v_bary.y / max(fwBary.y, 1.0e-4)), v_bary.z / max(fwBary.z, 1.0e-4));
+    float wire = 1.0 - smoothstep(0.45, 1.35, edge);
+    vec3 wireColor = u_keyDirAndTheme.w > 0.5 ? vec3(0.95, 0.97, 1.0) : vec3(0.08, 0.10, 0.14);
+    rgb = mix(rgb, wireColor, wire * 0.52 * u_eyeAndWire.w);
+    alpha = max(alpha, wire * 0.72 * u_eyeAndWire.w);
+  }
+  fragColor = vec4(rgb, alpha);
+}
+`
+}
+

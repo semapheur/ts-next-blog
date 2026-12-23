@@ -36,6 +36,15 @@ import {
   type ComplexRenderConfig,
   type ComplexTransformedPattern,
 } from "lib/graphing/complexTypes"
+import {
+  DEFAULT_BOUNDS_3D,
+  DEFAULT_COMPLEX_3D_CONFIG,
+  type Bounds3D,
+  type Complex3DConfig,
+  type ComplexDimension,
+  type ComplexHeightMode,
+  type DomainMode3D,
+} from "lib/graphing/plot3dTypes"
 import type { AngleUnit } from "lib/graphing/types"
 
 interface ComplexControlsPanelProps {
@@ -74,6 +83,14 @@ interface ComplexControlsPanelProps {
   onRemoveContourVertex: (id: string, index: number) => void
   onUpdateIntegrationConfig: (patch: Partial<ComplexIntegrationConfig>) => void
   onEnterContourMode: () => void
+  complexDim?: ComplexDimension
+  complex3dConfig?: Complex3DConfig
+  onUpdateComplex3d?: (patch: Partial<Complex3DConfig>) => void
+  domainMode3d?: DomainMode3D
+  bounds3d?: Bounds3D
+  activeBounds3d?: Bounds3D
+  onChangeDomainMode3d?: (mode: DomainMode3D) => void
+  onUpdateBounds3d?: (patch: Partial<Bounds3D>) => void
 }
 
 function Section({
@@ -176,6 +193,34 @@ function ToggleRow({
   )
 }
 
+function NumField({
+  label,
+  value,
+  step = 0.2,
+  onChange,
+}: {
+  label: string
+  value: number
+  step?: number
+  onChange: (v: number) => void
+}) {
+  return (
+    <label className="flex flex-col gap-0.5">
+      <span className="text-[10px] font-mono text-text/60">{label}</span>
+      <input
+        type="number"
+        step={step}
+        value={Number.isFinite(value) ? Number(value.toFixed(3)) : 0}
+        onChange={(e) => {
+          const n = Number(e.target.value)
+          if (Number.isFinite(n)) onChange(n)
+        }}
+        className="w-full min-w-0 rounded-sm border border-text/18 dark:border-white/18 bg-primary px-1.5 py-1 text-[11px] font-mono tabular-nums text-text focus:border-secondary focus:outline-none"
+      />
+    </label>
+  )
+}
+
 export default function ComplexControlsPanel({
   expression,
   compiled,
@@ -212,6 +257,14 @@ export default function ComplexControlsPanel({
   onRemoveContourVertex,
   onUpdateIntegrationConfig,
   onEnterContourMode,
+  complexDim = "2d",
+  complex3dConfig,
+  onUpdateComplex3d,
+  domainMode3d = "dynamic",
+  bounds3d = DEFAULT_BOUNDS_3D,
+  activeBounds3d = DEFAULT_BOUNDS_3D,
+  onChangeDomainMode3d,
+  onUpdateBounds3d,
 }: ComplexControlsPanelProps) {
   const prec = inspectionConfig.precision
   const selectedFeature =
@@ -296,6 +349,266 @@ export default function ComplexControlsPanel({
           })}
         </div>
       </Section>
+
+      {/* 1b. 3D Complex Surface Relief Controls */}
+      {complexDim === "3d" && complex3dConfig && onUpdateComplex3d && (
+        <Section
+          title="3D Height & Surface"
+          defaultOpen={true}
+          summary={
+            complex3dConfig.heightMode === "abs"
+              ? "|f(z)|"
+              : complex3dConfig.heightMode === "logAbs"
+                ? "log|f|"
+                : complex3dConfig.heightMode === "re"
+                  ? "Re(f)"
+                  : "Im(f)"
+          }
+        >
+          <div
+            role="group"
+            aria-label="3D height mapping"
+            className="grid grid-cols-4 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden"
+          >
+            {(
+              [
+                { id: "logAbs", label: "log|f|" },
+                { id: "abs", label: "|f(z)|" },
+                { id: "re", label: "Re(f)" },
+                { id: "im", label: "Im(f)" },
+              ] as Array<{ id: ComplexHeightMode; label: string }>
+            ).map((opt) => {
+              const active = complex3dConfig.heightMode === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onUpdateComplex3d({ heightMode: opt.id })}
+                  className={`px-1.5 py-1 text-[11px] font-mono whitespace-nowrap transition-colors ${
+                    active
+                      ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                      : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              )
+            })}
+          </div>
+
+          <SliderRow
+            label="Height scale"
+            value={complex3dConfig.heightScale}
+            defaultValue={DEFAULT_COMPLEX_3D_CONFIG.heightScale}
+            min={0.1}
+            max={2.5}
+            step={0.05}
+            format={(v) => `${v.toFixed(2)}×`}
+            onChange={(v) => onUpdateComplex3d({ heightScale: v })}
+          />
+          <SliderRow
+            label="Pole clamp ceiling"
+            value={complex3dConfig.clampMax}
+            defaultValue={DEFAULT_COMPLEX_3D_CONFIG.clampMax}
+            min={1.0}
+            max={8.0}
+            step={0.25}
+            format={(v) => `±${v.toFixed(2)}`}
+            onChange={(v) => onUpdateComplex3d({ clampMax: v })}
+          />
+          <SliderRow
+            label="Mesh resolution"
+            value={complex3dConfig.resolution}
+            defaultValue={DEFAULT_COMPLEX_3D_CONFIG.resolution}
+            min={24}
+            max={96}
+            step={4}
+            format={(v) => `${Math.round(v)}×${Math.round(v)}`}
+            onChange={(v) => onUpdateComplex3d({ resolution: Math.round(v) })}
+          />
+          <SliderRow
+            label="Surface opacity"
+            value={complex3dConfig.opacity}
+            defaultValue={DEFAULT_COMPLEX_3D_CONFIG.opacity}
+            min={0.2}
+            max={1}
+            step={0.02}
+            format={(v) => `${Math.round(v * 100)}%`}
+            onChange={(v) => onUpdateComplex3d({ opacity: v })}
+          />
+
+          <div
+            role="group"
+            aria-label="Complex 3D render style"
+            className="grid grid-cols-2 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden"
+          >
+            {(
+              [
+                { id: "colormap", label: "Shaded color" },
+                { id: "wireframe", label: "Wireframe overlay" },
+              ] as Array<{ id: "colormap" | "wireframe"; label: string }>
+            ).map((st) => {
+              const active = complex3dConfig.renderStyle === st.id
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onUpdateComplex3d({ renderStyle: st.id })}
+                  className={`px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    active
+                      ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                      : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
+                  }`}
+                >
+                  {st.label}
+                </button>
+              )
+            })}
+          </div>
+
+          <ToggleRow
+            label="Surface height contours"
+            checked={complex3dConfig.surfaceContours}
+            onChange={(v) => onUpdateComplex3d({ surfaceContours: v })}
+          />
+          <ToggleRow
+            label="Projected XY contours"
+            checked={complex3dConfig.projectedContoursXY}
+            onChange={(v) => onUpdateComplex3d({ projectedContoursXY: v })}
+          />
+          {(complex3dConfig.surfaceContours || complex3dConfig.projectedContoursXY) && (
+            <SliderRow
+              label="Contour interval"
+              value={complex3dConfig.contourInterval}
+              defaultValue={DEFAULT_COMPLEX_3D_CONFIG.contourInterval}
+              min={0.15}
+              max={2.0}
+              step={0.05}
+              onChange={(v) => onUpdateComplex3d({ contourInterval: v })}
+            />
+          )}
+        </Section>
+      )}
+
+      {complexDim === "3d" && onChangeDomainMode3d && onUpdateBounds3d && (
+        <Section
+          title="Axes & Bounds"
+          defaultOpen={true}
+          summary={domainMode3d === "dynamic" ? "Dynamic" : "Custom"}
+        >
+          <div
+            role="group"
+            aria-label="Complex 3D plot domain mode"
+            className="grid grid-cols-2 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden"
+          >
+            {(
+              [
+                { id: "dynamic", label: "Dynamic" },
+                { id: "custom", label: "Custom" },
+              ] as Array<{ id: DomainMode3D; label: string }>
+            ).map((dm) => {
+              const active = domainMode3d === dm.id
+              return (
+                <button
+                  key={dm.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onChangeDomainMode3d(dm.id)}
+                  className={`px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    active
+                      ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                      : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
+                  }`}
+                >
+                  {dm.label}
+                </button>
+              )
+            })}
+          </div>
+
+          {domainMode3d === "dynamic" ? (
+            <div className="space-y-1.5">
+              <p className="text-[11px] text-text/60 leading-snug">
+                Bounds follow camera zoom and pan automatically with a fixed aspect ratio.
+              </p>
+              <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono tabular-nums text-text/80 pt-0.5">
+                <div>
+                  <div className="text-text/50">x</div>
+                  <div>
+                    [{activeBounds3d.xMin.toFixed(1)}, {activeBounds3d.xMax.toFixed(1)}]
+                  </div>
+                </div>
+                <div>
+                  <div className="text-text/50">y</div>
+                  <div>
+                    [{activeBounds3d.yMin.toFixed(1)}, {activeBounds3d.yMax.toFixed(1)}]
+                  </div>
+                </div>
+                <div>
+                  <div className="text-text/50">z</div>
+                  <div>
+                    [{activeBounds3d.zMin.toFixed(1)}, {activeBounds3d.zMax.toFixed(1)}]
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateBounds3d(activeBounds3d)
+                  onChangeDomainMode3d("custom")
+                }}
+                className="text-[11px] text-secondary hover:underline"
+              >
+                Lock current bounds as custom
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-1.5">
+                <NumField
+                  label="x min"
+                  value={bounds3d.xMin}
+                  onChange={(v) => onUpdateBounds3d({ xMin: Math.min(v, bounds3d.xMax - 0.5) })}
+                />
+                <NumField
+                  label="x max"
+                  value={bounds3d.xMax}
+                  onChange={(v) => onUpdateBounds3d({ xMax: Math.max(v, bounds3d.xMin + 0.5) })}
+                />
+                <NumField
+                  label="y min"
+                  value={bounds3d.yMin}
+                  onChange={(v) => onUpdateBounds3d({ yMin: Math.min(v, bounds3d.yMax - 0.5) })}
+                />
+                <NumField
+                  label="y max"
+                  value={bounds3d.yMax}
+                  onChange={(v) => onUpdateBounds3d({ yMax: Math.max(v, bounds3d.yMin + 0.5) })}
+                />
+                <NumField
+                  label="z min"
+                  value={bounds3d.zMin}
+                  onChange={(v) => onUpdateBounds3d({ zMin: Math.min(v, bounds3d.zMax - 0.5) })}
+                />
+                <NumField
+                  label="z max"
+                  value={bounds3d.zMax}
+                  onChange={(v) => onUpdateBounds3d({ zMax: Math.max(v, bounds3d.zMin + 0.5) })}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => onUpdateBounds3d(DEFAULT_BOUNDS_3D)}
+                className="text-[11px] text-secondary hover:underline"
+              >
+                Reset default bounds
+              </button>
+            </div>
+          )}
+        </Section>
+      )}
 
       {/* 2. Domain Coloring & Color Space */}
       <Section

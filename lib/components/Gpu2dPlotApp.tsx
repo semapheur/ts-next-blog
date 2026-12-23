@@ -10,9 +10,91 @@ import {
 } from "react";
 import { Gpu2dPlot } from "lib/controller/gpu2dPlotController";
 import ComplexControlsPanel from "lib/components/ComplexControlsPanel";
+import Plot3dControlsPanel from "lib/components/Plot3dControlsPanel";
 import PolarControlsPanel from "lib/components/PolarControlsPanel";
 import Slider from "lib/components/Slider";
 import Tex from "lib/components/Tex";
+import {
+  computeLineIntegralParametric,
+  computeLineIntegralPolyline,
+  computeSurfaceFlux3D,
+  computeSurfaceIntegral3D,
+  detectCriticalPoints3D,
+  evaluateDifferentialProbe,
+  evaluateDivergence3D,
+} from "lib/graphing/plot3dCalculus";
+import {
+  buildAxesAndGrid3D,
+  buildComplex3DSurfaceGeometry,
+  buildExplicitSurfaceGeometry,
+  buildParametricCurveGeometry,
+  buildParametricSurfaceGeometry,
+  buildQuiver3DGeometry,
+  concatFloat32,
+  evaluateComplexHeight,
+  intersectRayPlaneZ,
+  pickScene3D,
+  selectBackWalls3D,
+  type PickableCurve,
+  type PickableSurface,
+} from "lib/graphing/plot3dGeometry";
+import {
+  boundsApproxEqual,
+  buildColormapLegendCss,
+  compileExplicitSurfaceExpr,
+  compileParametricCurveComponent,
+  compileParametricSurfaceComponent,
+  compileScalarField3D,
+  computeDynamicBounds3D,
+  formatCoordReadout3D,
+  fromNativeCoords3D,
+  getCameraBasis,
+  getViewProjectionMatrix,
+  orbitCamera3D,
+  panCamera3D,
+  projectWorldToScreen,
+  screenToRay3D,
+  v3Add,
+  v3Normalize,
+  v3Scale,
+  zoomCamera3D,
+} from "lib/graphing/plot3dMath";
+import { getRampDef } from "lib/graphing/ramp";
+import {
+  DEFAULT_BOUNDS_3D,
+  DEFAULT_CAMERA_3D,
+  DEFAULT_COMPLEX_3D_CONFIG,
+  DEFAULT_DIFF_CONFIG,
+  DEFAULT_LINE_INTEGRAL_CONFIG,
+  DEFAULT_SURFACE_INTEGRAL_CONFIG,
+  DEFAULT_VECTOR_CALC_CONFIG,
+  INITIAL_PLOT3D_ITEMS,
+  type AxisLayout3D,
+  type Bounds3D,
+  type Camera3D,
+  type Complex3DConfig,
+  type ComplexDimension,
+  type CoordSystem3D,
+  type DifferentialAnalysisConfig,
+  type DifferentialProbeResult,
+  type DivergenceProbeResult,
+  type DomainMode3D,
+  type ExplicitSurface3DItem,
+  type IntegralResult3D,
+  type InteractionMode3D,
+  type LineIntegralConfig,
+  type ParametricSurface3DItem,
+  type PickHit3D,
+  type PinnedPoint3D,
+  type Plot3DItem,
+  type Plot3DSceneData,
+  type SurfaceColormap3D,
+  type SurfaceIntegralConfig,
+  type Vec3,
+  type VectorCalculusConfig,
+  type VectorField3DItem,
+  type WorkspaceTab,
+} from "lib/graphing/plot3dTypes";
 import { detectComplexFeatures } from "lib/graphing/complexAnalysis";
 import {
   buildContourStrokesAndArrows,
@@ -417,12 +499,61 @@ export default function Gpu2dPlotApp() {
   );
   const initializedViewRef = useRef(false);
 
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("2d");
+  const lastReal2dCoordRef = useRef<"cartesian" | "polar">("cartesian");
+  const [complexDim, setComplexDim] = useState<ComplexDimension>("2d");
   const [coordSystem, setCoordSystem] = useState<CoordinateSystem>("cartesian");
   const [angleUnit, setAngleUnit] = useState<AngleUnit>("rad");
   const [mode, setMode] = useState<InteractionMode>("pan");
   const [axisLayout, setAxisLayout] = useState<AxisLayout>("cross");
   const [showCrosshair, setShowCrosshair] = useState(true);
   const [panelOpen, setPanelOpen] = useState(true);
+
+  // Independent 3D plotting & complex relief state
+  const [camera3d, setCamera3d] = useState<Camera3D>(DEFAULT_CAMERA_3D);
+  const [domainMode3d, setDomainMode3d] = useState<DomainMode3D>("dynamic");
+  const [bounds3d, setBounds3d] = useState<Bounds3D>(DEFAULT_BOUNDS_3D);
+  const [coordSystem3d, setCoordSystem3d] = useState<CoordSystem3D>("cartesian");
+  const [axisLayout3d, setAxisLayout3d] = useState<AxisLayout3D>("cross");
+  const [mode3d, setMode3d] = useState<InteractionMode3D>("orbit");
+  const stableDynamicBoundsRef = useRef<Bounds3D>(DEFAULT_BOUNDS_3D);
+  const meshRev3dRef = useRef(0);
+  const [plot3dItems, setPlot3dItems] = useState<Plot3DItem[]>(INITIAL_PLOT3D_ITEMS);
+  const [selectedPlot3dId, setSelectedPlot3dId] = useState<string | null>(
+    INITIAL_PLOT3D_ITEMS[0]?.id ?? null,
+  );
+  const [complex3dConfig, setComplex3dConfig] = useState<Complex3DConfig>(
+    DEFAULT_COMPLEX_3D_CONFIG,
+  );
+  const [pins3d, setPins3d] = useState<PinnedPoint3D[]>([]);
+  const [hoverHit3d, setHoverHit3d] = useState<PickHit3D | null>(null);
+  const [diffConfig, setDiffConfig] =
+    useState<DifferentialAnalysisConfig>(DEFAULT_DIFF_CONFIG);
+  const [lineIntConfig, setLineIntConfig] =
+    useState<LineIntegralConfig>(DEFAULT_LINE_INTEGRAL_CONFIG);
+  const [surfIntConfig, setSurfIntConfig] =
+    useState<SurfaceIntegralConfig>(DEFAULT_SURFACE_INTEGRAL_CONFIG);
+  const [vecCalcConfig, setVecCalcConfig] =
+    useState<VectorCalculusConfig>(DEFAULT_VECTOR_CALC_CONFIG);
+
+  const is3DViewport =
+    workspaceTab === "3d" || (workspaceTab === "complex" && complexDim === "3d");
+  const is3DRef = useRef(is3DViewport);
+  is3DRef.current = is3DViewport;
+  const drag3dRef = useRef<
+    | null
+    | { kind: "orbit"; pointerId: number; lastX: number; lastY: number; startX: number; startY: number; allowClickPin: boolean }
+    | { kind: "pan"; pointerId: number; lastX: number; lastY: number }
+    | { kind: "editVertex"; pointerId: number; index: number; zPlane: number }
+    | { kind: "editDiffProbe"; pointerId: number; zPlane: number }
+    | { kind: "complexContourVertex"; pointerId: number; contourId: string; index: number; zPlane: number }
+    | { kind: "complexContourCenter"; pointerId: number; contourId: string; zPlane: number }
+    | { kind: "complexContourRadius"; pointerId: number; contourId: string; zPlane: number }
+  >(null);
+  const scene3dPickRef = useRef<{
+    surfaces: PickableSurface[];
+    curves: PickableCurve[];
+  }>({ surfaces: [], curves: [] });
 
   const [snapping, setSnapping] = useState<SnappingConfig>({
     enabled: true,
@@ -976,6 +1107,19 @@ export default function Gpu2dPlotApp() {
     visibleBounds.xMax,
   ]);
 
+  // Resolve active 3D domain bounds (Dynamic follows camera zoom/pan with fixed aspect ratio)
+  const activeBounds3d = useMemo<Bounds3D>(() => {
+    if (domainMode3d === "custom") return bounds3d;
+    const next = computeDynamicBounds3D(camera3d);
+    if (boundsApproxEqual(stableDynamicBoundsRef.current, next)) {
+      return stableDynamicBoundsRef.current;
+    }
+    stableDynamicBoundsRef.current = next;
+    return next;
+  }, [domainMode3d, bounds3d, camera3d]);
+
+  const effectiveBounds3d = activeBounds3d;
+
   // Debounced, cancellable complex feature detection (opt-in only)
   useEffect(() => {
     if (coordSystem !== "complex") return;
@@ -990,12 +1134,21 @@ export default function Gpu2dPlotApp() {
       setComplexFeatures([]);
       return;
     }
+    const searchBounds =
+      complexDim === "3d"
+        ? {
+            xMin: effectiveBounds3d.xMin,
+            xMax: effectiveBounds3d.xMax,
+            yMin: effectiveBounds3d.yMin,
+            yMax: effectiveBounds3d.yMax,
+          }
+        : visibleBounds;
     const gen = ++complexAnalysisGenRef.current;
     const timer = window.setTimeout(() => {
       if (gen !== complexAnalysisGenRef.current) return;
       const detected = detectComplexFeatures(
         ev,
-        visibleBounds,
+        searchBounds,
         complexFeatureConfig,
         meta,
         () => gen !== complexAnalysisGenRef.current,
@@ -1009,8 +1162,10 @@ export default function Gpu2dPlotApp() {
     };
   }, [
     coordSystem,
+    complexDim,
     activeCompiledComplex,
     visibleBounds,
+    effectiveBounds3d,
     complexFeatureConfig,
   ]);
 
@@ -1172,8 +1327,9 @@ export default function Gpu2dPlotApp() {
     canvasSize,
   ]);
 
-  // Assemble full GPU PlotSceneData and push to ShaderPlot2d
+  // Assemble full GPU PlotSceneData and push to ShaderPlot2d (skipped while in 3D viewport)
   useEffect(() => {
+    if (is3DViewport) return;
     const plot = plotRef.current;
     if (!plot) return;
 
@@ -2333,7 +2489,1259 @@ export default function Gpu2dPlotApp() {
     selectedContourId,
     contourDraftVertices,
     contourDraftCircleCenter,
+    is3DViewport,
   ]);
+
+  // Compile 3D expressions and cache valid evaluators
+  const compiled3d = useMemo(() => {
+    const errors = new Map<string, string>();
+    const surfaceEvals = new Map<string, (u: number, v: number) => number>();
+    const paramSurfEvals = new Map<
+      string,
+      { f1: (u: number, v: number) => number; f2: (u: number, v: number) => number; f3: (u: number, v: number) => number }
+    >();
+    const curveEvals = new Map<
+      string,
+      { f1: (t: number) => number; f2: (t: number) => number; f3: (t: number) => number }
+    >();
+    const fieldEvals = new Map<
+      string,
+      {
+        p: (x: number, y: number, z: number) => number;
+        q: (x: number, y: number, z: number) => number;
+        r: (x: number, y: number, z: number) => number;
+      }
+    >();
+
+    for (const item of plot3dItems) {
+      if (item.kind === "surface") {
+        const res = compileExplicitSurfaceExpr(
+          item.expression,
+          coordSystem3d,
+          item.cylindricalSolveFor ?? "z",
+        );
+        if (res.error || !res.fn) {
+          errors.set(item.id, res.error ?? "Invalid expression");
+        } else {
+          surfaceEvals.set(item.id, res.fn);
+        }
+      } else if (item.kind === "parametricSurface") {
+        const c1 = compileParametricSurfaceComponent(item.comp1Expr);
+        const c2 = compileParametricSurfaceComponent(item.comp2Expr);
+        const c3 = compileParametricSurfaceComponent(item.comp3Expr);
+        const err = c1.error ?? c2.error ?? c3.error;
+        if (err || !c1.fn || !c2.fn || !c3.fn) {
+          errors.set(item.id, err ?? "Invalid parametric surface");
+        } else {
+          paramSurfEvals.set(item.id, { f1: c1.fn, f2: c2.fn, f3: c3.fn });
+        }
+      } else if (item.kind === "curve") {
+        const c1 = compileParametricCurveComponent(item.comp1Expr);
+        const c2 = compileParametricCurveComponent(item.comp2Expr);
+        const c3 = compileParametricCurveComponent(item.comp3Expr);
+        const err = c1.error ?? c2.error ?? c3.error;
+        if (err || !c1.fn || !c2.fn || !c3.fn) {
+          errors.set(item.id, err ?? "Invalid curve");
+        } else {
+          curveEvals.set(item.id, { f1: c1.fn, f2: c2.fn, f3: c3.fn });
+        }
+      } else if (item.kind === "quiver") {
+        const cp = compileScalarField3D(item.pExpr);
+        const cq = compileScalarField3D(item.qExpr);
+        const cr = compileScalarField3D(item.rExpr);
+        const err = cp.error ?? cq.error ?? cr.error;
+        if (err || !cp.fn || !cq.fn || !cr.fn) {
+          errors.set(item.id, err ?? "Invalid vector field");
+        } else {
+          fieldEvals.set(item.id, { p: cp.fn, q: cq.fn, r: cr.fn });
+        }
+      }
+    }
+    return { errors, surfaceEvals, paramSurfEvals, curveEvals, fieldEvals };
+  }, [plot3dItems, coordSystem3d]);
+
+  // 3D Calculus results (memoized separately from camera)
+  const calc3d = useMemo<{
+    diffProbe: DifferentialProbeResult | null;
+    criticalPoints: ReturnType<typeof detectCriticalPoints3D>;
+    lineIntResult: IntegralResult3D | null;
+    surfIntResult: IntegralResult3D | null;
+    fluxResult: IntegralResult3D | null;
+    divergenceProbe: DivergenceProbeResult | null;
+  }>(() => {
+    if (workspaceTab !== "3d") {
+      return {
+        diffProbe: null,
+        criticalPoints: [],
+        lineIntResult: null,
+        surfIntResult: null,
+        fluxResult: null,
+        divergenceProbe: null,
+      };
+    }
+
+    const explicitSurfs = plot3dItems.filter(
+      (it): it is ExplicitSurface3DItem => it.kind === "surface",
+    );
+    const allSurfs = plot3dItems.filter(
+      (it): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
+        it.kind === "surface" || it.kind === "parametricSurface",
+    );
+    const fields = plot3dItems.filter(
+      (it): it is VectorField3DItem => it.kind === "quiver",
+    );
+
+    // Differential analysis
+    let diffProbe: DifferentialProbeResult | null = null;
+    let criticalPoints: ReturnType<typeof detectCriticalPoints3D> = [];
+    if (diffConfig.enabled && explicitSurfs.length > 0) {
+      const target =
+        explicitSurfs.find((s) => s.id === diffConfig.targetSurfaceId) ??
+        explicitSurfs[0];
+      const evalFn = compiled3d.surfaceEvals.get(target.id);
+      if (evalFn) {
+        diffProbe = evaluateDifferentialProbe(
+          evalFn,
+          diffConfig.probeX,
+          diffConfig.probeY,
+          diffConfig.dirX,
+          diffConfig.dirY,
+        );
+        if (diffConfig.detectCriticalPoints) {
+          criticalPoints = detectCriticalPoints3D(
+            evalFn,
+            target.uMin,
+            target.uMax,
+            target.vMin,
+            target.vMax,
+            diffConfig.criticalGridSize,
+          );
+        }
+      }
+    }
+
+    // Line integral
+    let lineIntResult: IntegralResult3D | null = null;
+    if (lineIntConfig.enabled) {
+      const intCompiled = compileScalarField3D(lineIntConfig.integrandExpr);
+      if (intCompiled.fn) {
+        if (lineIntConfig.mode === "polyline") {
+          lineIntResult = computeLineIntegralPolyline(
+            intCompiled.fn,
+            lineIntConfig.vertices,
+            lineIntConfig.subdivisions,
+          );
+        } else {
+          const cx = compileParametricCurveComponent(lineIntConfig.xExpr);
+          const cy = compileParametricCurveComponent(lineIntConfig.yExpr);
+          const cz = compileParametricCurveComponent(lineIntConfig.zExpr);
+          if (cx.fn && cy.fn && cz.fn) {
+            lineIntResult = computeLineIntegralParametric(
+              intCompiled.fn,
+              cx.fn,
+              cy.fn,
+              cz.fn,
+              lineIntConfig.tMin,
+              lineIntConfig.tMax,
+              lineIntConfig.subdivisions,
+            );
+          }
+        }
+      } else {
+        lineIntResult = {
+          valid: false,
+          value: null,
+          errorEstimate: null,
+          samples: 0,
+          warning: intCompiled.error ?? "Invalid integrand",
+        };
+      }
+    }
+
+    // Surface integral
+    let surfIntResult: IntegralResult3D | null = null;
+    if (surfIntConfig.enabled && allSurfs.length > 0) {
+      const target =
+        allSurfs.find((s) => s.id === surfIntConfig.targetSurfaceId) ??
+        allSurfs[0];
+      const intCompiled = compileScalarField3D(surfIntConfig.integrandExpr);
+      if (intCompiled.fn) {
+        let posFn: ((u: number, v: number) => Vec3) | null = null;
+        if (target.kind === "surface") {
+          const ev = compiled3d.surfaceEvals.get(target.id);
+          if (ev) {
+            posFn = (u, v) => {
+              const val = ev(u, v);
+              if (coordSystem3d === "cylindrical") {
+                return target.cylindricalSolveFor === "r"
+                  ? fromNativeCoords3D(val, u, v, "cylindrical")
+                  : fromNativeCoords3D(u, v, val, "cylindrical");
+              }
+              if (coordSystem3d === "spherical") {
+                return fromNativeCoords3D(val, u, v, "spherical");
+              }
+              return { x: u, y: v, z: val };
+            };
+          }
+        } else {
+          const ev = compiled3d.paramSurfEvals.get(target.id);
+          if (ev) {
+            posFn = (u, v) =>
+              fromNativeCoords3D(ev.f1(u, v), ev.f2(u, v), ev.f3(u, v), coordSystem3d);
+          }
+        }
+        if (posFn) {
+          surfIntResult = computeSurfaceIntegral3D(
+            posFn,
+            intCompiled.fn,
+            surfIntConfig.uMin,
+            surfIntConfig.uMax,
+            surfIntConfig.vMin,
+            surfIntConfig.vMax,
+            surfIntConfig.resolution,
+          );
+        }
+      } else {
+        surfIntResult = {
+          valid: false,
+          value: null,
+          errorEstimate: null,
+          samples: 0,
+          warning: intCompiled.error ?? "Invalid integrand",
+        };
+      }
+    }
+
+    // Vector calculus flux & divergence probe
+    let fluxResult: IntegralResult3D | null = null;
+    let divergenceProbe: DivergenceProbeResult | null = null;
+    if (vecCalcConfig.enabled && fields.length > 0) {
+      const targetField =
+        fields.find((f) => f.id === vecCalcConfig.targetFieldId) ?? fields[0];
+      const vf = compiled3d.fieldEvals.get(targetField.id);
+      if (vf) {
+        divergenceProbe = evaluateDivergence3D(
+          vf.p,
+          vf.q,
+          vf.r,
+          diffConfig.probeX,
+          diffConfig.probeY,
+          0,
+        );
+        if (allSurfs.length > 0) {
+          const targetSurf =
+            allSurfs.find((s) => s.id === vecCalcConfig.targetSurfaceId) ??
+            allSurfs[0];
+          let posFn: ((u: number, v: number) => Vec3) | null = null;
+          if (targetSurf.kind === "surface") {
+            const ev = compiled3d.surfaceEvals.get(targetSurf.id);
+            if (ev) {
+              posFn = (u, v) => {
+                const val = ev(u, v);
+                if (coordSystem3d === "cylindrical") {
+                  return targetSurf.cylindricalSolveFor === "r"
+                    ? fromNativeCoords3D(val, u, v, "cylindrical")
+                    : fromNativeCoords3D(u, v, val, "cylindrical");
+                }
+                if (coordSystem3d === "spherical") {
+                  return fromNativeCoords3D(val, u, v, "spherical");
+                }
+                return { x: u, y: v, z: val };
+              };
+            }
+          } else {
+            const ev = compiled3d.paramSurfEvals.get(targetSurf.id);
+            if (ev) {
+              posFn = (u, v) =>
+                fromNativeCoords3D(ev.f1(u, v), ev.f2(u, v), ev.f3(u, v), coordSystem3d);
+            }
+          }
+          if (posFn) {
+            fluxResult = computeSurfaceFlux3D(
+              posFn,
+              vf.p,
+              vf.q,
+              vf.r,
+              targetSurf.uMin,
+              targetSurf.uMax,
+              targetSurf.vMin,
+              targetSurf.vMax,
+              vecCalcConfig.fluxResolution,
+              vecCalcConfig.flipOrientation,
+            );
+          }
+        }
+      }
+    }
+
+    return {
+      diffProbe,
+      criticalPoints,
+      lineIntResult,
+      surfIntResult,
+      fluxResult,
+      divergenceProbe,
+    };
+  }, [
+    workspaceTab,
+    plot3dItems,
+    compiled3d,
+    coordSystem3d,
+    diffConfig,
+    lineIntConfig,
+    surfIntConfig,
+    vecCalcConfig,
+  ]);
+
+
+
+  // Camera octant key flips only when crossing a domain-center plane so orbiting inside an octant is zero-rebuild
+  const backWallOctantKey = useMemo(() => {
+    if (!is3DViewport) return "-1,-1,1";
+    const { eye } = getCameraBasis(camera3d);
+    return selectBackWalls3D(effectiveBounds3d, eye).octantKey;
+  }, [is3DViewport, camera3d, effectiveBounds3d]);
+
+  // Build 3D GPU mesh payload (memoized separately from continuous camera angles so orbiting is instant!)
+  const scene3dContent = useMemo<{
+    sceneBase: Omit<Plot3DSceneData, "camera">;
+    surfaces: PickableSurface[];
+    curves: PickableCurve[];
+    legend: {
+      label: string;
+      colormap: SurfaceColormap3D | null;
+      reverse: boolean;
+      min: number;
+      max: number;
+    } | null;
+  } | null>(() => {
+    if (!is3DViewport) return null;
+
+    const opaqueParts: Float32Array[] = [];
+    const transParts: Float32Array[] = [];
+    const lineParts: Float32Array[] = [];
+    const contourParts: Float32Array[] = [];
+    const pickableSurfaces: PickableSurface[] = [];
+    const pickableCurves: PickableCurve[] = [];
+    const screenLabels: Plot3DSceneData["screenLabels"] = [];
+    const screenMarkers: Plot3DSceneData["screenMarkers"] = [];
+    let wireframeWeight = 0;
+    let allTranslucentWireframe = true;
+    let sawTranslucent = false;
+    let legend: {
+      label: string;
+      colormap: SurfaceColormap3D | null;
+      reverse: boolean;
+      min: number;
+      max: number;
+    } | null = null;
+
+    const effectiveCoordSys: CoordSystem3D =
+      workspaceTab === "complex" ? "cartesian" : coordSystem3d;
+    const effectiveBounds = effectiveBounds3d;
+
+    // Synthesize a representative eye in the active octant so back-wall selection stays deterministic
+    const [sx, sy, sz] = backWallOctantKey.split(",").map(Number);
+    const cx = 0.5 * (effectiveBounds.xMin + effectiveBounds.xMax);
+    const cy = 0.5 * (effectiveBounds.yMin + effectiveBounds.yMax);
+    const cz = 0.5 * (effectiveBounds.zMin + effectiveBounds.zMax);
+    const octantEye: Vec3 = {
+      x: cx + (sx < 0 ? 10 : -10),
+      y: cy + (sy < 0 ? 10 : -10),
+      z: cz + (sz < 0 ? 10 : -10),
+    };
+
+    const axes = buildAxesAndGrid3D(
+      effectiveBounds,
+      effectiveCoordSys,
+      axisLayout3d,
+      angleUnit,
+      palette,
+      octantEye,
+    );
+    lineParts.push(axes.lines);
+    screenLabels.push(...axes.labels);
+
+    const pushSeg = (a: Vec3, b: Vec3, col: [number, number, number, number]) => {
+      lineParts.push(
+        new Float32Array([a.x, a.y, a.z, col[0], col[1], col[2], col[3], b.x, b.y, b.z, col[0], col[1], col[2], col[3]]),
+      );
+    };
+
+    const pushArrow3d = (
+      origin: Vec3,
+      vec: Vec3,
+      col: [number, number, number, number],
+      headRatio = 0.22,
+    ) => {
+      const len = Math.hypot(vec.x, vec.y, vec.z);
+      if (len < 1e-4) return;
+      const tip = v3Add(origin, vec);
+      pushSeg(origin, tip, col);
+      const dir = v3Normalize(vec);
+      const upRef = Math.abs(dir.z) < 0.85 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+      const side1 = v3Normalize({
+        x: dir.y * upRef.z - dir.z * upRef.y,
+        y: dir.z * upRef.x - dir.x * upRef.z,
+        z: dir.x * upRef.y - dir.y * upRef.x,
+      });
+      const side2 = v3Normalize({
+        x: dir.y * side1.z - dir.z * side1.y,
+        y: dir.z * side1.x - dir.x * side1.z,
+        z: dir.x * side1.y - dir.y * side1.x,
+      });
+      const headLen = len * headRatio;
+      const base = v3Add(tip, v3Scale(dir, -headLen));
+      const w = headLen * 0.42;
+      pushSeg(tip, v3Add(base, v3Scale(side1, w)), col);
+      pushSeg(tip, v3Add(base, v3Scale(side1, -w)), col);
+      pushSeg(tip, v3Add(base, v3Scale(side2, w)), col);
+      pushSeg(tip, v3Add(base, v3Scale(side2, -w)), col);
+    };
+
+    let complexSurfacePayload: Plot3DSceneData["complexSurface"] = undefined;
+
+    if (workspaceTab === "complex" && complexDim === "3d") {
+      if (activeCompiledComplex?.evaluator) {
+        const cEval = activeCompiledComplex.evaluator;
+        const built = buildComplex3DSurfaceGeometry(
+          cEval,
+          complexRenderConfig,
+          complex3dConfig,
+          effectiveBounds,
+          octantEye,
+          { strictClipZ: domainMode3d === "custom" },
+        );
+        if (built.opaque.length > 0) opaqueParts.push(built.opaque);
+        if (built.translucent.length > 0) {
+          transParts.push(built.translucent);
+          sawTranslucent = true;
+          if (complex3dConfig.renderStyle !== "wireframe") allTranslucentWireframe = false;
+        }
+        if (built.lines.length > 0) lineParts.push(built.lines);
+        if (built.contourLines.length > 0) contourParts.push(built.contourLines);
+        pickableSurfaces.push(built.pickable);
+        if (complex3dConfig.renderStyle === "wireframe") wireframeWeight = 0.85;
+        complexSurfacePayload = {
+          exprKey: complexExpr,
+          wgslExpr: activeCompiledComplex.wgslExpr,
+          glslExpr: activeCompiledComplex.glslExpr,
+          config: complexRenderConfig,
+          knownNonHolomorphic: activeCompiledComplex.meta.usesNonHolomorphic,
+          opacity:
+            complex3dConfig.renderStyle === "wireframe"
+              ? Math.min(0.28, complex3dConfig.opacity * 0.3)
+              : complex3dConfig.opacity,
+          clampCeiling: complex3dConfig.clampMax,
+        };
+        legend = {
+          label:
+            complex3dConfig.heightMode === "abs"
+              ? "z = |f(z)|"
+              : complex3dConfig.heightMode === "logAbs"
+                ? "z = log|f(z)|"
+                : complex3dConfig.heightMode === "re"
+                  ? "z = Re(f(z))"
+                  : "z = Im(f(z))",
+          colormap: null,
+          reverse: false,
+          min: built.scalarMin,
+          max: built.scalarMax,
+        };
+
+        const zSpan = Math.max(0.5, effectiveBounds.zMax - effectiveBounds.zMin);
+        const xySpan = Math.max(
+          0.5,
+          Math.max(
+            effectiveBounds.xMax - effectiveBounds.xMin,
+            effectiveBounds.yMax - effectiveBounds.yMin,
+          ),
+        );
+        const zBase = Math.max(effectiveBounds.zMin, Math.min(effectiveBounds.zMax, 0));
+        const lift = Math.max(0.032, zSpan * 0.014);
+        const strandOffset = Math.max(0.008, zSpan * 0.003);
+        const strictClip = domainMode3d === "custom";
+        const clampToBoxZ = (z: number) =>
+          Math.max(effectiveBounds.zMin, Math.min(effectiveBounds.zMax, z));
+        const inXY = (re: number, im: number) =>
+          re >= effectiveBounds.xMin &&
+          re <= effectiveBounds.xMax &&
+          im >= effectiveBounds.yMin &&
+          im <= effectiveBounds.yMax;
+        const evalSurfaceZ = (re: number, im: number) => {
+          const w = cEval({ re, im });
+          const h = evaluateComplexHeight(
+            w,
+            complex3dConfig.heightMode,
+            complex3dConfig.heightScale,
+            complex3dConfig.clampMax,
+          ).height;
+          return strictClip ? clampToBoxZ(h) : h;
+        };
+        const pushContourSeg = (a: Vec3, b: Vec3, col: [number, number, number, number], thick = false) => {
+          contourParts.push(
+            new Float32Array([
+              a.x, a.y, a.z, col[0], col[1], col[2], col[3],
+              b.x, b.y, b.z, col[0], col[1], col[2], col[3],
+            ]),
+          );
+          if (thick) {
+            const dx = b.x - a.x;
+            const dy = b.y - a.y;
+            const lenXY = Math.hypot(dx, dy);
+            const nx = lenXY > 1e-4 ? (-dy / lenXY) * strandOffset : 0;
+            const ny = lenXY > 1e-4 ? (dx / lenXY) * strandOffset : strandOffset;
+            contourParts.push(
+              new Float32Array([
+                a.x, a.y, a.z + strandOffset, col[0], col[1], col[2], col[3],
+                b.x, b.y, b.z + strandOffset, col[0], col[1], col[2], col[3],
+                a.x + nx, a.y + ny, a.z, col[0], col[1], col[2], col[3],
+                b.x + nx, b.y + ny, b.z, col[0], col[1], col[2], col[3],
+                a.x - nx, a.y - ny, a.z, col[0], col[1], col[2], col[3],
+                b.x - nx, b.y - ny, b.z, col[0], col[1], col[2], col[3],
+              ]),
+            );
+          }
+        };
+        const pushContourArrow3d = (
+          origin: Vec3,
+          vec: Vec3,
+          col: [number, number, number, number],
+        ) => {
+          const len = Math.hypot(vec.x, vec.y, vec.z);
+          if (len < 1e-4) return;
+          const dir = v3Normalize(vec);
+          const arrowLen = Math.min(Math.max(len, xySpan * 0.045), xySpan * 0.09);
+          const tip = v3Add(origin, v3Scale(dir, arrowLen * 0.5));
+          const upRef = Math.abs(dir.z) < 0.85 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+          const side1 = v3Normalize({
+            x: dir.y * upRef.z - dir.z * upRef.y,
+            y: dir.z * upRef.x - dir.x * upRef.z,
+            z: dir.x * upRef.y - dir.y * upRef.x,
+          });
+          const side2 = v3Normalize({
+            x: dir.y * side1.z - dir.z * side1.y,
+            y: dir.z * side1.x - dir.x * side1.z,
+            z: dir.x * side1.y - dir.y * side1.x,
+          });
+          const headLen = arrowLen * 0.45;
+          const base = v3Add(tip, v3Scale(dir, -headLen));
+          const w = headLen * 0.48;
+          pushContourSeg(tip, v3Add(base, v3Scale(side1, w)), col, true);
+          pushContourSeg(tip, v3Add(base, v3Scale(side1, -w)), col, true);
+          pushContourSeg(tip, v3Add(base, v3Scale(side2, w)), col, true);
+          pushContourSeg(tip, v3Add(base, v3Scale(side2, -w)), col, true);
+        };
+
+        // 1. Complex feature markers (zeros, poles, critical points, singularities, branch points)
+        for (const f of complexFeatures) {
+          if (!inXY(f.z.re, f.z.im)) continue;
+          const isSel = f.id === selectedFeatureId;
+          let fill: [number, number, number, number] = [0.06, 0.73, 0.51, 1];
+          let shape: 0 | 1 | 2 | 3 | 4 | 5 = 0;
+          if (f.kind === "pole") {
+            fill = [0.94, 0.27, 0.27, 1];
+            shape = 5;
+          } else if (f.kind === "critical") {
+            fill = [0.96, 0.62, 0.05, 1];
+            shape = 1;
+          } else if (f.kind === "singularity") {
+            fill = [0.66, 0.33, 0.97, 1];
+            shape = 2;
+          } else if (f.kind === "branch") {
+            fill = [0.58, 0.64, 0.72, 1];
+            shape = 4;
+          }
+          const zSurf = evalSurfaceZ(f.z.re, f.z.im);
+          const dropCol: [number, number, number, number] = [fill[0], fill[1], fill[2], 0.55];
+          if (Math.abs(zSurf - zBase) > 1e-3) {
+            pushSeg({ x: f.z.re, y: f.z.im, z: zBase }, { x: f.z.re, y: f.z.im, z: zSurf }, dropCol);
+            screenMarkers.push({
+              world: { x: f.z.re, y: f.z.im, z: zBase },
+              radius: isSel ? 4.0 : 2.9,
+              fill: [fill[0], fill[1], fill[2], 0.45],
+              stroke: [fill[0], fill[1], fill[2], 0.85],
+              strokeWidth: 1.2,
+              shape: 0,
+            });
+          }
+          screenMarkers.push({
+            world: { x: f.z.re, y: f.z.im, z: zSurf },
+            radius: isSel ? 9.0 : 7.0,
+            fill,
+            stroke: isSel ? [1, 1, 1, 1] : [0.05, 0.06, 0.08, 0.94],
+            strokeWidth: isSel ? 2.5 : 1.9,
+            shape,
+          });
+          if (isSel) {
+            screenLabels.push({
+              world: { x: f.z.re, y: f.z.im, z: zSurf + lift * 2.5 },
+              text: `${f.kind}${f.order ? `(m=${f.order})` : ""}: ${formatComplexRect(f.z, 2)}`,
+              color: palette.labelText,
+              bg: palette.labelBg,
+              fontSizePx: 11,
+            });
+          }
+        }
+
+        // 2. Pinned inspection points
+        for (const pin of complexPins) {
+          if (!inXY(pin.z.re, pin.z.im)) continue;
+          const zSurf = evalSurfaceZ(pin.z.re, pin.z.im);
+          if (Math.abs(zSurf - zBase) > 1e-3) {
+            pushSeg(
+              { x: pin.z.re, y: pin.z.im, z: zBase },
+              { x: pin.z.re, y: pin.z.im, z: zSurf },
+              [0.26, 0.22, 0.79, 0.5],
+            );
+          }
+          screenMarkers.push({
+            world: { x: pin.z.re, y: pin.z.im, z: zSurf },
+            radius: 5.8,
+            fill: [0.98, 0.98, 0.99, 1],
+            stroke: [0.26, 0.22, 0.79, 1],
+            strokeWidth: 2.3,
+            shape: 0,
+          });
+          screenLabels.push({
+            world: { x: pin.z.re, y: pin.z.im, z: zSurf + lift * 2 },
+            text: pin.label,
+            color: palette.labelText,
+            bg: palette.labelBg,
+            fontSizePx: 10.5,
+          });
+        }
+
+        // 3. Contour integration paths, drop-lines, 3D orientation arrows, handles & labels
+        for (const c of complexContours) {
+          if (!c.visible) continue;
+          const isSel = c.id === selectedContourId;
+          const col = hexToRgba(c.color, 1);
+          const baseCol: [number, number, number, number] = [col[0], col[1], col[2], isSel ? 0.65 : 0.44];
+          const dropCol: [number, number, number, number] = [col[0], col[1], col[2], isSel ? 0.46 : 0.28];
+          const surfaceCol: [number, number, number, number] = [col[0], col[1], col[2], isSel ? 1 : 0.92];
+
+          const pushSampledEdge = (a: Complex, b: Complex, addArrow: boolean) => {
+            const len = Math.hypot(b.re - a.re, b.im - a.im);
+            const steps = Math.max(8, Math.min(72, Math.ceil(len / (xySpan / 64))));
+            let prevBase: Vec3 | null = null;
+            let prevSurf: Vec3 | null = null;
+            let midOrigin: Vec3 | null = null;
+            let midVec: Vec3 | null = null;
+            const midIdx = Math.floor(steps / 2);
+            for (let k = 0; k <= steps; k++) {
+              const t = k / steps;
+              const re = a.re + (b.re - a.re) * t;
+              const im = a.im + (b.im - a.im) * t;
+              const pBase = { x: re, y: im, z: zBase };
+              const zVal = evalSurfaceZ(re, im) + lift;
+              const pSurf = { x: re, y: im, z: strictClip ? clampToBoxZ(zVal) : zVal };
+              if (prevBase && prevSurf && (inXY(prevBase.x, prevBase.y) || inXY(re, im))) {
+                pushSeg(prevBase, pBase, baseCol);
+                pushContourSeg(prevSurf, pSurf, surfaceCol, isSel);
+                if (addArrow && k === midIdx + 1 && inXY(re, im)) {
+                  midOrigin = prevSurf;
+                  midVec = {
+                    x: pSurf.x - prevSurf.x,
+                    y: pSurf.y - prevSurf.y,
+                    z: pSurf.z - prevSurf.z,
+                  };
+                }
+              }
+              prevBase = pBase;
+              prevSurf = pSurf;
+            }
+            if (midOrigin && midVec) pushContourArrow3d(midOrigin, midVec, surfaceCol);
+          };
+
+          let labelAnchor: Vec3 | null = null;
+          if (c.kind === "circle") {
+            const segs = 96;
+            const sign = c.orientation === "cw" ? -1 : 1;
+            const arrowSteps = new Set([12, 36, 60, 84]);
+            const dropSteps = new Set([0, 12, 24, 36, 48, 60, 72, 84]);
+            let prevBase: Vec3 | null = null;
+            let prevSurf: Vec3 | null = null;
+            for (let k = 0; k <= segs; k++) {
+              const ang = sign * ((k / segs) * Math.PI * 2);
+              const re = c.center.re + Math.cos(ang) * c.radius;
+              const im = c.center.im + Math.sin(ang) * c.radius;
+              const pBase = { x: re, y: im, z: zBase };
+              const zVal = evalSurfaceZ(re, im) + lift;
+              const pSurf = { x: re, y: im, z: strictClip ? clampToBoxZ(zVal) : zVal };
+              if (prevBase && prevSurf && (inXY(prevBase.x, prevBase.y) || inXY(re, im))) {
+                pushSeg(prevBase, pBase, baseCol);
+                pushContourSeg(prevSurf, pSurf, surfaceCol, isSel);
+                if (arrowSteps.has(k) && inXY(re, im)) {
+                  pushContourArrow3d(prevSurf, {
+                    x: pSurf.x - prevSurf.x,
+                    y: pSurf.y - prevSurf.y,
+                    z: pSurf.z - prevSurf.z,
+                  }, surfaceCol);
+                }
+              }
+              if (dropSteps.has(k) && k < segs && inXY(re, im) && Math.abs(pSurf.z - zBase) > 1e-3) {
+                pushSeg(pBase, pSurf, dropCol);
+              }
+              prevBase = pBase;
+              prevSurf = pSurf;
+            }
+            if (inXY(c.center.re, c.center.im)) {
+              const czVal = evalSurfaceZ(c.center.re, c.center.im) + lift;
+              const czSurf = strictClip ? clampToBoxZ(czVal) : czVal;
+              screenMarkers.push({
+                world: { x: c.center.re, y: c.center.im, z: czSurf },
+                radius: isSel ? 5.2 : 4.0,
+                fill: [1, 1, 1, 0.92],
+                stroke: col,
+                strokeWidth: 2.0,
+                shape: 0,
+              });
+              labelAnchor = { x: c.center.re, y: c.center.im, z: czSurf + lift * 2.5 };
+            }
+            const handleRe = c.center.re + c.radius;
+            const handleIm = c.center.im;
+            if (inXY(handleRe, handleIm)) {
+              const hzVal = evalSurfaceZ(handleRe, handleIm) + lift;
+              screenMarkers.push({
+                world: { x: handleRe, y: handleIm, z: strictClip ? clampToBoxZ(hzVal) : hzVal },
+                radius: isSel ? 5.6 : 4.2,
+                fill: col,
+                stroke: [1, 1, 1, 0.95],
+                strokeWidth: 1.8,
+                shape: 0,
+              });
+            }
+          } else if (c.vertices.length >= 2) {
+            const verts = c.vertices;
+            const closed = c.kind === "polygon";
+            const edgeCount = closed ? verts.length : verts.length - 1;
+            let sumRe = 0;
+            let sumIm = 0;
+            for (let i = 0; i < edgeCount; i++) {
+              pushSampledEdge(verts[i], verts[(i + 1) % verts.length], true);
+            }
+            for (const v of verts) {
+              sumRe += v.re;
+              sumIm += v.im;
+              if (!inXY(v.re, v.im)) continue;
+              const vzVal = evalSurfaceZ(v.re, v.im) + lift;
+              const vzSurf = strictClip ? clampToBoxZ(vzVal) : vzVal;
+              if (Math.abs(vzSurf - zBase) > 1e-3) {
+                pushSeg({ x: v.re, y: v.im, z: zBase }, { x: v.re, y: v.im, z: vzSurf }, dropCol);
+              }
+              screenMarkers.push({
+                world: { x: v.re, y: v.im, z: vzSurf },
+                radius: isSel ? 5.6 : 4.2,
+                fill: col,
+                stroke: isSel ? [1, 1, 1, 1] : [0.06, 0.07, 0.09, 0.88],
+                strokeWidth: isSel ? 2.1 : 1.5,
+                shape: 4,
+              });
+            }
+            const cRe = sumRe / verts.length;
+            const cIm = sumIm / verts.length;
+            if (inXY(cRe, cIm)) {
+              labelAnchor = {
+                x: cRe,
+                y: cIm,
+                z: evalSurfaceZ(cRe, cIm) + lift * 3.5,
+              };
+            }
+          }
+
+          if (labelAnchor) {
+            const res = contourResults.get(c.id);
+            const sym = c.kind === "polyline" ? "∫" : "∮";
+            const text =
+              isSel && res?.valid && res.value
+                ? `${c.name}: ${sym} f(z)dz = ${formatComplexRect(res.value, 2)}`
+                : c.name;
+            screenLabels.push({
+              world: labelAnchor,
+              text,
+              color: palette.labelText,
+              bg: palette.labelBg,
+              fontSizePx: isSel ? 11 : 10,
+            });
+          }
+        }
+
+        // 4. Live 3D draft contour preview while drafting polyline/polygon/circle
+        if (contourDraftCircleCenter && inXY(contourDraftCircleCenter.re, contourDraftCircleCenter.im)) {
+          const cz = evalSurfaceZ(contourDraftCircleCenter.re, contourDraftCircleCenter.im) + lift;
+          screenMarkers.push({
+            world: { x: contourDraftCircleCenter.re, y: contourDraftCircleCenter.im, z: cz },
+            radius: 5.5,
+            fill: [1, 1, 1, 0.95],
+            stroke: [0.26, 0.22, 0.79, 1],
+            strokeWidth: 2.0,
+            shape: 0,
+          });
+        }
+        if (contourDraftVertices.length > 0) {
+          const draftCol: [number, number, number, number] = [0.26, 0.22, 0.79, 0.95];
+          for (let i = 0; i < contourDraftVertices.length; i++) {
+            const v = contourDraftVertices[i];
+            if (inXY(v.re, v.im)) {
+              const vz = evalSurfaceZ(v.re, v.im) + lift;
+              screenMarkers.push({
+                world: { x: v.re, y: v.im, z: vz },
+                radius: 4.8,
+                fill: draftCol,
+                stroke: [1, 1, 1, 0.95],
+                strokeWidth: 1.6,
+                shape: 4,
+              });
+            }
+            if (i > 0) {
+              const a = contourDraftVertices[i - 1];
+              const pA = { x: a.re, y: a.im, z: evalSurfaceZ(a.re, a.im) + lift };
+              const pB = { x: v.re, y: v.im, z: evalSurfaceZ(v.re, v.im) + lift };
+              pushContourSeg(pA, pB, draftCol, true);
+            }
+          }
+        }
+      }
+    } else {
+      // Optional divergence field function for surface coloring
+      let divFieldFn: ((x: number, y: number, z: number) => number) | null = null;
+      if (vecCalcConfig.enabled && vecCalcConfig.showDivergenceOnSurface) {
+        const vfList = plot3dItems.filter(
+          (it): it is VectorField3DItem => it.kind === "quiver",
+        );
+        const tf = vfList.find((f) => f.id === vecCalcConfig.targetFieldId) ?? vfList[0];
+        const vf = tf ? compiled3d.fieldEvals.get(tf.id) : null;
+        if (vf) {
+          divFieldFn = (x, y, z) =>
+            evaluateDivergence3D(vf.p, vf.q, vf.r, x, y, z).value ?? 0;
+        }
+      }
+
+      for (const item of plot3dItems) {
+        if (!item.visible) continue;
+        if (item.kind === "surface") {
+          const ev = compiled3d.surfaceEvals.get(item.id);
+          if (!ev) continue;
+          const useDiv =
+            divFieldFn &&
+            (vecCalcConfig.targetSurfaceId === item.id ||
+              (!vecCalcConfig.targetSurfaceId && item === plot3dItems[0]));
+          const built = buildExplicitSurfaceGeometry(
+            item,
+            ev,
+            coordSystem3d,
+            effectiveBounds,
+            useDiv ? divFieldFn : null,
+            {
+              syncToDomain: coordSystem3d === "cartesian",
+              strictClipZ: domainMode3d === "custom",
+              eye: octantEye,
+            },
+          );
+          if (built.opaque.length > 0) opaqueParts.push(built.opaque);
+          if (built.translucent.length > 0) {
+            transParts.push(built.translucent);
+            sawTranslucent = true;
+            if (item.renderStyle !== "wireframe") allTranslucentWireframe = false;
+          }
+          if (built.lines.length > 0) lineParts.push(built.lines);
+          if (built.contourLines.length > 0) contourParts.push(built.contourLines);
+          pickableSurfaces.push(built.pickable);
+          if (item.renderStyle === "wireframe") wireframeWeight = Math.max(wireframeWeight, 0.9);
+          if (!legend && item.renderStyle === "colormap") {
+            legend = {
+              label: useDiv ? "∇·F" : item.name,
+              colormap: useDiv ? "coolwarm" : item.colormap,
+              reverse: useDiv ? false : Boolean(item.reverseColormap),
+              min: built.scalarMin,
+              max: built.scalarMax,
+            };
+          }
+        } else if (item.kind === "parametricSurface") {
+          const ev = compiled3d.paramSurfEvals.get(item.id);
+          if (!ev) continue;
+          const useDiv = divFieldFn && vecCalcConfig.targetSurfaceId === item.id;
+          const built = buildParametricSurfaceGeometry(
+            item,
+            ev.f1,
+            ev.f2,
+            ev.f3,
+            coordSystem3d,
+            effectiveBounds,
+            useDiv ? divFieldFn : null,
+            octantEye,
+          );
+          if (built.opaque.length > 0) opaqueParts.push(built.opaque);
+          if (built.translucent.length > 0) {
+            transParts.push(built.translucent);
+            sawTranslucent = true;
+            if (item.renderStyle !== "wireframe") allTranslucentWireframe = false;
+          }
+          if (built.lines.length > 0) lineParts.push(built.lines);
+          if (built.contourLines.length > 0) contourParts.push(built.contourLines);
+          pickableSurfaces.push(built.pickable);
+          if (item.renderStyle === "wireframe") wireframeWeight = Math.max(wireframeWeight, 0.9);
+          if (!legend && item.renderStyle === "colormap") {
+            legend = {
+              label: item.name,
+              colormap: useDiv ? "coolwarm" : item.colormap,
+              reverse: useDiv ? false : Boolean(item.reverseColormap),
+              min: built.scalarMin,
+              max: built.scalarMax,
+            };
+          }
+        } else if (item.kind === "curve") {
+          const ev = compiled3d.curveEvals.get(item.id);
+          if (!ev) continue;
+          const built = buildParametricCurveGeometry(item, ev.f1, ev.f2, ev.f3, coordSystem3d);
+          lineParts.push(built.lines);
+          pickableCurves.push(built.pickable);
+        } else if (item.kind === "quiver") {
+          const ev = compiled3d.fieldEvals.get(item.id);
+          if (!ev) continue;
+          lineParts.push(buildQuiver3DGeometry(item, ev.p, ev.q, ev.r, effectiveBounds));
+        }
+      }
+
+      // Differential calculus overlays
+      if (diffConfig.enabled && calc3d.diffProbe?.valid && calc3d.diffProbe.world) {
+        const p = calc3d.diffProbe.world;
+        screenMarkers.push({
+          world: p,
+          radius: 6,
+          fill: [0.95, 0.35, 0.16, 1],
+          stroke: [1, 1, 1, 0.95],
+          strokeWidth: 2,
+          shape: 0,
+        });
+        if (diffConfig.showGradient && calc3d.diffProbe.gradient) {
+          const g = calc3d.diffProbe.gradient;
+          const gLen = Math.min(2.2, Math.max(0.25, g.norm));
+          const scale = g.norm > 1e-6 ? gLen / g.norm : 0;
+          pushArrow3d(
+            p,
+            { x: g.gx * scale, y: g.gy * scale, z: 0 },
+            [0.95, 0.25, 0.15, 0.98],
+          );
+        }
+        if (diffConfig.showDirectional && calc3d.diffProbe.directionalDerivative !== null) {
+          const d = calc3d.diffProbe.unitDir;
+          pushArrow3d(
+            p,
+            { x: d.ux * 1.15, y: d.uy * 1.15, z: calc3d.diffProbe.directionalDerivative * 0.45 },
+            [0.08, 0.72, 0.45, 0.98],
+          );
+        }
+        if (diffConfig.showTangentPlane && calc3d.diffProbe.gradient) {
+          const g = calc3d.diffProbe.gradient;
+          const s = 0.95;
+          const c0 = { x: p.x - s, y: p.y - s, z: p.z - g.gx * s - g.gy * s };
+          const c1 = { x: p.x + s, y: p.y - s, z: p.z + g.gx * s - g.gy * s };
+          const c2 = { x: p.x + s, y: p.y + s, z: p.z + g.gx * s + g.gy * s };
+          const c3 = { x: p.x - s, y: p.y + s, z: p.z - g.gx * s + g.gy * s };
+          const tCol: [number, number, number, number] = [0.95, 0.45, 0.12, 0.85];
+          pushSeg(c0, c1, tCol);
+          pushSeg(c1, c2, tCol);
+          pushSeg(c2, c3, tCol);
+          pushSeg(c3, c0, tCol);
+        }
+      }
+
+      if (diffConfig.enabled && diffConfig.detectCriticalPoints) {
+        for (const cp of calc3d.criticalPoints) {
+          const fill: [number, number, number, number] =
+            cp.kind === "max"
+              ? [0.06, 0.72, 0.45, 1]
+              : cp.kind === "min"
+                ? [0.15, 0.52, 0.95, 1]
+                : cp.kind === "saddle"
+                  ? [0.95, 0.62, 0.12, 1]
+                  : [0.6, 0.6, 0.65, 1];
+          screenMarkers.push({
+            world: { x: cp.x, y: cp.y, z: cp.z },
+            radius: 5.5,
+            fill,
+            stroke: [1, 1, 1, 0.95],
+            strokeWidth: 1.5,
+            shape: cp.kind === "max" ? 2 : cp.kind === "min" ? 3 : 1,
+          });
+        }
+      }
+
+      // Line integral path overlay
+      if (lineIntConfig.enabled) {
+        const pathCol: [number, number, number, number] = [0.92, 0.22, 0.58, 0.98];
+        if (lineIntConfig.mode === "polyline") {
+          for (let i = 0; i < lineIntConfig.vertices.length - 1; i++) {
+            pushSeg(lineIntConfig.vertices[i], lineIntConfig.vertices[i + 1], pathCol);
+          }
+          lineIntConfig.vertices.forEach((v, idx) => {
+            screenMarkers.push({
+              world: v,
+              radius: 5.5,
+              fill: pathCol,
+              stroke: [1, 1, 1, 0.95],
+              strokeWidth: 1.5,
+              shape: 0,
+            });
+            screenLabels.push({
+              text: `P${idx + 1}`,
+              world: { x: v.x, y: v.y, z: v.z + 0.18 },
+              color: palette.labelText,
+              bg: palette.labelBg,
+              fontSizePx: 10,
+            });
+          });
+        } else {
+          const cx = compileParametricCurveComponent(lineIntConfig.xExpr);
+          const cy = compileParametricCurveComponent(lineIntConfig.yExpr);
+          const cz = compileParametricCurveComponent(lineIntConfig.zExpr);
+          if (cx.fn && cy.fn && cz.fn) {
+            const N = 80;
+            let prev: Vec3 | null = null;
+            for (let i = 0; i <= N; i++) {
+              const t = lineIntConfig.tMin + (i / N) * (lineIntConfig.tMax - lineIntConfig.tMin);
+              const pt = { x: cx.fn(t), y: cy.fn(t), z: cz.fn(t) };
+              if (prev && Number.isFinite(pt.x) && Number.isFinite(pt.y) && Number.isFinite(pt.z)) {
+                pushSeg(prev, pt, pathCol);
+              }
+              prev = pt;
+            }
+          }
+        }
+      }
+
+      // Surface integral region boundary overlay
+      if (surfIntConfig.enabled && surfIntConfig.showRegionOverlay) {
+        const allSurfs = plot3dItems.filter(
+          (it): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
+            it.kind === "surface" || it.kind === "parametricSurface",
+        );
+        const target =
+          allSurfs.find((s) => s.id === surfIntConfig.targetSurfaceId) ?? allSurfs[0];
+        if (target) {
+          let evalPt: ((u: number, v: number) => Vec3) | null = null;
+          if (target.kind === "surface") {
+            const ev = compiled3d.surfaceEvals.get(target.id);
+            if (ev) {
+              evalPt = (u, v) => {
+                const val = ev(u, v);
+                if (coordSystem3d === "cylindrical") {
+                  return target.cylindricalSolveFor === "r"
+                    ? fromNativeCoords3D(val, u, v, "cylindrical")
+                    : fromNativeCoords3D(u, v, val, "cylindrical");
+                }
+                if (coordSystem3d === "spherical") {
+                  return fromNativeCoords3D(val, u, v, "spherical");
+                }
+                return { x: u, y: v, z: val + 0.03 };
+              };
+            }
+          } else {
+            const ev = compiled3d.paramSurfEvals.get(target.id);
+            if (ev) {
+              evalPt = (u, v) =>
+                fromNativeCoords3D(ev.f1(u, v), ev.f2(u, v), ev.f3(u, v), coordSystem3d);
+            }
+          }
+          if (evalPt) {
+            const regCol: [number, number, number, number] = [0.06, 0.72, 0.65, 0.96];
+            const steps = 28;
+            const { uMin, uMax, vMin, vMax } = surfIntConfig;
+            for (let i = 0; i < steps; i++) {
+              const t0 = i / steps;
+              const t1 = (i + 1) / steps;
+              const u0 = uMin + t0 * (uMax - uMin);
+              const u1 = uMin + t1 * (uMax - uMin);
+              const v0 = vMin + t0 * (vMax - vMin);
+              const v1 = vMin + t1 * (vMax - vMin);
+              pushSeg(evalPt(u0, vMin), evalPt(u1, vMin), regCol);
+              pushSeg(evalPt(u0, vMax), evalPt(u1, vMax), regCol);
+              pushSeg(evalPt(uMin, v0), evalPt(uMin, v1), regCol);
+              pushSeg(evalPt(uMax, v0), evalPt(uMax, v1), regCol);
+            }
+          }
+        }
+      }
+
+      // Surface normal arrows for vector calculus flux visualization
+      if (vecCalcConfig.enabled && vecCalcConfig.showNormals) {
+        const allSurfs = plot3dItems.filter(
+          (it): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
+            it.kind === "surface" || it.kind === "parametricSurface",
+        );
+        const target =
+          allSurfs.find((s) => s.id === vecCalcConfig.targetSurfaceId) ?? allSurfs[0];
+        if (target) {
+          let evalPt: ((u: number, v: number) => Vec3) | null = null;
+          if (target.kind === "surface") {
+            const ev = compiled3d.surfaceEvals.get(target.id);
+            if (ev) {
+              evalPt = (u, v) => {
+                const val = ev(u, v);
+                if (coordSystem3d === "cylindrical") {
+                  return target.cylindricalSolveFor === "r"
+                    ? fromNativeCoords3D(val, u, v, "cylindrical")
+                    : fromNativeCoords3D(u, v, val, "cylindrical");
+                }
+                if (coordSystem3d === "spherical") {
+                  return fromNativeCoords3D(val, u, v, "spherical");
+                }
+                return { x: u, y: v, z: val };
+              };
+            }
+          } else {
+            const ev = compiled3d.paramSurfEvals.get(target.id);
+            if (ev) {
+              evalPt = (u, v) =>
+                fromNativeCoords3D(ev.f1(u, v), ev.f2(u, v), ev.f3(u, v), coordSystem3d);
+            }
+          }
+          if (evalPt) {
+            const nDen = Math.max(2, vecCalcConfig.normalDensity);
+            const eps = 1e-3;
+            const flip = vecCalcConfig.flipOrientation ? -1 : 1;
+            const nCol: [number, number, number, number] = vecCalcConfig.flipOrientation
+              ? [0.92, 0.36, 0.18, 0.9]
+              : [0.14, 0.56, 0.95, 0.9];
+            for (let iv = 1; iv < nDen; iv++) {
+              const v = target.vMin + (iv / nDen) * (target.vMax - target.vMin);
+              for (let iu = 1; iu < nDen; iu++) {
+                const u = target.uMin + (iu / nDen) * (target.uMax - target.uMin);
+                const p = evalPt(u, v);
+                const pU = evalPt(u + eps, v);
+                const pV = evalPt(u, v + eps);
+                if (
+                  !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z) ||
+                  !Number.isFinite(pU.z) || !Number.isFinite(pV.z)
+                ) {
+                  continue;
+                }
+                const du = { x: pU.x - p.x, y: pU.y - p.y, z: pU.z - p.z };
+                const dv = { x: pV.x - p.x, y: pV.y - p.y, z: pV.z - p.z };
+                const n = v3Normalize({
+                  x: du.y * dv.z - du.z * dv.y,
+                  y: du.z * dv.x - du.x * dv.z,
+                  z: du.x * dv.y - du.y * dv.x,
+                });
+                pushArrow3d(p, v3Scale(n, 0.55 * flip), nCol, 0.28);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Pinned 3D points
+    for (const pin of pins3d) {
+      screenMarkers.push({
+        world: pin.world,
+        radius: 6,
+        fill: [0.15, 0.39, 0.92, 1],
+        stroke: [1, 1, 1, 0.95],
+        strokeWidth: 2,
+        shape: 0,
+      });
+      screenLabels.push({
+        text: pin.label,
+        world: { x: pin.world.x, y: pin.world.y, z: pin.world.z + 0.22 },
+        color: palette.labelText,
+        bg: palette.labelBg,
+        fontSizePx: 11,
+      });
+    }
+
+    meshRev3dRef.current += 1
+    return {
+      sceneBase: {
+        bounds: effectiveBounds,
+        coordSystem: effectiveCoordSys,
+        angleUnit,
+        axisLayout: axisLayout3d,
+        theme: palette,
+        meshes: {
+          opaqueVertices: concatFloat32(opaqueParts),
+          translucentVertices: concatFloat32(transParts),
+          lineVertices: concatFloat32(lineParts),
+          contourLineVertices: concatFloat32(contourParts),
+          meshRevision: meshRev3dRef.current,
+          useTranslucentDepthPrepass: sawTranslucent && !allTranslucentWireframe,
+          wireframeMask: wireframeWeight > 0 ? 1 : 0,
+        },
+        screenLabels,
+        screenMarkers,
+        wireframeWeight,
+        complexSurface: complexSurfacePayload,
+      },
+      surfaces: pickableSurfaces,
+      curves: pickableCurves,
+      legend,
+    };
+  }, [
+    is3DViewport,
+    workspaceTab,
+    complexDim,
+    complexExpr,
+    activeCompiledComplex,
+    complexRenderConfig,
+    complex3dConfig,
+    complexFeatures,
+    selectedFeatureId,
+    complexPins,
+    complexContours,
+    contourDraftVertices,
+    contourDraftCircleCenter,
+    selectedContourId,
+    contourResults,
+    plot3dItems,
+    compiled3d,
+    coordSystem3d,
+    domainMode3d,
+    effectiveBounds3d,
+    backWallOctantKey,
+    axisLayout3d,
+    angleUnit,
+    palette,
+    diffConfig,
+    calc3d.diffProbe,
+    calc3d.criticalPoints,
+    lineIntConfig,
+    surfIntConfig,
+    vecCalcConfig,
+    pins3d,
+  ]);
+
+  // Keep pickable cache updated & push 3D scene to shared GPU backend on camera changes
+  useEffect(() => {
+    if (!is3DViewport || !scene3dContent) return;
+    scene3dPickRef.current = {
+      surfaces: scene3dContent.surfaces,
+      curves: scene3dContent.curves,
+    };
+    const plot = plotRef.current;
+    if (!plot) return;
+
+    const markers = hoverHit3d
+      ? [
+          ...scene3dContent.sceneBase.screenMarkers,
+          {
+            world: hoverHit3d.world,
+            radius: 5.5,
+            fill: [1, 0.72, 0.14, 1] as [number, number, number, number],
+            stroke: [0.08, 0.08, 0.1, 0.95] as [number, number, number, number],
+            strokeWidth: 1.5,
+            shape: 0 as const,
+          },
+        ]
+      : scene3dContent.sceneBase.screenMarkers;
+
+    plot.render3DScene({
+      ...scene3dContent.sceneBase,
+      camera: camera3d,
+      screenMarkers: markers,
+    });
+  }, [is3DViewport, scene3dContent, camera3d, hoverHit3d]);
 
   // Pointer hit-testing for existing draggable handles (works in ANY mode)
   const hitTestHandle = useCallback(
@@ -2515,10 +3923,134 @@ export default function Gpu2dPlotApp() {
   };
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (e.button !== 0 && e.pointerType === "mouse") return;
     const pos = getLocalPos(e);
     pointerDownPosRef.current = pos;
     setPointerScreen(pos);
+
+    if (is3DViewport) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      // Right-click or Shift+drag always pans camera
+      if (e.button === 2 || e.shiftKey) {
+        drag3dRef.current = {
+          kind: "pan",
+          pointerId: e.pointerId,
+          lastX: pos.x,
+          lastY: pos.y,
+        };
+        return;
+      }
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+
+      if (workspaceTab === "3d" && mode3d === "edit") {
+        const { viewProj } = getViewProjectionMatrix(
+          camera3d,
+          canvasSize.width,
+          canvasSize.height,
+          false,
+        );
+        // Check line-integral vertex handles first
+        if (lineIntConfig.enabled && lineIntConfig.mode === "polyline") {
+          for (let i = 0; i < lineIntConfig.vertices.length; i++) {
+            const v = lineIntConfig.vertices[i];
+            const sc = projectWorldToScreen(v, viewProj, canvasSize.width, canvasSize.height);
+            if (sc && Math.hypot(sc.x - pos.x, sc.y - pos.y) < 15) {
+              drag3dRef.current = {
+                kind: "editVertex",
+                pointerId: e.pointerId,
+                index: i,
+                zPlane: v.z,
+              };
+              return;
+            }
+          }
+        }
+        // Check differential probe handle
+        if (diffConfig.enabled && calc3d.diffProbe?.world) {
+          const p = calc3d.diffProbe.world;
+          const sc = projectWorldToScreen(p, viewProj, canvasSize.width, canvasSize.height);
+          if (sc && Math.hypot(sc.x - pos.x, sc.y - pos.y) < 15) {
+            drag3dRef.current = {
+              kind: "editDiffProbe",
+              pointerId: e.pointerId,
+              zPlane: p.z,
+            };
+            return;
+          }
+        }
+      }
+
+      if (workspaceTab === "complex" && complexDim === "3d" && mode3d === "edit" && contourTool === "select") {
+        const { viewProj } = getViewProjectionMatrix(
+          camera3d,
+          canvasSize.width,
+          canvasSize.height,
+          false,
+          effectiveBounds3d,
+        );
+        const cEval = activeCompiledComplex?.evaluator;
+        const zSpan = Math.max(0.5, effectiveBounds3d.zMax - effectiveBounds3d.zMin);
+        const lift = Math.max(0.032, zSpan * 0.014);
+        const strictClip = domainMode3d === "custom";
+        const evalZ = (re: number, im: number) => {
+          if (!cEval) return 0;
+          const h = evaluateComplexHeight(
+            cEval({ re, im }),
+            complex3dConfig.heightMode,
+            complex3dConfig.heightScale,
+            complex3dConfig.clampMax,
+          ).height;
+          const zv = h + lift;
+          return strictClip
+            ? Math.max(effectiveBounds3d.zMin, Math.min(effectiveBounds3d.zMax, zv))
+            : zv;
+        };
+        for (const c of complexContours) {
+          if (!c.visible) continue;
+          if (c.kind === "circle") {
+            const hRe = c.center.re + c.radius;
+            const hIm = c.center.im;
+            const hz = evalZ(hRe, hIm);
+            const hSc = projectWorldToScreen({ x: hRe, y: hIm, z: hz }, viewProj, canvasSize.width, canvasSize.height);
+            if (hSc && Math.hypot(hSc.x - pos.x, hSc.y - pos.y) < 15) {
+              setSelectedContourId(c.id);
+              drag3dRef.current = { kind: "complexContourRadius", pointerId: e.pointerId, contourId: c.id, zPlane: hz };
+              return;
+            }
+            const cz = evalZ(c.center.re, c.center.im);
+            const cSc = projectWorldToScreen({ x: c.center.re, y: c.center.im, z: cz }, viewProj, canvasSize.width, canvasSize.height);
+            if (cSc && Math.hypot(cSc.x - pos.x, cSc.y - pos.y) < 15) {
+              setSelectedContourId(c.id);
+              drag3dRef.current = { kind: "complexContourCenter", pointerId: e.pointerId, contourId: c.id, zPlane: cz };
+              return;
+            }
+          } else {
+            for (let i = 0; i < c.vertices.length; i++) {
+              const v = c.vertices[i];
+              const vz = evalZ(v.re, v.im);
+              const sc = projectWorldToScreen({ x: v.re, y: v.im, z: vz }, viewProj, canvasSize.width, canvasSize.height);
+              if (sc && Math.hypot(sc.x - pos.x, sc.y - pos.y) < 15) {
+                setSelectedContourId(c.id);
+                drag3dRef.current = { kind: "complexContourVertex", pointerId: e.pointerId, contourId: c.id, index: i, zPlane: vz };
+                return;
+              }
+            }
+          }
+        }
+      }
+
+      drag3dRef.current = {
+        kind: "orbit",
+        pointerId: e.pointerId,
+        lastX: pos.x,
+        lastY: pos.y,
+        startX: pos.x,
+        startY: pos.y,
+        allowClickPin: true,
+      };
+      return;
+    }
+
+    if (e.button !== 0 && e.pointerType === "mouse") return;
 
     // 0. Contour Edit modifier shortcuts: Alt+click deletes clicked vertex, Ctrl+click inserts vertex on clicked edge
     if (
@@ -2602,6 +4134,101 @@ export default function Gpu2dPlotApp() {
   const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const pos = getLocalPos(e);
     setPointerScreen(pos);
+
+    if (is3DViewport) {
+      const d3 = drag3dRef.current;
+      if (d3 && d3.pointerId === e.pointerId) {
+        if (d3.kind === "orbit") {
+          const dx = pos.x - d3.lastX;
+          const dy = pos.y - d3.lastY;
+          d3.lastX = pos.x;
+          d3.lastY = pos.y;
+          setCamera3d((prev) => orbitCamera3D(prev, dx, dy));
+        } else if (d3.kind === "pan") {
+          const dx = pos.x - d3.lastX;
+          const dy = pos.y - d3.lastY;
+          d3.lastX = pos.x;
+          d3.lastY = pos.y;
+          setCamera3d((prev) => panCamera3D(prev, dx, dy, canvasSize.height));
+        } else if (d3.kind === "editVertex") {
+          const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+          const hit = intersectRayPlaneZ(ray.origin, ray.dir, d3.zPlane);
+          if (hit) {
+            setLineIntConfig((prev) => ({
+              ...prev,
+              vertices: prev.vertices.map((v, i) =>
+                i === d3.index ? { x: hit.x, y: hit.y, z: d3.zPlane } : v,
+              ),
+            }));
+          }
+        } else if (d3.kind === "editDiffProbe") {
+          const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+          const hit = intersectRayPlaneZ(ray.origin, ray.dir, d3.zPlane);
+          if (hit) {
+            setDiffConfig((prev) => ({
+              ...prev,
+              probeX: Math.max(activeBounds3d.xMin, Math.min(activeBounds3d.xMax, hit.x)),
+              probeY: Math.max(activeBounds3d.yMin, Math.min(activeBounds3d.yMax, hit.y)),
+            }));
+          }
+        } else if (d3.kind === "complexContourVertex") {
+          const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+          const hit = intersectRayPlaneZ(ray.origin, ray.dir, d3.zPlane);
+          if (hit) {
+            setComplexContours((prev) =>
+              prev.map((c) =>
+                c.id === d3.contourId
+                  ? {
+                      ...c,
+                      vertices: c.vertices.map((v, i) =>
+                        i === d3.index ? { re: hit.x, im: hit.y } : v,
+                      ),
+                    }
+                  : c,
+              ),
+            );
+          }
+        } else if (d3.kind === "complexContourCenter") {
+          const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+          const hit = intersectRayPlaneZ(ray.origin, ray.dir, d3.zPlane);
+          if (hit) {
+            setComplexContours((prev) =>
+              prev.map((c) =>
+                c.id === d3.contourId ? { ...c, center: { re: hit.x, im: hit.y } } : c,
+              ),
+            );
+          }
+        } else if (d3.kind === "complexContourRadius") {
+          const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+          const hit = intersectRayPlaneZ(ray.origin, ray.dir, d3.zPlane);
+          if (hit) {
+            setComplexContours((prev) =>
+              prev.map((c) =>
+                c.id === d3.contourId
+                  ? { ...c, radius: Math.max(0.08, Math.hypot(hit.x - c.center.re, hit.y - c.center.im)) }
+                  : c,
+              ),
+            );
+          }
+        }
+        return;
+      }
+
+      if (mode3d === "inspect") {
+        const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+        const hit = pickScene3D(
+          ray.origin,
+          ray.dir,
+          scene3dPickRef.current.surfaces,
+          scene3dPickRef.current.curves,
+        );
+        setHoverHit3d(hit);
+      } else if (hoverHit3d) {
+        setHoverHit3d(null);
+      }
+      return;
+    }
+
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
 
@@ -2711,6 +4338,176 @@ export default function Gpu2dPlotApp() {
 
   const handlePointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const pos = getLocalPos(e);
+    if (is3DViewport) {
+      const d3 = drag3dRef.current;
+      drag3dRef.current = null;
+      pointerDownPosRef.current = null;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      if (d3 && d3.kind === "orbit" && d3.allowClickPin) {
+        const moved = Math.hypot(pos.x - d3.startX, pos.y - d3.startY);
+        if (moved <= 5) {
+          if (workspaceTab === "complex" && complexDim === "3d") {
+            const { viewProj } = getViewProjectionMatrix(
+              camera3d,
+              canvasSize.width,
+              canvasSize.height,
+              false,
+              effectiveBounds3d,
+            );
+            const cEval = activeCompiledComplex?.evaluator;
+            const strictClip = domainMode3d === "custom";
+            const evalZ = (re: number, im: number) => {
+              if (!cEval) return 0;
+              const h = evaluateComplexHeight(
+                cEval({ re, im }),
+                complex3dConfig.heightMode,
+                complex3dConfig.heightScale,
+                complex3dConfig.clampMax,
+              ).height;
+              return strictClip
+                ? Math.max(effectiveBounds3d.zMin, Math.min(effectiveBounds3d.zMax, h))
+                : h;
+            };
+
+            if (mode3d !== "edit") {
+              // Select complex feature marker if clicked
+              let hitFeat: ComplexFeature | null = null;
+              let minD = 16;
+              for (const f of complexFeatures) {
+                const sc = projectWorldToScreen(
+                  { x: f.z.re, y: f.z.im, z: evalZ(f.z.re, f.z.im) },
+                  viewProj,
+                  canvasSize.width,
+                  canvasSize.height,
+                );
+                if (!sc) continue;
+                const d = Math.hypot(sc.x - pos.x, sc.y - pos.y);
+                if (d < minD) {
+                  minD = d;
+                  hitFeat = f;
+                }
+              }
+              if (hitFeat) {
+                setSelectedFeatureId(hitFeat.id);
+                return;
+              }
+            }
+
+            const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+            const hit = pickScene3D(
+              ray.origin,
+              ray.dir,
+              scene3dPickRef.current.surfaces,
+              scene3dPickRef.current.curves,
+            );
+            const planeHit = hit?.world ?? intersectRayPlaneZ(ray.origin, ray.dir, 0);
+            if (!planeHit) return;
+            const zClick: Complex = { re: planeHit.x, im: planeHit.y };
+
+            if (mode3d === "inspect") {
+              setComplexPins((prev) => [
+                ...prev,
+                {
+                  id: nextId("cpin", idCounterRef),
+                  label: `P${prev.length + 1}`,
+                  z: zClick,
+                },
+              ]);
+            } else if (mode3d === "edit") {
+              if (contourTool === "polyline" || contourTool === "polygon") {
+                setContourDraftVertices((prev) => [...prev, zClick]);
+              } else if (contourTool === "circle") {
+                if (!contourDraftCircleCenter) {
+                  setContourDraftCircleCenter(zClick);
+                } else {
+                  const radius = Math.max(
+                    0.08,
+                    Math.hypot(
+                      zClick.re - contourDraftCircleCenter.re,
+                      zClick.im - contourDraftCircleCenter.im,
+                    ),
+                  );
+                  const id = nextId("cc", idCounterRef);
+                  setComplexContours((prev) => [
+                    ...prev,
+                    {
+                      id,
+                      name: `γ${prev.length + 1}`,
+                      kind: "circle",
+                      vertices: [],
+                      center: contourDraftCircleCenter,
+                      radius,
+                      orientation: "ccw",
+                      color: DEFAULT_CURVE_COLORS[prev.length % DEFAULT_CURVE_COLORS.length],
+                      visible: true,
+                    },
+                  ]);
+                  setSelectedContourId(id);
+                  setContourDraftCircleCenter(null);
+                  setContourTool("select");
+                }
+              }
+            }
+          } else if (mode3d === "inspect") {
+            const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+            const hit = pickScene3D(
+              ray.origin,
+              ray.dir,
+              scene3dPickRef.current.surfaces,
+              scene3dPickRef.current.curves,
+            );
+            if (hit) {
+              setPins3d((prev) => [
+                ...prev,
+                {
+                  id: nextId("p3", idCounterRef),
+                  label: `P${prev.length + 1}`,
+                  world: hit.world,
+                  plotId: hit.plotId,
+                  plotName: hit.plotName,
+                  value: hit.value,
+                  normal: hit.normal,
+                },
+              ]);
+            }
+          } else if (workspaceTab === "3d" && mode3d === "edit") {
+            const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+            const hit = pickScene3D(
+              ray.origin,
+              ray.dir,
+              scene3dPickRef.current.surfaces,
+              scene3dPickRef.current.curves,
+            );
+            const planeHit = hit?.world ?? intersectRayPlaneZ(ray.origin, ray.dir, 0);
+            if (planeHit) {
+              if (lineIntConfig.enabled && lineIntConfig.mode === "polyline") {
+                setLineIntConfig((prev) => ({
+                  ...prev,
+                  vertices: [...prev.vertices, planeHit],
+                }));
+              } else if (diffConfig.enabled) {
+                setDiffConfig((prev) => ({
+                  ...prev,
+                  probeX: Math.max(activeBounds3d.xMin, Math.min(activeBounds3d.xMax, planeHit.x)),
+                  probeY: Math.max(activeBounds3d.yMin, Math.min(activeBounds3d.yMax, planeHit.y)),
+                }));
+              } else {
+                setLineIntConfig((prev) => ({
+                  ...prev,
+                  enabled: true,
+                  mode: "polyline",
+                  vertices: [...prev.vertices, planeHit],
+                }));
+              }
+            }
+          }
+        }
+      }
+      return;
+    }
+
     const drag = dragRef.current;
     const downPos = pointerDownPosRef.current;
     dragRef.current = null;
@@ -3055,6 +4852,10 @@ export default function Gpu2dPlotApp() {
     if (!canvas) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      if (is3DRef.current) {
+        setCamera3d((prev) => zoomCamera3D(prev, e.deltaY));
+        return;
+      }
       const rect = canvas.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
@@ -3066,6 +4867,10 @@ export default function Gpu2dPlotApp() {
   }, []);
 
   const handleResetView = () => {
+    if (is3DViewport) {
+      setCamera3d(DEFAULT_CAMERA_3D);
+      return;
+    }
     const base = makeDefaultTransform(canvasSize.width, canvasSize.height);
     if (coordSystem === "polar" || coordSystem === "complex") {
       setTransform({
@@ -3078,7 +4883,40 @@ export default function Gpu2dPlotApp() {
     }
   };
 
+  const handleWorkspaceTabChange = (nextTab: WorkspaceTab) => {
+    if (nextTab === workspaceTab) return;
+    setWorkspaceTab(nextTab);
+    setHoverHit3d(null);
+    setPendingIntegral(null);
+    setPendingPolarIntegral(null);
+    setPendingIntersectFnId(null);
+    setContourDraftVertices([]);
+    setContourDraftCircleCenter(null);
+    if (nextTab === "2d") {
+      const target = lastReal2dCoordRef.current;
+      setCoordSystem(target);
+      if (mode === "inspect" || mode === "contour") setMode("pan");
+    } else if (nextTab === "complex") {
+      setCoordSystem("complex");
+      setMode("pan");
+      setMode3d("orbit");
+      const base = makeDefaultTransform(canvasSize.width, canvasSize.height);
+      setTransform({
+        ...base,
+        scaleX: Math.max(base.scaleX, 92),
+        scaleY: Math.max(base.scaleY, 92),
+        offsetX: canvasSize.width * 0.5,
+        offsetY: canvasSize.height * 0.5,
+      });
+    } else {
+      setMode3d("orbit");
+    }
+  };
+
   const handleCoordSystemChange = (next: CoordinateSystem) => {
+    if (next === "cartesian" || next === "polar") {
+      lastReal2dCoordRef.current = next;
+    }
     if (next === coordSystem) return;
     setCoordSystem(next);
     setPendingIntegral(null);
@@ -3087,6 +4925,7 @@ export default function Gpu2dPlotApp() {
     setContourDraftVertices([]);
     setContourDraftCircleCenter(null);
     if (next === "complex") {
+      setWorkspaceTab("complex");
       setMode("pan");
       const base = makeDefaultTransform(canvasSize.width, canvasSize.height);
       setTransform({
@@ -3184,13 +5023,24 @@ export default function Gpu2dPlotApp() {
 
   const addQuickComplexContour = (kind: "circle" | "polygon" | "polyline") => {
     const id = nextId("cc", idCounterRef);
-    const centerW = screenToWorld(
-      canvasSize.width * 0.5,
-      canvasSize.height * 0.5,
-      transform,
-    );
+    const in3d = workspaceTab === "complex" && complexDim === "3d";
+    const centerW = in3d
+      ? {
+          x: 0.5 * (effectiveBounds3d.xMin + effectiveBounds3d.xMax),
+          y: 0.5 * (effectiveBounds3d.yMin + effectiveBounds3d.yMax),
+        }
+      : screenToWorld(canvasSize.width * 0.5, canvasSize.height * 0.5, transform);
     const cx = Number(centerW.x.toFixed(2));
     const cy = Number(centerW.y.toFixed(2));
+    const scaleSpan = in3d
+      ? Math.max(
+          0.6,
+          Math.min(
+            effectiveBounds3d.xMax - effectiveBounds3d.xMin,
+            effectiveBounds3d.yMax - effectiveBounds3d.yMin,
+          ) / 8,
+        )
+      : 1;
     setComplexContours((prev) => {
       const color = DEFAULT_CURVE_COLORS[prev.length % DEFAULT_CURVE_COLORS.length];
       const name = `γ${prev.length + 1}`;
@@ -3202,8 +5052,8 @@ export default function Gpu2dPlotApp() {
             name,
             kind: "circle",
             vertices: [],
-            center: { re: cx, im: cy + 1 },
-            radius: 0.75,
+            center: { re: cx, im: Number((cy + scaleSpan).toFixed(2)) },
+            radius: Number((0.75 * scaleSpan).toFixed(2)),
             orientation: "ccw",
             color,
             visible: true,
@@ -3218,10 +5068,10 @@ export default function Gpu2dPlotApp() {
             name,
             kind: "polygon",
             vertices: [
-              { re: cx - 1, im: cy - 0.6 },
-              { re: cx + 1, im: cy - 0.6 },
-              { re: cx + 1, im: cy + 0.6 },
-              { re: cx - 1, im: cy + 0.6 },
+              { re: cx - scaleSpan, im: cy - 0.6 * scaleSpan },
+              { re: cx + scaleSpan, im: cy - 0.6 * scaleSpan },
+              { re: cx + scaleSpan, im: cy + 0.6 * scaleSpan },
+              { re: cx - scaleSpan, im: cy + 0.6 * scaleSpan },
             ],
             center: { re: 0, im: 0 },
             radius: 1,
@@ -3238,9 +5088,9 @@ export default function Gpu2dPlotApp() {
           name,
           kind: "polyline",
           vertices: [
-            { re: cx - 1.5, im: cy },
-            { re: cx, im: cy + 0.8 },
-            { re: cx + 1.5, im: cy },
+            { re: cx - 1.5 * scaleSpan, im: cy },
+            { re: cx, im: cy + 0.8 * scaleSpan },
+            { re: cx + 1.5 * scaleSpan, im: cy },
           ],
           center: { re: 0, im: 0 },
           radius: 1,
@@ -3251,7 +5101,11 @@ export default function Gpu2dPlotApp() {
       ];
     });
     setSelectedContourId(id);
-    setMode("contour");
+    if (in3d) {
+      setMode3d("edit");
+    } else {
+      setMode("contour");
+    }
     setContourTool("select");
   };
 
@@ -3544,8 +5398,13 @@ export default function Gpu2dPlotApp() {
     ]);
   };
 
-  const cursorClass =
-    mode === "pan" ? "cursor-grab active:cursor-grabbing" : "cursor-crosshair";
+  const cursorClass = is3DViewport
+    ? mode3d === "orbit"
+      ? "cursor-grab active:cursor-grabbing"
+      : "cursor-crosshair"
+    : mode === "pan"
+      ? "cursor-grab active:cursor-grabbing"
+      : "cursor-crosshair";
 
   const pendingFn = pendingIntegral
     ? realFunctions.find((f) => f.id === pendingIntegral.functionId)
@@ -3566,27 +5425,27 @@ export default function Gpu2dPlotApp() {
             Graphing calculator
           </h1>
 
-          {/* Coordinate system toggle */}
+          {/* Top-level workspace tab: 2D | 3D | Complex */}
           <div
             role="group"
-            aria-label="Coordinate system"
+            aria-label="Workspace mode"
             className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
           >
             {(
               [
-                { id: "cartesian", label: "Cartesian" },
-                { id: "polar", label: "Polar" },
+                { id: "2d", label: "2D" },
+                { id: "3d", label: "3D" },
                 { id: "complex", label: "Complex" },
               ] as const
             ).map((item) => {
-              const active = coordSystem === item.id;
+              const active = workspaceTab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => handleCoordSystemChange(item.id)}
+                  onClick={() => handleWorkspaceTabChange(item.id)}
                   aria-pressed={active}
-                  className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
+                  className={`px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
                     active
                       ? "bg-text text-primary dark:bg-white dark:text-stone-900"
                       : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
@@ -3598,135 +5457,59 @@ export default function Gpu2dPlotApp() {
             })}
           </div>
 
-          {/* Interaction mode segmented buttons */}
-          <div
-            role="group"
-            aria-label="Interaction mode"
-            className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
-          >
-            {coordSystem === "complex"
-              ? (
-                  [
-                    {
-                      id: "pan",
-                      label: "Pan",
-                      title: "Pan and zoom complex plane; hover inspects values",
-                    },
-                    {
-                      id: "inspect",
-                      label: "Inspect/Pin",
-                      title: "Click to pin inspection points on the complex plane",
-                    },
-                    {
-                      id: "contour",
-                      label: "Contour Edit",
-                      title: "Create, drag, and edit integration contours",
-                    },
-                  ] as const
-                ).map((item) => {
-                  const active = mode === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      title={item.title}
-                      onClick={() => handleModeChange(item.id)}
-                      aria-pressed={active}
-                      className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
-                        active
-                          ? "bg-secondary text-white"
-                          : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  );
-                })
-              : (
-                  [
-                    {
-                      id: "pan",
-                      label: "Pan",
-                      title: "Pan viewport and drag handles",
-                      polar: true,
-                    },
-                    {
-                      id: "tangent",
-                      label: "Tangent",
-                      title: "Click a curve to add a tangent line",
-                      polar: true,
-                    },
-                    {
-                      id: "integral",
-                      label: coordSystem === "polar" ? "Sector" : "Integral",
-                      title:
-                        coordSystem === "polar"
-                          ? "Click two angles on an r(θ) curve to shade a sector area"
-                          : "Click two points on a curve for a definite integral",
-                      polar: true,
-                    },
-                    {
-                      id: "extremum",
-                      label: "Extrema",
-                      title: "Click a curve to mark local minima and maxima",
-                      polar: false,
-                    },
-                    {
-                      id: "root",
-                      label: "Roots",
-                      title: "Click a curve to mark roots f(x) = 0",
-                      polar: false,
-                    },
-                    {
-                      id: "intersect",
-                      label: "Intersect",
-                      title:
-                        "Click two curves consecutively to mark intersections",
-                      polar: false,
-                    },
-                  ] as const
-                )
-                  .filter((item) => coordSystem === "cartesian" || item.polar)
-                  .map((item) => {
-                    const active = mode === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        title={item.title}
-                        onClick={() => handleModeChange(item.id)}
-                        aria-pressed={active}
-                        className={`px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
-                          active
-                            ? "bg-secondary text-white"
-                            : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    );
-                  })}
-          </div>
-
-          {/* Axis layout toggle (Cartesian) or Angle unit toggle (Polar) */}
-          {coordSystem === "cartesian" ? (
+          {/* Sub-selector: Cartesian|Polar (2D), 2D|3D toggle (Complex), or Cart|Cyl|Sph (3D) */}
+          {workspaceTab === "2d" ? (
             <div
               role="group"
-              aria-label="Axis layout"
+              aria-label="2D coordinate system"
               className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
             >
               {(
                 [
-                  { id: "cross", label: "Cross-axis" },
-                  { id: "border", label: "Border-axis" },
+                  { id: "cartesian", label: "Cartesian" },
+                  { id: "polar", label: "Polar" },
                 ] as const
               ).map((item) => {
-                const active = axisLayout === item.id;
+                const active = coordSystem === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setAxisLayout(item.id)}
+                    onClick={() => handleCoordSystemChange(item.id)}
+                    aria-pressed={active}
+                    className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
+                      active
+                        ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                        : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : workspaceTab === "complex" ? (
+            <div
+              role="group"
+              aria-label="Complex dimension"
+              className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
+            >
+              {(
+                [
+                  { id: "2d", label: "2D Plane" },
+                  { id: "3d", label: "3D Relief" },
+                ] as const
+              ).map((item) => {
+                const active = complexDim === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setComplexDim(item.id);
+                      setHoverHit3d(null);
+                      if (item.id === "3d") setMode3d("orbit");
+                    }}
                     aria-pressed={active}
                     className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
                       active
@@ -3740,6 +5523,235 @@ export default function Gpu2dPlotApp() {
               })}
             </div>
           ) : (
+            <div
+              role="group"
+              aria-label="3D coordinate system"
+              className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
+            >
+              {(
+                [
+                  { id: "cartesian", label: "Cartesian" },
+                  { id: "cylindrical", label: "Cylindrical" },
+                  { id: "spherical", label: "Spherical" },
+                ] as const
+              ).map((item) => {
+                const active = coordSystem3d === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setCoordSystem3d(item.id)}
+                    aria-pressed={active}
+                    className={`px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
+                      active
+                        ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                        : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Interaction mode segmented buttons */}
+          <div
+            role="group"
+            aria-label="Interaction mode"
+            className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
+          >
+            {is3DViewport
+              ? (
+                  [
+                    {
+                      id: "orbit" as const,
+                      label: "Orbit",
+                      title: "Drag to orbit, Shift+drag or right-drag to pan, scroll to zoom",
+                      show: true,
+                    },
+                    {
+                      id: "inspect" as const,
+                      label: "Inspect/Pick",
+                      title: "Hover to inspect surface coordinates and click to pin",
+                      show: true,
+                    },
+                    {
+                      id: "edit" as const,
+                      label: workspaceTab === "3d" ? "Edit Path/Region" : "Edit Contour",
+                      title:
+                        workspaceTab === "3d"
+                          ? "Click to add line-integral vertices or drag handles"
+                          : "Create, drag, and edit complex integration contours on the 3D surface",
+                      show: true,
+                    },
+                  ]
+                )
+                  .filter((it) => it.show)
+                  .map((item) => {
+                    const active = mode3d === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={item.title}
+                        onClick={() => setMode3d(item.id)}
+                        aria-pressed={active}
+                        className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
+                          active
+                            ? "bg-secondary text-white"
+                            : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })
+              : workspaceTab === "complex"
+                ? (
+                    [
+                      {
+                        id: "pan",
+                        label: "Pan",
+                        title: "Pan and zoom complex plane; hover inspects values",
+                      },
+                      {
+                        id: "inspect",
+                        label: "Inspect/Pin",
+                        title: "Click to pin inspection points on the complex plane",
+                      },
+                      {
+                        id: "contour",
+                        label: "Contour Edit",
+                        title: "Create, drag, and edit integration contours",
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const active = mode === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={item.title}
+                        onClick={() => handleModeChange(item.id)}
+                        aria-pressed={active}
+                        className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
+                          active
+                            ? "bg-secondary text-white"
+                            : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })
+                : (
+                    [
+                      {
+                        id: "pan",
+                        label: "Pan",
+                        title: "Pan viewport and drag handles",
+                        polar: true,
+                      },
+                      {
+                        id: "tangent",
+                        label: "Tangent",
+                        title: "Click a curve to add a tangent line",
+                        polar: true,
+                      },
+                      {
+                        id: "integral",
+                        label: coordSystem === "polar" ? "Sector" : "Integral",
+                        title:
+                          coordSystem === "polar"
+                            ? "Click two angles on an r(θ) curve to shade a sector area"
+                            : "Click two points on a curve for a definite integral",
+                        polar: true,
+                      },
+                      {
+                        id: "extremum",
+                        label: "Extrema",
+                        title: "Click a curve to mark local minima and maxima",
+                        polar: false,
+                      },
+                      {
+                        id: "root",
+                        label: "Roots",
+                        title: "Click a curve to mark roots f(x) = 0",
+                        polar: false,
+                      },
+                      {
+                        id: "intersect",
+                        label: "Intersect",
+                        title:
+                          "Click two curves consecutively to mark intersections",
+                        polar: false,
+                      },
+                    ] as const
+                  )
+                    .filter((item) => coordSystem === "cartesian" || item.polar)
+                    .map((item) => {
+                      const active = mode === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          title={item.title}
+                          onClick={() => handleModeChange(item.id)}
+                          aria-pressed={active}
+                          className={`px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
+                            active
+                              ? "bg-secondary text-white"
+                              : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+          </div>
+
+          {/* Axis layout toggle */}
+          {(is3DViewport || (workspaceTab === "2d" && coordSystem === "cartesian")) && (
+            <div
+              role="group"
+              aria-label="Axis layout"
+              className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
+            >
+              {(
+                [
+                  { id: "cross", label: "Cross-axis" },
+                  { id: "border", label: "Border-axis" },
+                ] as const
+              ).map((item) => {
+                const active = is3DViewport
+                  ? axisLayout3d === item.id
+                  : axisLayout === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() =>
+                      is3DViewport
+                        ? setAxisLayout3d(item.id)
+                        : setAxisLayout(item.id)
+                    }
+                    aria-pressed={active}
+                    className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
+                      active
+                        ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                        : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Angle unit toggle (Polar, Complex, 3D) */}
+          {(workspaceTab !== "2d" || coordSystem === "polar") && (
             <div
               role="group"
               aria-label="Angle unit"
@@ -3771,20 +5783,22 @@ export default function Gpu2dPlotApp() {
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={() => setShowCrosshair((v) => !v)}
-            aria-pressed={showCrosshair}
-            className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 rounded-sm border transition-colors focus-visible:outline-2 focus-visible:outline-secondary ${
-              showCrosshair
-                ? "border-secondary text-secondary bg-secondary/10 dark:border-indigo-400/60 dark:text-indigo-200 dark:bg-indigo-500/20"
-                : "border-text/20 text-text/75 hover:bg-text/5 dark:border-white/20 dark:hover:bg-white/10"
-            }`}
-          >
-            Crosshair
-          </button>
+          {!is3DViewport && (
+            <button
+              type="button"
+              onClick={() => setShowCrosshair((v) => !v)}
+              aria-pressed={showCrosshair}
+              className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 rounded-sm border transition-colors focus-visible:outline-2 focus-visible:outline-secondary ${
+                showCrosshair
+                  ? "border-secondary text-secondary bg-secondary/10 dark:border-indigo-400/60 dark:text-indigo-200 dark:bg-indigo-500/20"
+                  : "border-text/20 text-text/75 hover:bg-text/5 dark:border-white/20 dark:hover:bg-white/10"
+              }`}
+            >
+              Crosshair
+            </button>
+          )}
 
-          {coordSystem !== "complex" && (
+          {!is3DViewport && workspaceTab === "2d" && (
             <button
               type="button"
               onClick={() =>
@@ -3836,14 +5850,17 @@ export default function Gpu2dPlotApp() {
             onPointerCancel={handlePointerUp}
             onPointerLeave={handlePointerLeave}
             onContextMenu={(e) => {
-              if (coordSystem === "complex" && mode === "contour" && e.ctrlKey) {
+              if (
+                is3DViewport ||
+                (coordSystem === "complex" && mode === "contour" && e.ctrlKey)
+              ) {
                 e.preventDefault();
               }
             }}
             onDoubleClick={() => {
               if (
                 coordSystem === "complex" &&
-                mode === "contour" &&
+                (is3DViewport ? mode3d === "edit" : mode === "contour") &&
                 contourDraftVertices.length >=
                   (contourTool === "polygon" ? 3 : 2)
               ) {
@@ -3853,8 +5870,26 @@ export default function Gpu2dPlotApp() {
             className={`block h-full w-full touch-none select-none ${cursorClass}`}
           />
 
-          {/* Subtle mode cue at top-left only when placing analysis tools */}
-          {mode !== "pan" && (
+          {/* Subtle mode cue at top-left */}
+          {is3DViewport && mode3d !== "orbit" && (
+            <div className="pointer-events-none absolute top-2.5 left-2.5 bg-primary/88 backdrop-blur-sm border border-text/15 dark:border-white/15 px-2.5 py-1 text-xs text-text/90">
+              {mode3d === "inspect"
+                ? workspaceTab === "complex"
+                  ? "Hover to inspect · Click marker to select · Click surface to pin · Drag to orbit."
+                  : "Hover to inspect surface coordinates · Click to pin · Drag to orbit."
+                : workspaceTab === "complex"
+                  ? contourTool === "circle"
+                    ? contourDraftCircleCenter
+                      ? "Click surface to set circle radius · Drag to orbit."
+                      : "Click surface to place circle center · Drag to orbit."
+                    : contourTool === "polyline" || contourTool === "polygon"
+                      ? `Click surface to add contour vertices (${contourDraftVertices.length}) · Double-click or Finish path.`
+                      : "Drag contour vertices, center, or radius handle on the 3D surface · Shift+drag to pan."
+                  : "Click to add line-integral vertex · Drag P-handles or probe · Shift+drag to pan."}
+            </div>
+          )}
+
+          {!is3DViewport && mode !== "pan" && (
             <div className="pointer-events-none absolute top-2.5 left-2.5 bg-primary/90 border border-text/15 dark:border-white/15 px-2.5 py-1 text-xs text-text/90">
               {coordSystem === "complex"
                 ? mode === "inspect"
@@ -3888,8 +5923,77 @@ export default function Gpu2dPlotApp() {
             </div>
           )}
 
-          {/* Optional Complex argument hue legend */}
-          {coordSystem === "complex" && complexRenderConfig.showHueLegend && (
+          {/* 3D Frosted Corner Legend */}
+          {is3DViewport && scene3dContent?.legend && (
+            <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/85 backdrop-blur-sm border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-44 space-y-1">
+              <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-text/80">
+                <span className="shrink-0">{scene3dContent.legend.label}</span>
+                {scene3dContent.legend.colormap && (
+                  <span className="truncate text-text/55">
+                    {getRampDef(scene3dContent.legend.colormap).name}
+                    {scene3dContent.legend.reverse ? " (rev)" : ""}
+                  </span>
+                )}
+              </div>
+              {scene3dContent.legend.colormap ? (
+                <div
+                  className="h-2 w-full rounded-[1px] border border-text/12 dark:border-white/12"
+                  style={{
+                    background: buildColormapLegendCss(
+                      scene3dContent.legend.colormap,
+                      scene3dContent.legend.reverse,
+                    ),
+                  }}
+                />
+              ) : (
+                <div
+                  className="h-2 w-full rounded-[1px] border border-text/12 dark:border-white/12"
+                  style={{ background: complexHueLegendCss }}
+                />
+              )}
+              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-text/70">
+                <span>{scene3dContent.legend.min.toFixed(2)}</span>
+                <span>{scene3dContent.legend.max.toFixed(2)}</span>
+              </div>
+            </div>
+          )}
+
+          {/* 3D Live Ray-Pick Readout HUD */}
+          {is3DViewport && hoverHit3d && (
+            <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/88 backdrop-blur-sm border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
+              <div className="flex items-center gap-1.5 text-text/85">
+                <span className="font-semibold">{hoverHit3d.plotName}</span>
+                <span className="text-text/45">·</span>
+                <span>
+                  {formatCoordReadout3D(
+                    hoverHit3d.world,
+                    workspaceTab === "complex" ? "cartesian" : coordSystem3d,
+                    angleUnit,
+                  )}
+                </span>
+              </div>
+              {hoverHit3d.value !== null && (
+                <div className="text-text/70">
+                  value = {hoverHit3d.value.toFixed(4)}
+                  {hoverHit3d.clipped && (
+                    <span className="ml-1.5 text-amber-700 dark:text-amber-300">
+                      (clamped)
+                    </span>
+                  )}
+                </div>
+              )}
+              {hoverHit3d.normal && (
+                <div className="text-[10px] text-text/55">
+                  n = ({hoverHit3d.normal.x.toFixed(2)},{" "}
+                  {hoverHit3d.normal.y.toFixed(2)},{" "}
+                  {hoverHit3d.normal.z.toFixed(2)})
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Optional Complex argument hue legend (2D) */}
+          {!is3DViewport && coordSystem === "complex" && complexRenderConfig.showHueLegend && (
             <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-48 space-y-1">
               <div className="flex items-center justify-between text-[10px] text-text/75">
                 <span>arg(f(z))</span>
@@ -3907,8 +6011,8 @@ export default function Gpu2dPlotApp() {
             </div>
           )}
 
-          {/* Live Complex pointer inspection HUD */}
-          {coordSystem === "complex" && complexHoverReadout && (
+          {/* Live Complex pointer inspection HUD (2D) */}
+          {!is3DViewport && coordSystem === "complex" && complexHoverReadout && (
             <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
               <div>
                 <span className="text-text/60">z = </span>
@@ -3972,8 +6076,190 @@ export default function Gpu2dPlotApp() {
             aria-label="Graph controls"
             className="w-full lg:w-95 xl:w-05 max-h-[46vh] lg:max-h-none shrink-0 overflow-y-auto border-t lg:border-t-0 lg:border-l border-text/15 dark:border-white/15 bg-black/1.5 dark:bg-white/2"
           >
-            {coordSystem === "complex" ? (
+            {workspaceTab === "3d" ? (
+              <Plot3dControlsPanel
+                coordSystem3d={coordSystem3d}
+                angleUnit={angleUnit}
+                domainMode={domainMode3d}
+                bounds={bounds3d}
+                activeBounds={activeBounds3d}
+                items={plot3dItems}
+                selectedItemId={selectedPlot3dId}
+                itemErrors={compiled3d.errors}
+                diffConfig={diffConfig}
+                diffProbe={calc3d.diffProbe}
+                criticalPoints={calc3d.criticalPoints}
+                lineIntConfig={lineIntConfig}
+                lineIntResult={calc3d.lineIntResult}
+                surfIntConfig={surfIntConfig}
+                surfIntResult={calc3d.surfIntResult}
+                vecCalcConfig={vecCalcConfig}
+                fluxResult={calc3d.fluxResult}
+                divergenceProbe={calc3d.divergenceProbe}
+                pins={pins3d}
+                onChangeDomainMode={setDomainMode3d}
+                onUpdateBounds={(patch) =>
+                  setBounds3d((prev) => ({ ...prev, ...patch }))
+                }
+                onSelectItem={setSelectedPlot3dId}
+                onAddItem={(kind) => {
+                  const id = nextId("p3i", idCounterRef);
+                  setPlot3dItems((prev) => {
+                    const idx = prev.length + 1;
+                    const color =
+                      DEFAULT_CURVE_COLORS[idx % DEFAULT_CURVE_COLORS.length];
+                    let item: Plot3DItem;
+                    if (kind === "surface") {
+                      item = {
+                        id,
+                        kind: "surface",
+                        name: `S${idx}`,
+                        expression:
+                          coordSystem3d === "cylindrical"
+                            ? "0.6 * r"
+                            : coordSystem3d === "spherical"
+                              ? "2.0"
+                              : "0.2 * (x^2 - y^2)",
+                        cylindricalSolveFor: "z",
+                        uMin: coordSystem3d === "cylindrical" ? 0 : coordSystem3d === "spherical" ? 0 : -3.5,
+                        uMax: coordSystem3d === "cylindrical" ? 3.5 : coordSystem3d === "spherical" ? Math.PI * 2 : 3.5,
+                        vMin: coordSystem3d === "cylindrical" ? 0 : coordSystem3d === "spherical" ? 0.05 : -3.5,
+                        vMax: coordSystem3d === "cylindrical" ? Math.PI * 2 : coordSystem3d === "spherical" ? Math.PI - 0.05 : 3.5,
+                        resolution: 48,
+                        renderStyle: "colormap",
+                        colormap: "plasma",
+                        color,
+                        opacity: 0.9,
+                        surfaceContours: { enabled: false, interval: 0.5, color: "#0f172a", width: 1.2 },
+                        projectedContours: { xy: false, xz: false, yz: false, interval: 0.5, color, width: 1.1 },
+                        visible: true,
+                      };
+                    } else if (kind === "parametricSurface") {
+                      item = {
+                        id,
+                        kind: "parametricSurface",
+                        name: `P${idx}`,
+                        comp1Expr: "(2 + 0.65 * cos(v)) * cos(u)",
+                        comp2Expr: "(2 + 0.65 * cos(v)) * sin(u)",
+                        comp3Expr: "0.65 * sin(v)",
+                        uMin: 0,
+                        uMax: Math.PI * 2,
+                        vMin: 0,
+                        vMax: Math.PI * 2,
+                        uSteps: 44,
+                        vSteps: 28,
+                        renderStyle: "colormap",
+                        colormap: "turbo",
+                        color,
+                        opacity: 0.9,
+                        surfaceContours: { enabled: false, interval: 0.4, color: "#0f172a", width: 1.1 },
+                        projectedContours: { xy: false, xz: false, yz: false, interval: 0.4, color, width: 1.0 },
+                        flipNormal: false,
+                        visible: true,
+                      };
+                    } else if (kind === "curve") {
+                      item = {
+                        id,
+                        kind: "curve",
+                        name: `C${idx}`,
+                        comp1Expr: "2.2 * cos(t)",
+                        comp2Expr: "2.2 * sin(t)",
+                        comp3Expr: "0.35 * t - 1.1",
+                        tMin: 0,
+                        tMax: Math.PI * 2,
+                        samples: 220,
+                        color,
+                        lineWidth: 2,
+                        visible: true,
+                      };
+                    } else {
+                      item = {
+                        id,
+                        kind: "quiver",
+                        name: `F${idx}`,
+                        pExpr: "-y",
+                        qExpr: "x",
+                        rExpr: "0.4 * z",
+                        density: 5,
+                        scale: 0.85,
+                        colorByMagnitude: true,
+                        showDivergenceColors: false,
+                        color,
+                        visible: true,
+                      };
+                    }
+                    return [...prev, item];
+                  });
+                  setSelectedPlot3dId(id);
+                }}
+                onUpdateItem={(id, patch) =>
+                  setPlot3dItems((prev) =>
+                    prev.map((it) =>
+                      it.id === id ? ({ ...it, ...patch } as Plot3DItem) : it,
+                    ),
+                  )
+                }
+                onRemoveItem={(id) => {
+                  setPlot3dItems((prev) => prev.filter((it) => it.id !== id));
+                  if (selectedPlot3dId === id) setSelectedPlot3dId(null);
+                }}
+                onUpdateDiffConfig={(patch) =>
+                  setDiffConfig((prev) => ({ ...prev, ...patch }))
+                }
+                onUpdateLineIntConfig={(patch) =>
+                  setLineIntConfig((prev) => ({ ...prev, ...patch }))
+                }
+                onAddLineVertex={() =>
+                  setLineIntConfig((prev) => {
+                    const last = prev.vertices[prev.vertices.length - 1] ?? { x: 0, y: 0, z: 0 };
+                    return {
+                      ...prev,
+                      vertices: [...prev.vertices, { x: last.x + 0.6, y: last.y + 0.4, z: last.z }],
+                    };
+                  })
+                }
+                onRemoveLineVertex={(idx) =>
+                  setLineIntConfig((prev) => ({
+                    ...prev,
+                    vertices:
+                      prev.vertices.length > 2
+                        ? prev.vertices.filter((_, i) => i !== idx)
+                        : prev.vertices,
+                  }))
+                }
+                onUpdateLineVertex={(idx, axis, val) =>
+                  setLineIntConfig((prev) => ({
+                    ...prev,
+                    vertices: prev.vertices.map((v, i) =>
+                      i === idx ? { ...v, [axis]: val } : v,
+                    ),
+                  }))
+                }
+                onUpdateSurfIntConfig={(patch) =>
+                  setSurfIntConfig((prev) => ({ ...prev, ...patch }))
+                }
+                onUpdateVecCalcConfig={(patch) =>
+                  setVecCalcConfig((prev) => ({ ...prev, ...patch }))
+                }
+                onRemovePin={(id) =>
+                  setPins3d((prev) => prev.filter((p) => p.id !== id))
+                }
+                onClearPins={() => setPins3d([])}
+              />
+            ) : workspaceTab === "complex" ? (
               <ComplexControlsPanel
+                complexDim={complexDim}
+                complex3dConfig={complex3dConfig}
+                onUpdateComplex3d={(patch) =>
+                  setComplex3dConfig((prev) => ({ ...prev, ...patch }))
+                }
+                domainMode3d={domainMode3d}
+                bounds3d={bounds3d}
+                activeBounds3d={activeBounds3d}
+                onChangeDomainMode3d={setDomainMode3d}
+                onUpdateBounds3d={(patch) =>
+                  setBounds3d((prev) => ({ ...prev, ...patch }))
+                }
                 expression={complexExpr}
                 compiled={compiledComplex}
                 activeEvaluator={activeCompiledComplex?.evaluator ?? null}
@@ -4061,7 +6347,13 @@ export default function Gpu2dPlotApp() {
                 onUpdateIntegrationConfig={(patch) =>
                   setComplexIntegrationConfig((prev) => ({ ...prev, ...patch }))
                 }
-                onEnterContourMode={() => setMode("contour")}
+                onEnterContourMode={() => {
+                  if (complexDim === "3d") {
+                    setMode3d("edit");
+                  } else {
+                    setMode("contour");
+                  }
+                }}
               />
             ) : coordSystem === "polar" ? (
               <PolarControlsPanel

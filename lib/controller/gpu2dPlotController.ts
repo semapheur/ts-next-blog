@@ -24,17 +24,40 @@ import {
   WGSL_TEXT,
 } from "lib/graphing/shaders"
 import {
+  buildComplex3DGlslFragment,
+  buildComplex3DWgslShader,
   buildComplexGlslFragment,
   buildComplexWgslShader,
   COMPLEX_GLSL_VS,
   COMPLEX_UNIFORM_BYTES,
+  GLSL_COMPLEX_3D_VS,
+  packComplex3DUniforms,
   packComplexUniforms,
 } from "lib/graphing/complexShaders"
 import { niceGridUnit } from "lib/graphing/mathEngine"
+import { sortTrianglesBackToFront } from "lib/graphing/plot3dGeometry"
+import {
+  getCameraBasis,
+  getViewProjectionMatrix,
+  projectWorldToScreen,
+} from "lib/graphing/plot3dMath"
+import {
+  GLSL_LINE_3D_FS,
+  GLSL_LINE_3D_VS,
+  GLSL_SURFACE_3D_FS,
+  GLSL_SURFACE_3D_VS,
+  pack3dUniforms,
+  PLOT3D_UNIFORM_BYTES,
+  WGSL_LINE_3D,
+  WGSL_SURFACE_3D,
+} from "lib/graphing/plot3dShaders"
+import type { Plot3DSceneData } from "lib/graphing/plot3dTypes"
 import type {
+  CircleMarkerInstance,
   GpuBackendKind,
   HeatmapGpuData,
   PlotSceneData,
+  TextCallout,
 } from "lib/graphing/types"
 import { makeProgram, makeShader } from "lib/utils/webgl"
 
@@ -57,6 +80,7 @@ const GPUShaderStage = {
 interface GpuBackend {
   readonly kind: GpuBackendKind
   render(scene: PlotSceneData, cssWidth: number, cssHeight: number, dpr: number): void
+  render3D(scene: Plot3DSceneData, cssWidth: number, cssHeight: number, dpr: number): void
   dispose(): void
 }
 
@@ -132,11 +156,11 @@ function packStrokes(scene: PlotSceneData): Float32Array {
   return data
 }
 
-function packMarkers(scene: PlotSceneData): Float32Array {
-  const count = scene.markers.length
+function packMarkerList(markers: CircleMarkerInstance[]): Float32Array {
+  const count = markers.length
   const data = new Float32Array(count * 16)
   for (let i = 0; i < count; i++) {
-    const m = scene.markers[i]
+    const m = markers[i]
     const off = i * 16
     data[off] = m.cx
     data[off + 1] = m.cy
@@ -153,6 +177,52 @@ function packMarkers(scene: PlotSceneData): Float32Array {
     data[off + 12] = m.shape ?? 0
   }
   return data
+}
+
+function packMarkers(scene: PlotSceneData): Float32Array {
+  return packMarkerList(scene.markers)
+}
+
+function project3dOverlays(
+  scene: Plot3DSceneData,
+  viewProj: Float32Array,
+  cssWidth: number,
+  cssHeight: number,
+): { markers: CircleMarkerInstance[]; labels: TextCallout[] } {
+  const markers: CircleMarkerInstance[] = []
+  for (let i = 0; i < scene.screenMarkers.length; i++) {
+    const m = scene.screenMarkers[i]
+    const p = projectWorldToScreen(m.world, viewProj, cssWidth, cssHeight)
+    if (!p) continue
+    if (p.x < -32 || p.x > cssWidth + 32 || p.y < -32 || p.y > cssHeight + 32) continue
+    markers.push({
+      cx: p.x,
+      cy: p.y,
+      radius: m.radius,
+      fill: m.fill,
+      stroke: m.stroke,
+      strokeWidth: m.strokeWidth,
+      shape: m.shape,
+    })
+  }
+  const labels: TextCallout[] = []
+  for (let i = 0; i < scene.screenLabels.length; i++) {
+    const lbl = scene.screenLabels[i]
+    const p = projectWorldToScreen(lbl.world, viewProj, cssWidth, cssHeight)
+    if (!p) continue
+    if (p.x < -60 || p.x > cssWidth + 60 || p.y < -40 || p.y > cssHeight + 40) continue
+    labels.push({
+      text: lbl.text,
+      x: p.x,
+      y: p.y,
+      alignX: "center",
+      alignY: "middle",
+      color: lbl.color,
+      bg: lbl.bg,
+      fontSizePx: lbl.fontSizePx,
+    })
+  }
+  return { markers, labels }
 }
 
 function packBoxes(
@@ -261,6 +331,48 @@ class WebGPUBackend implements GpuBackend {
   #markerBuf = { buf: null as any, bytes: 0 }
   #boxBuf = { buf: null as any, bytes: 0 }
   #textBuf = { buf: null as any, bytes: 0 }
+
+  // 3D pipelines sharing the same WebGPU device, context, and overlay passes
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #depthTex: any = null
+  #depthSize = { width: 0, height: 0 }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #uniform3dBuffer: any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #bindGroup3d: any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #surface3dOpaquePipeline: any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #surface3dDepthPipeline: any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #surface3dTranslucentPipeline: any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #line3dPipeline: any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #contourLine3dPipeline: any
+  #surfOpaqueBuf = { buf: null as any, bytes: 0 }
+  #surfTransBuf = { buf: null as any, bytes: 0 }
+  #line3dBuf = { buf: null as any, bytes: 0 }
+  #contour3dBuf = { buf: null as any, bytes: 0 }
+  #cachedOpaqueRef: Float32Array | null = null
+  #cachedLineRef: Float32Array | null = null
+  #cachedContourRef: Float32Array | null = null
+  #cachedTransRef: Float32Array | null = null
+  #cachedTransSortKey = ""
+  #cachedTransLen = 0
+  // Per-fragment 3D complex domain-coloring pipeline cache
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #complex3dUniformBuffer: any = null
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #complex3dBindGroup: any = null
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #complex3dPipelineLayout: any = null
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #complex3dOpaquePipeline: any = null
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #complex3dTransPipeline: any = null
+  #complex3dExprKey: string | null = null
+  #surf3dVertexBuffers: any = null
 
   private constructor(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -577,6 +689,173 @@ class WebGPUBackend implements GpuBackend {
         { binding: 2, resource: this.#atlasTexture.createView() },
       ],
     })
+
+    // 3D surface and line pipelines (depth24plus, double-sided math surfaces)
+    this.#uniform3dBuffer = dev.createBuffer({
+      size: PLOT3D_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+    const bgl3d = dev.createBindGroupLayout({
+      label: "plot3d-bgl",
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: "uniform" },
+        },
+      ],
+    })
+    const layout3d = dev.createPipelineLayout({
+      label: "plot3d-layout",
+      bindGroupLayouts: [bgl3d],
+    })
+    this.#bindGroup3d = dev.createBindGroup({
+      label: "plot3d-bg",
+      layout: bgl3d,
+      entries: [{ binding: 0, resource: { buffer: this.#uniform3dBuffer } }],
+    })
+
+    const surf3dMod = dev.createShaderModule({ code: WGSL_SURFACE_3D })
+    const surf3dVertexBuffers = [
+      {
+        arrayStride: 52, // 13 floats: pos(3) + normal(3) + color(4) + bary(3)
+        stepMode: "vertex",
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: "float32x3" },
+          { shaderLocation: 1, offset: 12, format: "float32x3" },
+          { shaderLocation: 2, offset: 24, format: "float32x4" },
+          { shaderLocation: 3, offset: 40, format: "float32x3" },
+        ],
+      },
+    ]
+    this.#surf3dVertexBuffers = surf3dVertexBuffers
+    this.#complex3dUniformBuffer = dev.createBuffer({
+      size: COMPLEX_UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+    const complex3dBgl = dev.createBindGroupLayout({
+      label: "plot3d-complex-bgl",
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: "uniform" },
+        },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.FRAGMENT,
+          buffer: { type: "uniform" },
+        },
+      ],
+    })
+    this.#complex3dPipelineLayout = dev.createPipelineLayout({
+      label: "plot3d-complex-layout",
+      bindGroupLayouts: [complex3dBgl],
+    })
+    this.#complex3dBindGroup = dev.createBindGroup({
+      label: "plot3d-complex-bg",
+      layout: complex3dBgl,
+      entries: [
+        { binding: 0, resource: { buffer: this.#uniform3dBuffer } },
+        { binding: 1, resource: { buffer: this.#complex3dUniformBuffer } },
+      ],
+    })
+    this.#surface3dOpaquePipeline = dev.createRenderPipeline({
+      label: "plot3d-surface-opaque",
+      layout: layout3d,
+      vertex: { module: surf3dMod, entryPoint: "vs_main", buffers: surf3dVertexBuffers },
+      fragment: {
+        module: surf3dMod,
+        entryPoint: "fs_main",
+        targets: [{ format: this.#format }],
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: {
+        format: "depth24plus",
+        depthWriteEnabled: true,
+        depthCompare: "less-equal",
+        depthBias: 1,
+        depthBiasSlopeScale: 1.0,
+      },
+    })
+    this.#surface3dDepthPipeline = dev.createRenderPipeline({
+      label: "plot3d-surface-depth-prepass",
+      layout: layout3d,
+      vertex: { module: surf3dMod, entryPoint: "vs_main", buffers: surf3dVertexBuffers },
+      fragment: {
+        module: surf3dMod,
+        entryPoint: "fs_main",
+        targets: [{ format: this.#format, writeMask: 0 }],
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: {
+        format: "depth24plus",
+        depthWriteEnabled: true,
+        depthCompare: "less-equal",
+        depthBias: 1,
+        depthBiasSlopeScale: 1.0,
+      },
+    })
+    this.#surface3dTranslucentPipeline = dev.createRenderPipeline({
+      label: "plot3d-surface-translucent",
+      layout: layout3d,
+      vertex: { module: surf3dMod, entryPoint: "vs_main", buffers: surf3dVertexBuffers },
+      fragment: {
+        module: surf3dMod,
+        entryPoint: "fs_main",
+        targets: [{ format: this.#format, blend }],
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: {
+        format: "depth24plus",
+        depthWriteEnabled: false,
+        depthCompare: "less-equal",
+      },
+    })
+
+    const line3dMod = dev.createShaderModule({ code: WGSL_LINE_3D })
+    const line3dBuffers = [
+      {
+        arrayStride: 28, // 7 floats: pos(3) + color(4)
+        stepMode: "vertex",
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: "float32x3" },
+          { shaderLocation: 1, offset: 12, format: "float32x4" },
+        ],
+      },
+    ]
+    this.#line3dPipeline = dev.createRenderPipeline({
+      label: "plot3d-line",
+      layout: layout3d,
+      vertex: { module: line3dMod, entryPoint: "vs_main", buffers: line3dBuffers },
+      fragment: {
+        module: line3dMod,
+        entryPoint: "fs_main",
+        targets: [{ format: this.#format, blend }],
+      },
+      primitive: { topology: "line-list" },
+      depthStencil: {
+        format: "depth24plus",
+        depthWriteEnabled: true,
+        depthCompare: "less-equal",
+      },
+    })
+    this.#contourLine3dPipeline = dev.createRenderPipeline({
+      label: "plot3d-contour-line",
+      layout: layout3d,
+      vertex: { module: line3dMod, entryPoint: "vs_main", buffers: line3dBuffers },
+      fragment: {
+        module: line3dMod,
+        entryPoint: "fs_main",
+        targets: [{ format: this.#format, blend }],
+      },
+      primitive: { topology: "line-list" },
+      depthStencil: {
+        format: "depth24plus",
+        depthWriteEnabled: false,
+        depthCompare: "less-equal",
+      },
+    })
   }
 
   #rebuildBgBindGroup() {
@@ -777,15 +1056,310 @@ class WebGPUBackend implements GpuBackend {
     dev.queue.submit([encoder.finish()])
   }
 
+  #ensureDepthTexture(width: number, height: number) {
+    if (
+      this.#depthTex &&
+      this.#depthSize.width === width &&
+      this.#depthSize.height === height
+    ) {
+      return
+    }
+    this.#depthTex?.destroy()
+    this.#depthTex = this.#device.createTexture({
+      size: [width, height],
+      format: "depth24plus",
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    })
+    this.#depthSize = { width, height }
+  }
+
+  #ensureComplex3dPipelines(exprKey: string, wgslExpr: string): boolean {
+    if (
+      this.#complex3dExprKey === exprKey &&
+      this.#complex3dOpaquePipeline &&
+      this.#complex3dTransPipeline
+    ) {
+      return true
+    }
+    try {
+      const dev = this.#device
+      const mod = dev.createShaderModule({
+        code: buildComplex3DWgslShader(wgslExpr),
+      })
+      const blend = {
+        color: {
+          srcFactor: "src-alpha",
+          dstFactor: "one-minus-src-alpha",
+          operation: "add",
+        },
+        alpha: {
+          srcFactor: "one",
+          dstFactor: "one-minus-src-alpha",
+          operation: "add",
+        },
+      }
+      this.#complex3dOpaquePipeline = dev.createRenderPipeline({
+        label: "plot3d-complex-opaque",
+        layout: this.#complex3dPipelineLayout,
+        vertex: {
+          module: mod,
+          entryPoint: "vs_main",
+          buffers: this.#surf3dVertexBuffers,
+        },
+        fragment: {
+          module: mod,
+          entryPoint: "fs_main",
+          targets: [{ format: this.#format }],
+        },
+        primitive: { topology: "triangle-list", cullMode: "none" },
+        depthStencil: {
+          format: "depth24plus",
+          depthWriteEnabled: true,
+          depthCompare: "less-equal",
+          depthBias: 1,
+          depthBiasSlopeScale: 1.0,
+        },
+      })
+      this.#complex3dTransPipeline = dev.createRenderPipeline({
+        label: "plot3d-complex-translucent",
+        layout: this.#complex3dPipelineLayout,
+        vertex: {
+          module: mod,
+          entryPoint: "vs_main",
+          buffers: this.#surf3dVertexBuffers,
+        },
+        fragment: {
+          module: mod,
+          entryPoint: "fs_main",
+          targets: [{ format: this.#format, blend }],
+        },
+        primitive: { topology: "triangle-list", cullMode: "none" },
+        depthStencil: {
+          format: "depth24plus",
+          depthWriteEnabled: false,
+          depthCompare: "less-equal",
+        },
+      })
+      this.#complex3dExprKey = exprKey
+      return true
+    } catch {
+      this.#complex3dOpaquePipeline = null
+      this.#complex3dTransPipeline = null
+      this.#complex3dExprKey = null
+      return false
+    }
+  }
+
+  render3D(scene: Plot3DSceneData, cssWidth: number, cssHeight: number) {
+    const dev = this.#device
+    const currentTex = this.#context.getCurrentTexture()
+    const texW = Math.max(1, currentTex.width || Math.round(cssWidth))
+    const texH = Math.max(1, currentTex.height || Math.round(cssHeight))
+    this.#ensureDepthTexture(texW, texH)
+
+    const uniforms = pack3dUniforms(scene, cssWidth, cssHeight, true)
+    dev.queue.writeBuffer(this.#uniform3dBuffer, 0, uniforms)
+
+    let useComplex3d = false
+    if (scene.complexSurface) {
+      const cs = scene.complexSurface
+      useComplex3d = this.#ensureComplex3dPipelines(cs.exprKey, cs.wgslExpr)
+      if (useComplex3d) {
+        const spanX = Math.max(0.5, scene.bounds.xMax - scene.bounds.xMin)
+        const spanY = Math.max(0.5, scene.bounds.yMax - scene.bounds.yMin)
+        const majorX = niceGridUnit(spanX / 6)
+        const majorY = niceGridUnit(spanY / 6)
+        const cu = packComplex3DUniforms(
+          cs.config,
+          cs.knownNonHolomorphic,
+          majorX,
+          majorY,
+          cs.opacity,
+          cs.clampCeiling,
+          scene.bounds.zMin,
+          scene.bounds.zMax,
+        )
+        dev.queue.writeBuffer(this.#complex3dUniformBuffer, 0, cu)
+      }
+    }
+    dev.queue.writeBuffer(
+      this.#screenUniformBuffer,
+      0,
+      new Float32Array([cssWidth, cssHeight, 0, 0]),
+    )
+
+    const opaque = scene.meshes.opaqueVertices
+    const translucent = scene.meshes.translucentVertices
+    const lines = scene.meshes.lineVertices
+    const contourLines = scene.meshes.contourLineVertices ?? new Float32Array(0)
+
+    if (opaque !== this.#cachedOpaqueRef) {
+      this.#uploadBuffer(this.#surfOpaqueBuf, opaque)
+      this.#cachedOpaqueRef = opaque
+    }
+    if (lines !== this.#cachedLineRef) {
+      this.#uploadBuffer(this.#line3dBuf, lines)
+      this.#cachedLineRef = lines
+    }
+    if (contourLines !== this.#cachedContourRef) {
+      this.#uploadBuffer(this.#contour3dBuf, contourLines)
+      this.#cachedContourRef = contourLines
+    }
+
+    const { eye } = getCameraBasis(scene.camera)
+    if (translucent.length > 0) {
+      const sortKey = `${scene.meshes.meshRevision ?? 0}:${Math.round(scene.camera.azimuth * 20)}:${Math.round(scene.camera.elevation * 20)}:${Math.round(scene.camera.distance * 4)}`
+      if (translucent !== this.#cachedTransRef || sortKey !== this.#cachedTransSortKey) {
+        const sorted = sortTrianglesBackToFront(translucent, eye)
+        this.#uploadBuffer(this.#surfTransBuf, sorted)
+        this.#cachedTransRef = translucent
+        this.#cachedTransSortKey = sortKey
+        this.#cachedTransLen = sorted.length
+      }
+    } else {
+      this.#cachedTransRef = translucent
+      this.#cachedTransLen = 0
+    }
+
+    const { viewProj } = getViewProjectionMatrix(scene.camera, cssWidth, cssHeight, true, scene.bounds)
+    const overlays = project3dOverlays(scene, viewProj, cssWidth, cssHeight)
+    const markerData = packMarkerList(overlays.markers)
+    const { boxes, quads } = layoutLabelsToQuads(this.#atlas, overlays.labels)
+    const boxData = packBoxes(boxes)
+    const textData = packTextQuads(quads)
+
+    this.#uploadBuffer(this.#markerBuf, markerData)
+    this.#uploadBuffer(this.#boxBuf, boxData)
+    this.#uploadBuffer(this.#textBuf, textData)
+
+    const encoder = dev.createCommandEncoder()
+    const colorView = currentTex.createView()
+
+    // Pass 1: depth-tested 3D scene
+    const pass3d = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: colorView,
+          clearValue: {
+            r: scene.theme.background[0],
+            g: scene.theme.background[1],
+            b: scene.theme.background[2],
+            a: 1,
+          },
+          loadOp: "clear",
+          storeOp: "store",
+        },
+      ],
+      depthStencilAttachment: {
+        view: this.#depthTex.createView(),
+        depthClearValue: 1.0,
+        depthLoadOp: "clear",
+        depthStoreOp: "store",
+      },
+    })
+
+    // 1. Opaque surfaces (depth write on + depth bias so overlay contours stay crisp)
+    if (opaque.length > 0 && this.#surfOpaqueBuf.buf) {
+      if (useComplex3d) {
+        pass3d.setPipeline(this.#complex3dOpaquePipeline)
+        pass3d.setBindGroup(0, this.#complex3dBindGroup)
+      } else {
+        pass3d.setPipeline(this.#surface3dOpaquePipeline)
+        pass3d.setBindGroup(0, this.#bindGroup3d)
+      }
+      pass3d.setVertexBuffer(0, this.#surfOpaqueBuf.buf)
+      pass3d.draw(Math.floor(opaque.length / 13))
+    }
+
+    // 2. Base lines (axes, dynamic back-wall grids, projected contours, curves, vectors)
+    if (lines.length > 0 && this.#line3dBuf.buf) {
+      pass3d.setPipeline(this.#line3dPipeline)
+      pass3d.setBindGroup(0, this.#bindGroup3d)
+      pass3d.setVertexBuffer(0, this.#line3dBuf.buf)
+      pass3d.draw(Math.floor(lines.length / 7))
+    }
+
+    // 3. Translucent surfaces: opaque depth pre-pass + sorted back-to-front color blend
+    if (this.#cachedTransLen > 0 && this.#surfTransBuf.buf) {
+      const triVertCount = Math.floor(this.#cachedTransLen / 13)
+      if (scene.meshes.useTranslucentDepthPrepass !== false) {
+        pass3d.setPipeline(this.#surface3dDepthPipeline)
+        pass3d.setBindGroup(0, this.#bindGroup3d)
+        pass3d.setVertexBuffer(0, this.#surfTransBuf.buf)
+        pass3d.draw(triVertCount)
+      }
+      if (useComplex3d) {
+        pass3d.setPipeline(this.#complex3dTransPipeline)
+        pass3d.setBindGroup(0, this.#complex3dBindGroup)
+      } else {
+        pass3d.setPipeline(this.#surface3dTranslucentPipeline)
+        pass3d.setBindGroup(0, this.#bindGroup3d)
+      }
+      pass3d.setVertexBuffer(0, this.#surfTransBuf.buf)
+      pass3d.draw(triVertCount)
+    }
+
+    // 4. Surface contours & wireframe edges (drawn after surfaces with depth write off)
+    if (contourLines.length > 0 && this.#contour3dBuf.buf) {
+      pass3d.setPipeline(this.#contourLine3dPipeline)
+      pass3d.setBindGroup(0, this.#bindGroup3d)
+      pass3d.setVertexBuffer(0, this.#contour3dBuf.buf)
+      pass3d.draw(Math.floor(contourLines.length / 7))
+    }
+
+    pass3d.end()
+
+    // Pass 2: shared 2D screen-space overlays (projected markers & billboarded labels)
+    if (overlays.markers.length > 0 || boxes.length > 0 || quads.length > 0) {
+      const overlayPass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: colorView,
+            loadOp: "load",
+            storeOp: "store",
+          },
+        ],
+      })
+      if (overlays.markers.length > 0 && this.#markerBuf.buf) {
+        overlayPass.setPipeline(this.#markerPipeline)
+        overlayPass.setBindGroup(0, this.#screenBindGroup)
+        overlayPass.setVertexBuffer(0, this.#markerBuf.buf)
+        overlayPass.draw(6, overlays.markers.length)
+      }
+      if (boxes.length > 0 && this.#boxBuf.buf) {
+        overlayPass.setPipeline(this.#boxPipeline)
+        overlayPass.setBindGroup(0, this.#screenBindGroup)
+        overlayPass.setVertexBuffer(0, this.#boxBuf.buf)
+        overlayPass.draw(6, boxes.length)
+      }
+      if (quads.length > 0 && this.#textBuf.buf) {
+        overlayPass.setPipeline(this.#textPipeline)
+        overlayPass.setBindGroup(0, this.#textBindGroup)
+        overlayPass.setVertexBuffer(0, this.#textBuf.buf)
+        overlayPass.draw(6, quads.length)
+      }
+      overlayPass.end()
+    }
+
+    dev.queue.submit([encoder.finish()])
+  }
+
   dispose() {
     this.#fillBuf.buf?.destroy()
     this.#strokeBuf.buf?.destroy()
     this.#markerBuf.buf?.destroy()
     this.#boxBuf.buf?.destroy()
     this.#textBuf.buf?.destroy()
+    this.#surfOpaqueBuf.buf?.destroy()
+    this.#surfTransBuf.buf?.destroy()
+    this.#line3dBuf.buf?.destroy()
+    this.#contour3dBuf.buf?.destroy()
+    this.#depthTex?.destroy()
     this.#bgUniformBuffer?.destroy()
     this.#screenUniformBuffer?.destroy()
     this.#complexUniformBuffer?.destroy()
+    this.#complex3dUniformBuffer?.destroy()
+    this.#uniform3dBuffer?.destroy()
     this.#atlasTexture?.destroy()
     this.#heatmapTexture?.destroy()
     this.#device?.destroy?.()
@@ -832,13 +1406,63 @@ class WebGL2Backend implements GpuBackend {
   #complexDataLoc: WebGLUniformLocation | null = null
   #complexExprKey: string | null = null
 
+  // 3D programs, VAOs, VBOs
+  #canvas: HTMLCanvasElement
+  #contextLost = false
+  #onContextLost: (e: Event) => void
+  #onContextRestored: () => void
+  #surf3dProg: WebGLProgram
+  #line3dProg: WebGLProgram
+  #surfOpaqueVao: WebGLVertexArrayObject
+  #surfTransVao: WebGLVertexArrayObject
+  #line3dVao: WebGLVertexArrayObject
+  #contour3dVao: WebGLVertexArrayObject
+  #surfOpaqueBuf: WebGLBuffer
+  #surfTransBuf: WebGLBuffer
+  #line3dBuf: WebGLBuffer
+  #contour3dBuf: WebGLBuffer
+  #glCachedOpaqueRef: Float32Array | null = null
+  #glCachedLineRef: Float32Array | null = null
+  #glCachedContourRef: Float32Array | null = null
+  #glCachedTransRef: Float32Array | null = null
+  #glCachedTransSortKey = ""
+  #glCachedTransLen = 0
+  #complex3dProg: WebGLProgram | null = null
+  #complex3dExprKey: string | null = null
+  #complex3dOpaqueVao: WebGLVertexArrayObject | null = null
+  #complex3dTransVao: WebGLVertexArrayObject | null = null
+  #complex3dViewProjLoc: WebGLUniformLocation | null = null
+  #complex3dEyeWireLoc: WebGLUniformLocation | null = null
+  #complex3dKeyThemeLoc: WebGLUniformLocation | null = null
+  #complex3dCfgLoc: WebGLUniformLocation | null = null
+
   constructor(canvas: HTMLCanvasElement, atlas: GlyphAtlas) {
-    const gl = canvas.getContext("webgl2", { antialias: true, alpha: false })
+    const gl = canvas.getContext("webgl2", {
+      antialias: true,
+      alpha: false,
+      depth: true,
+    })
     if (!gl) {
       throw new Error("Unable to initialize WebGPU or WebGL2 contexts")
     }
+    this.#canvas = canvas
     this.#gl = gl
     this.#atlas = atlas
+    this.#onContextLost = (e: Event) => {
+      e.preventDefault()
+      this.#contextLost = true
+    }
+    this.#onContextRestored = () => {
+      this.#contextLost = false
+      this.#complexProg = null
+      this.#complexExprKey = null
+      this.#complex3dProg = null
+      this.#complex3dExprKey = null
+      this.#complex3dOpaqueVao = null
+      this.#complex3dTransVao = null
+    }
+    canvas.addEventListener("webglcontextlost", this.#onContextLost, false)
+    canvas.addEventListener("webglcontextrestored", this.#onContextRestored, false)
 
     const compile = (vs: string, fs: string): WebGLProgram => {
       const v = makeShader(gl, gl.VERTEX_SHADER, vs)
@@ -1018,6 +1642,56 @@ class WebGL2Backend implements GpuBackend {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
 
+    // 3D surface and line programs/VAOs
+    this.#surf3dProg = compile(GLSL_SURFACE_3D_VS, GLSL_SURFACE_3D_FS)
+    this.#line3dProg = compile(GLSL_LINE_3D_VS, GLSL_LINE_3D_FS)
+
+    const bind3dAttr = (
+      prog: WebGLProgram,
+      name: string,
+      size: number,
+      stride: number,
+      offset: number,
+    ) => {
+      const loc = gl.getAttribLocation(prog, name)
+      if (loc >= 0) {
+        gl.enableVertexAttribArray(loc)
+        gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset)
+      }
+    }
+
+    this.#surfOpaqueVao = gl.createVertexArray()!
+    gl.bindVertexArray(this.#surfOpaqueVao)
+    this.#surfOpaqueBuf = gl.createBuffer()!
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#surfOpaqueBuf)
+    bind3dAttr(this.#surf3dProg, "a_pos", 3, 52, 0)
+    bind3dAttr(this.#surf3dProg, "a_normal", 3, 52, 12)
+    bind3dAttr(this.#surf3dProg, "a_color", 4, 52, 24)
+    bind3dAttr(this.#surf3dProg, "a_bary", 3, 52, 40)
+
+    this.#surfTransVao = gl.createVertexArray()!
+    gl.bindVertexArray(this.#surfTransVao)
+    this.#surfTransBuf = gl.createBuffer()!
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#surfTransBuf)
+    bind3dAttr(this.#surf3dProg, "a_pos", 3, 52, 0)
+    bind3dAttr(this.#surf3dProg, "a_normal", 3, 52, 12)
+    bind3dAttr(this.#surf3dProg, "a_color", 4, 52, 24)
+    bind3dAttr(this.#surf3dProg, "a_bary", 3, 52, 40)
+
+    this.#line3dVao = gl.createVertexArray()!
+    gl.bindVertexArray(this.#line3dVao)
+    this.#line3dBuf = gl.createBuffer()!
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#line3dBuf)
+    bind3dAttr(this.#line3dProg, "a_pos", 3, 28, 0)
+    bind3dAttr(this.#line3dProg, "a_color", 4, 28, 12)
+
+    this.#contour3dVao = gl.createVertexArray()!
+    gl.bindVertexArray(this.#contour3dVao)
+    this.#contour3dBuf = gl.createBuffer()!
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#contour3dBuf)
+    bind3dAttr(this.#line3dProg, "a_pos", 3, 28, 0)
+    bind3dAttr(this.#line3dProg, "a_color", 4, 28, 12)
+
     gl.bindVertexArray(null)
   }
 
@@ -1040,6 +1714,7 @@ class WebGL2Backend implements GpuBackend {
   }
 
   render(scene: PlotSceneData, cssWidth: number, cssHeight: number, dpr: number) {
+    if (this.#contextLost) return
     const gl = this.#gl
     const complexDomain = scene.complexDomain ?? null
     if (!complexDomain) {
@@ -1201,7 +1876,263 @@ class WebGL2Backend implements GpuBackend {
     gl.bindVertexArray(null)
   }
 
+  #ensureComplex3dProgram(exprKey: string, glslExpr: string): boolean {
+    if (this.#complex3dExprKey === exprKey && this.#complex3dProg) {
+      return true
+    }
+    const gl = this.#gl
+    if (this.#complex3dProg) {
+      gl.deleteProgram(this.#complex3dProg)
+      this.#complex3dProg = null
+    }
+    if (this.#complex3dOpaqueVao) {
+      gl.deleteVertexArray(this.#complex3dOpaqueVao)
+      this.#complex3dOpaqueVao = null
+    }
+    if (this.#complex3dTransVao) {
+      gl.deleteVertexArray(this.#complex3dTransVao)
+      this.#complex3dTransVao = null
+    }
+    const vs = makeShader(gl, gl.VERTEX_SHADER, GLSL_COMPLEX_3D_VS)
+    const fs = makeShader(gl, gl.FRAGMENT_SHADER, buildComplex3DGlslFragment(glslExpr))
+    if (!vs || !fs) return false
+    const prog = makeProgram(gl, vs, fs)
+    if (!prog) return false
+    const bindAttrs = (buf: WebGLBuffer) => {
+      const vao = gl.createVertexArray()!
+      gl.bindVertexArray(vao)
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf)
+      const bind = (name: string, size: number, offset: number) => {
+        const loc = gl.getAttribLocation(prog, name)
+        if (loc >= 0) {
+          gl.enableVertexAttribArray(loc)
+          gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 52, offset)
+        }
+      }
+      bind("a_pos", 3, 0)
+      bind("a_normal", 3, 12)
+      bind("a_color", 4, 24)
+      bind("a_bary", 3, 40)
+      gl.bindVertexArray(null)
+      return vao
+    }
+    this.#complex3dProg = prog
+    this.#complex3dExprKey = exprKey
+    this.#complex3dOpaqueVao = bindAttrs(this.#surfOpaqueBuf)
+    this.#complex3dTransVao = bindAttrs(this.#surfTransBuf)
+    this.#complex3dViewProjLoc = gl.getUniformLocation(prog, "u_viewProj")
+    this.#complex3dEyeWireLoc = gl.getUniformLocation(prog, "u_eyeAndWire")
+    this.#complex3dKeyThemeLoc = gl.getUniformLocation(prog, "u_keyDirAndTheme")
+    this.#complex3dCfgLoc = gl.getUniformLocation(prog, "u_cfg")
+    return true
+  }
+
+  render3D(scene: Plot3DSceneData, cssWidth: number, cssHeight: number, dpr: number) {
+    if (this.#contextLost) return
+    const gl = this.#gl
+    const bw = Math.max(1, Math.round(cssWidth * dpr))
+    const bh = Math.max(1, Math.round(cssHeight * dpr))
+    gl.viewport(0, 0, bw, bh)
+    gl.clearColor(
+      scene.theme.background[0],
+      scene.theme.background[1],
+      scene.theme.background[2],
+      1,
+    )
+    gl.enable(gl.DEPTH_TEST)
+    gl.depthFunc(gl.LEQUAL)
+    gl.depthMask(true)
+    gl.disable(gl.CULL_FACE)
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+
+    const uniforms = pack3dUniforms(scene, cssWidth, cssHeight, false)
+    const viewProj = uniforms.subarray(0, 16)
+    const eyeAndWire = uniforms.subarray(16, 20)
+    const keyDirAndTheme = uniforms.subarray(20, 24)
+
+    const opaque = scene.meshes.opaqueVertices
+    const translucent = scene.meshes.translucentVertices
+    const lines = scene.meshes.lineVertices
+    const contourLines = scene.meshes.contourLineVertices ?? new Float32Array(0)
+
+    // Revision-keyed uploads avoid reallocating buffers during pure camera orbit
+    if (opaque !== this.#glCachedOpaqueRef) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.#surfOpaqueBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, opaque, gl.STATIC_DRAW)
+      this.#glCachedOpaqueRef = opaque
+    }
+    if (lines !== this.#glCachedLineRef) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.#line3dBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, lines, gl.STATIC_DRAW)
+      this.#glCachedLineRef = lines
+    }
+    if (contourLines !== this.#glCachedContourRef) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.#contour3dBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, contourLines, gl.STATIC_DRAW)
+      this.#glCachedContourRef = contourLines
+    }
+    const { eye } = getCameraBasis(scene.camera)
+    if (translucent.length > 0) {
+      const sortKey = `${scene.meshes.meshRevision ?? 0}:${Math.round(scene.camera.azimuth * 20)}:${Math.round(scene.camera.elevation * 20)}:${Math.round(scene.camera.distance * 4)}`
+      if (translucent !== this.#glCachedTransRef || sortKey !== this.#glCachedTransSortKey) {
+        const sorted = sortTrianglesBackToFront(translucent, eye)
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.#surfTransBuf)
+        gl.bufferData(gl.ARRAY_BUFFER, sorted, gl.DYNAMIC_DRAW)
+        this.#glCachedTransRef = translucent
+        this.#glCachedTransSortKey = sortKey
+        this.#glCachedTransLen = sorted.length
+      }
+    } else {
+      this.#glCachedTransRef = translucent
+      this.#glCachedTransLen = 0
+    }
+
+    let complex3dUniforms: Float32Array | null = null
+    let useComplex3d = false
+    if (scene.complexSurface) {
+      const cs = scene.complexSurface
+      useComplex3d = this.#ensureComplex3dProgram(cs.exprKey, cs.glslExpr)
+      if (useComplex3d) {
+        const spanX = Math.max(0.5, scene.bounds.xMax - scene.bounds.xMin)
+        const spanY = Math.max(0.5, scene.bounds.yMax - scene.bounds.yMin)
+        complex3dUniforms = packComplex3DUniforms(
+          cs.config,
+          cs.knownNonHolomorphic,
+          niceGridUnit(spanX / 6),
+          niceGridUnit(spanY / 6),
+          cs.opacity,
+          cs.clampCeiling,
+          scene.bounds.zMin,
+          scene.bounds.zMax,
+        )
+      }
+    }
+
+    // 1. Opaque surfaces (depth write on + polygon offset so overlay lines stay crisp)
+    if (opaque.length > 0) {
+      if (useComplex3d && this.#complex3dProg && this.#complex3dOpaqueVao && complex3dUniforms) {
+        gl.useProgram(this.#complex3dProg)
+        gl.bindVertexArray(this.#complex3dOpaqueVao)
+        gl.uniformMatrix4fv(this.#complex3dViewProjLoc, false, viewProj)
+        gl.uniform4fv(this.#complex3dEyeWireLoc, eyeAndWire)
+        gl.uniform4fv(this.#complex3dKeyThemeLoc, keyDirAndTheme)
+        gl.uniform4fv(this.#complex3dCfgLoc, complex3dUniforms)
+      } else {
+        gl.useProgram(this.#surf3dProg)
+        gl.bindVertexArray(this.#surfOpaqueVao)
+        gl.uniformMatrix4fv(gl.getUniformLocation(this.#surf3dProg, "u_viewProj"), false, viewProj)
+        gl.uniform4fv(gl.getUniformLocation(this.#surf3dProg, "u_eyeAndWire"), eyeAndWire)
+        gl.uniform4fv(gl.getUniformLocation(this.#surf3dProg, "u_keyDirAndTheme"), keyDirAndTheme)
+      }
+      gl.enable(gl.POLYGON_OFFSET_FILL)
+      gl.polygonOffset(1.0, 1.0)
+      gl.depthMask(true)
+      gl.drawArrays(gl.TRIANGLES, 0, Math.floor(opaque.length / 13))
+      gl.disable(gl.POLYGON_OFFSET_FILL)
+    }
+
+    // 2. Base lines (axes, dynamic back-wall grids, projected contours, curves, vectors)
+    if (lines.length > 0) {
+      gl.useProgram(this.#line3dProg)
+      gl.bindVertexArray(this.#line3dVao)
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.#line3dProg, "u_viewProj"), false, viewProj)
+      gl.depthMask(true)
+      gl.drawArrays(gl.LINES, 0, Math.floor(lines.length / 7))
+    }
+
+    // 3. Translucent surfaces: opaque depth pre-pass + sorted back-to-front color blend
+    if (this.#glCachedTransLen > 0) {
+      const triVertCount = Math.floor(this.#glCachedTransLen / 13)
+      if (scene.meshes.useTranslucentDepthPrepass !== false) {
+        gl.useProgram(this.#surf3dProg)
+        gl.bindVertexArray(this.#surfTransVao)
+        gl.uniformMatrix4fv(gl.getUniformLocation(this.#surf3dProg, "u_viewProj"), false, viewProj)
+        gl.uniform4fv(gl.getUniformLocation(this.#surf3dProg, "u_eyeAndWire"), eyeAndWire)
+        gl.uniform4fv(gl.getUniformLocation(this.#surf3dProg, "u_keyDirAndTheme"), keyDirAndTheme)
+        gl.colorMask(false, false, false, false)
+        gl.depthMask(true)
+        gl.enable(gl.POLYGON_OFFSET_FILL)
+        gl.polygonOffset(1.0, 1.0)
+        gl.drawArrays(gl.TRIANGLES, 0, triVertCount)
+        gl.disable(gl.POLYGON_OFFSET_FILL)
+        gl.colorMask(true, true, true, true)
+      }
+      if (useComplex3d && this.#complex3dProg && this.#complex3dTransVao && complex3dUniforms) {
+        gl.useProgram(this.#complex3dProg)
+        gl.bindVertexArray(this.#complex3dTransVao)
+        gl.uniformMatrix4fv(this.#complex3dViewProjLoc, false, viewProj)
+        gl.uniform4fv(this.#complex3dEyeWireLoc, eyeAndWire)
+        gl.uniform4fv(this.#complex3dKeyThemeLoc, keyDirAndTheme)
+        gl.uniform4fv(this.#complex3dCfgLoc, complex3dUniforms)
+      } else {
+        gl.useProgram(this.#surf3dProg)
+        gl.bindVertexArray(this.#surfTransVao)
+        gl.uniformMatrix4fv(gl.getUniformLocation(this.#surf3dProg, "u_viewProj"), false, viewProj)
+        gl.uniform4fv(gl.getUniformLocation(this.#surf3dProg, "u_eyeAndWire"), eyeAndWire)
+        gl.uniform4fv(gl.getUniformLocation(this.#surf3dProg, "u_keyDirAndTheme"), keyDirAndTheme)
+      }
+      gl.depthMask(false)
+      gl.drawArrays(gl.TRIANGLES, 0, triVertCount)
+    }
+
+    // 4. Surface contours & wireframe edges (drawn after surfaces with depth write off)
+    if (contourLines.length > 0) {
+      gl.useProgram(this.#line3dProg)
+      gl.bindVertexArray(this.#contour3dVao)
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.#line3dProg, "u_viewProj"), false, viewProj)
+      gl.depthMask(false)
+      gl.drawArrays(gl.LINES, 0, Math.floor(contourLines.length / 7))
+    }
+
+    // 5. Shared 2D screen-space overlays (projected markers & billboarded labels)
+    gl.colorMask(true, true, true, true)
+    gl.disable(gl.POLYGON_OFFSET_FILL)
+    gl.depthMask(true)
+    gl.disable(gl.DEPTH_TEST)
+
+    const overlays = project3dOverlays(scene, viewProj, cssWidth, cssHeight)
+    if (overlays.markers.length > 0) {
+      const markerData = packMarkerList(overlays.markers)
+      gl.useProgram(this.#markerProg)
+      gl.bindVertexArray(this.#markerVao)
+      gl.uniform2f(gl.getUniformLocation(this.#markerProg, "u_resolution"), cssWidth, cssHeight)
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.#markerBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, markerData, gl.DYNAMIC_DRAW)
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, overlays.markers.length)
+    }
+
+    const { boxes, quads } = layoutLabelsToQuads(this.#atlas, overlays.labels)
+    if (boxes.length > 0) {
+      const boxData = packBoxes(boxes)
+      gl.useProgram(this.#boxProg)
+      gl.bindVertexArray(this.#boxVao)
+      gl.uniform2f(gl.getUniformLocation(this.#boxProg, "u_resolution"), cssWidth, cssHeight)
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.#boxBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, boxData, gl.DYNAMIC_DRAW)
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, boxes.length)
+    }
+
+    if (quads.length > 0) {
+      const textData = packTextQuads(quads)
+      gl.useProgram(this.#textProg)
+      gl.bindVertexArray(this.#textVao)
+      gl.uniform2f(gl.getUniformLocation(this.#textProg, "u_resolution"), cssWidth, cssHeight)
+      gl.activeTexture(gl.TEXTURE0)
+      gl.bindTexture(gl.TEXTURE_2D, this.#atlasTex)
+      gl.uniform1i(gl.getUniformLocation(this.#textProg, "u_atlas"), 0)
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.#textBuf)
+      gl.bufferData(gl.ARRAY_BUFFER, textData, gl.DYNAMIC_DRAW)
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, quads.length)
+    }
+
+    gl.bindVertexArray(null)
+  }
+
   dispose() {
+    this.#canvas.removeEventListener("webglcontextlost", this.#onContextLost)
+    this.#canvas.removeEventListener("webglcontextrestored", this.#onContextRestored)
     const gl = this.#gl
     gl.deleteProgram(this.#bgProg)
     gl.deleteProgram(this.#fillProg)
@@ -1209,7 +2140,16 @@ class WebGL2Backend implements GpuBackend {
     gl.deleteProgram(this.#markerProg)
     gl.deleteProgram(this.#boxProg)
     gl.deleteProgram(this.#textProg)
+    gl.deleteProgram(this.#surf3dProg)
+    gl.deleteProgram(this.#line3dProg)
     if (this.#complexProg) gl.deleteProgram(this.#complexProg)
+    if (this.#complex3dProg) gl.deleteProgram(this.#complex3dProg)
+    if (this.#complex3dOpaqueVao) gl.deleteVertexArray(this.#complex3dOpaqueVao)
+    if (this.#complex3dTransVao) gl.deleteVertexArray(this.#complex3dTransVao)
+    gl.deleteVertexArray(this.#surfOpaqueVao)
+    gl.deleteVertexArray(this.#surfTransVao)
+    gl.deleteVertexArray(this.#line3dVao)
+    gl.deleteVertexArray(this.#contour3dVao)
     gl.deleteBuffer(this.#cornerQuadBuf)
     gl.deleteBuffer(this.#cornerCenterBuf)
     gl.deleteBuffer(this.#fillBuf)
@@ -1217,6 +2157,10 @@ class WebGL2Backend implements GpuBackend {
     gl.deleteBuffer(this.#markerBuf)
     gl.deleteBuffer(this.#boxBuf)
     gl.deleteBuffer(this.#textBuf)
+    gl.deleteBuffer(this.#surfOpaqueBuf)
+    gl.deleteBuffer(this.#surfTransBuf)
+    gl.deleteBuffer(this.#line3dBuf)
+    gl.deleteBuffer(this.#contour3dBuf)
     gl.deleteTexture(this.#atlasTex)
     gl.deleteTexture(this.#heatmapTex)
   }
@@ -1231,6 +2175,7 @@ export class Gpu2dPlot {
   #backend: GpuBackend | null = null
   #atlas: GlyphAtlas | null = null
   #scene: PlotSceneData | null = null
+  #scene3d: Plot3DSceneData | null = null
   #rafId: number | null = null
   #dirty = false
   #disposed = false
@@ -1258,7 +2203,7 @@ export class Gpu2dPlot {
       throw new Error("ShaderPlot2d disposed during init")
     }
 
-    if (this.#scene) {
+    if (this.#scene || this.#scene3d) {
       this.requestRender()
     }
     return this.#backend.kind
@@ -1296,6 +2241,13 @@ export class Gpu2dPlot {
 
   renderScene(scene: PlotSceneData) {
     this.#scene = scene
+    this.#scene3d = null
+    this.requestRender()
+  }
+
+  render3DScene(scene: Plot3DSceneData) {
+    this.#scene3d = scene
+    this.#scene = null
     this.requestRender()
   }
 
@@ -1305,9 +2257,13 @@ export class Gpu2dPlot {
     this.#rafId = requestAnimationFrame(() => {
       this.#dirty = false
       this.#rafId = null
-      if (this.#disposed || !this.#backend || !this.#scene) return
+      if (this.#disposed || !this.#backend) return
       const { width, height, dpr } = this.syncSize()
-      this.#backend.render(this.#scene, width, height, dpr)
+      if (this.#scene3d) {
+        this.#backend.render3D(this.#scene3d, width, height, dpr)
+      } else if (this.#scene) {
+        this.#backend.render(this.#scene, width, height, dpr)
+      }
     })
   }
 
