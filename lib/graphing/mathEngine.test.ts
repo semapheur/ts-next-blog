@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import {
+  buildContourSegments,
   buildIntegralFillTriangles,
   compileParametricFunction,
   compileRealFunction,
@@ -15,6 +16,12 @@ import {
   niceGridUnit,
   sampleRealFunction,
 } from "./mathEngine"
+import {
+  buildColoredContourBatches,
+  compileSvgSceneItems,
+  computeSvgColormapLegends,
+  type SvgSceneState,
+} from "../controller/svg2dPlotController"
 import type { ViewTransform } from "./types"
 
 const defaultTransform: ViewTransform = {
@@ -472,6 +479,144 @@ test("buildIntegralFillTriangles aligns positive and negative fills tightly at p
   for (const v of sPos) {
     const wy = (t.offsetY - v.y) / t.scaleY
     assert.ok(Math.abs(wy) < 1e-6 || Math.abs(wy - 1) < 1e-6, `Unexpected sign pos y=${wy}`)
+  }
+})
+
+test("buildContourSegments applies the bilinear asymptotic decider on 4-crossing saddle cells", () => {
+  // Single cell covering [-1, 1] x [-1, 1] for f(x, y) = x * y + 0.1:
+  // vTL = -0.9, vTR = +1.1, vBR = -0.9, vBL = +1.1, bilinear saddle value fSaddle = 0.1.
+  // With 2 levels (L0 = -0.2333 < 0.1 and L1 = +0.4333 > 0.1):
+  // - L0 hyperbola branches must stay strictly in Q2 (top-left) and Q4 (bottom-right).
+  // - L1 hyperbola branches must stay strictly in Q1 (top-right) and Q3 (bottom-left).
+  const saddleFn = compileScalarField("x * y + 0.1").evaluator!
+  const t: ViewTransform = {
+    scaleX: 100,
+    scaleY: 100,
+    offsetX: 100,
+    offsetY: 100,
+  }
+  const segs = buildContourSegments(saddleFn, t, 200, 200, 2, [0, 0, 0, 1], 1, 1, 1)
+  assert.equal(segs.length, 4)
+  let q1 = 0
+  let q2 = 0
+  let q3 = 0
+  let q4 = 0
+  for (const s of segs) {
+    const inQ1 = s.x1 > 100 && s.y1 < 100 && s.x2 > 100 && s.y2 < 100
+    const inQ2 = s.x1 < 100 && s.y1 < 100 && s.x2 < 100 && s.y2 < 100
+    const inQ3 = s.x1 < 100 && s.y1 > 100 && s.x2 < 100 && s.y2 > 100
+    const inQ4 = s.x1 > 100 && s.y1 > 100 && s.x2 > 100 && s.y2 > 100
+    assert.ok(
+      inQ1 || inQ2 || inQ3 || inQ4,
+      `Saddle segment crossed quadrant boundary: (${s.x1},${s.y1})->(${s.x2},${s.y2})`,
+    )
+    if (inQ1) q1++
+    if (inQ2) q2++
+    if (inQ3) q3++
+    if (inQ4) q4++
+  }
+  assert.equal(q1, 1)
+  assert.equal(q2, 1)
+  assert.equal(q3, 1)
+  assert.equal(q4, 1)
+})
+
+test("buildColoredContourBatches and colormap legend preserve range and continuous loops when zoomed far out", () => {
+  const periodicFn = compileScalarField("sin(x) * cos(y)").evaluator!
+  const width = 1400
+  const height = 740
+  // Match zoomed-out recording domain: x in [-130, 130], y in [-68, 68]
+  const scaleX = width / 260
+  const scaleY = height / 136
+  const zoomedOut: ViewTransform = {
+    scaleX,
+    scaleY,
+    offsetX: width * 0.5,
+    offsetY: height * 0.5,
+  }
+
+  const t0 = performance.now()
+  const batches = buildColoredContourBatches(
+    periodicFn,
+    zoomedOut,
+    width,
+    height,
+    14,
+    1.7,
+    "#10b981",
+    true,
+    "viridis",
+    "high",
+  )
+  const elapsedMs = performance.now() - t0
+  assert.ok(elapsedMs < 1200, `Expected linear-time high-quality contours, got ${elapsedMs.toFixed(1)}ms`)
+  assert.equal(batches.length, 14)
+  for (const b of batches) {
+    assert.ok(b.d.includes("Z"), "Expected chained closed contour loops in zoomed-out periodic field")
+  }
+
+  // Verify codomain range in legend does not collapse to zero at [-130, 130]
+  const scene: SvgSceneState = {
+    coordMode: "cartesian",
+    axisLayout: "cross",
+    angleUnit: "rad",
+    showMinorGrid: true,
+    mode: "pan",
+    snapping: { enabled: true, thresholdPx: 18, showCoords: true },
+    realFunctions: [],
+    polarFunctions: [],
+    parametricCurves: [],
+    contourPlots: [
+      {
+        id: "c1",
+        kind: "contour",
+        name: "f1",
+        expression: "sin(x) * cos(y)",
+        levels: 14,
+        color: "#10b981",
+        useColormap: true,
+        rampId: "viridis",
+        lineWidth: 1.7,
+        visible: true,
+      },
+    ],
+    quiverFields: [],
+    tangents: [],
+    polarTangents: [],
+    integrals: [],
+    polarIntegrals: [],
+    extrema: [],
+    polarExtrema: [],
+  }
+  const compiled = compileSvgSceneItems(scene)
+  const legends = computeSvgColormapLegends(compiled, zoomedOut, width, height)
+  assert.equal(legends.length, 1)
+  assert.ok(legends[0].min < -0.92, `Expected legend min near -1, got ${legends[0].min}`)
+  assert.ok(legends[0].max > 0.92, `Expected legend max near +1, got ${legends[0].max}`)
+
+  // Localized contour feature zoomed far out ([-100, 100] x [-60, 60]) triggers active-box refinement
+  const localizedFn = compileScalarField("exp(-(x^2 + y^2))").evaluator!
+  const farLocalized: ViewTransform = {
+    scaleX: 1200 / 200,
+    scaleY: 720 / 120,
+    offsetX: 600,
+    offsetY: 360,
+  }
+  const locBatches = buildColoredContourBatches(
+    localizedFn,
+    farLocalized,
+    1200,
+    720,
+    8,
+    1.5,
+    "#3b82f6",
+    true,
+    "viridis",
+    "high",
+  )
+  assert.equal(locBatches.length, 8)
+  for (const b of locBatches) {
+    assert.ok(b.d.includes("Z"), "Expected closed contour ring after localized sub-grid refinement")
   }
 })
 

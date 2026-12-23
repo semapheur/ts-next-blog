@@ -1,956 +1,3394 @@
-//svgEl.transform.baseVal.initialize()
-
-import { parse as mathParse } from "mathjs";
-import { difference, intersection, gridUnit } from "lib/utils/num";
-
-import Vector from "lib/utils/vector";
 import {
-  setAttributes,
-  removeElementsByClass,
-  addChildElement,
-  mousePosition,
-  setSvgTransform,
-  screenToDrawPosition,
-} from "lib/utils/svg";
+  buildIntegralFillTriangles,
+  buildQuiverSegments,
+  compileParametricFunction,
+  compileRealFunction,
+  compileScalarField,
+  computeAxisTicks,
+  computeDefiniteIntegral,
+  computeDerivative,
+  findClosestSnapPoint,
+  findExtrema,
+  formatValue,
+  getWorldBounds,
+  niceGridUnit,
+  sampleParametricCurve,
+  sampleRealFunction,
+  screenToWorld,
+  worldToScreen,
+  zoomAtPoint,
+  type Scalar2DEvaluator,
+  type ScalarEvaluator,
+} from "lib/graphing/mathEngine";
+import {
+  buildPolarSectorTriangles,
+  cartesianToPolar,
+  compilePolarFunction,
+  computePolarDerivative,
+  computePolarSectorArea,
+  computePolarTicks,
+  findClosestPolarSnapPoint,
+  formatAngle,
+  formatDualCoords,
+  fromRadians,
+  polarToCartesian,
+  samplePolarCurve,
+  toRadians,
+} from "lib/graphing/polarMath";
+import { getRampDef, makeRamp, type RampId } from "lib/graphing/ramp";
+import {
+  DARK_THEME_PALETTE,
+  hexToRgba,
+  LIGHT_THEME_PALETTE,
+  type AngleUnit,
+  type AxisLayout,
+  type ContourPlotItem,
+  type DerivativeResult,
+  type ExtremumItem,
+  type ExtremumPoint,
+  type FillTriangleVertex,
+  type IntegralItem,
+  type IntegralResult,
+  type ParametricCurveItem,
+  type PolarDerivativeResult,
+  type PolarFunctionItem,
+  type PolarIntegralItem,
+  type PolarIntegralResult,
+  type PolarTangentItem,
+  type QuiverFieldItem,
+  type RealFunctionItem,
+  type RGBA,
+  type SnapHit,
+  type SnappingConfig,
+  type TangentItem,
+  type ThemePalette,
+  type ViewTransform,
+} from "lib/graphing/types";
 import EventListenerStore from "lib/utils/event";
+import { addChildElement, mousePosition, setAttributes } from "lib/utils/svg";
 
-interface SvgPlots {
-  [key: string]: {
-    yBounds: number[];
-    color: string;
-  };
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+export type SvgCoordMode = "cartesian" | "polar";
+
+export type SvgInteractionMode = "pan" | "tangent" | "integral" | "extremum";
+
+export interface SvgContourPlotItem extends ContourPlotItem {
+  useColormap: boolean;
+  rampId: RampId;
 }
 
-export interface ViewRange {
-  x: Vector;
-  y: Vector;
+export interface SvgQuiverFieldItem extends QuiverFieldItem {
+  rampId: RampId;
 }
 
-export class Svg2dPlot {
-  private readonly xmlns = "http://www.w3.org/2000/svg";
-  private svgElement: SVGSVGElement;
-  private svgDefs: SVGDefsElement;
-  private plotGroup: SVGGElement;
-  private viewRange: ViewRange = {
-    x: new Vector(-10, 10),
-    y: new Vector(-10, 10),
+export interface SvgPolarExtremumPoint {
+  theta: number;
+  r: number;
+  x: number;
+  y: number;
+  kind: "min" | "max";
+}
+
+export interface SvgSceneState {
+  coordMode: SvgCoordMode;
+  angleUnit: AngleUnit;
+  axisLayout: AxisLayout;
+  showMinorGrid: boolean;
+  mode: SvgInteractionMode;
+  snapping: SnappingConfig;
+  realFunctions: RealFunctionItem[];
+  polarFunctions: PolarFunctionItem[];
+  parametricCurves: ParametricCurveItem[];
+  contourPlots: SvgContourPlotItem[];
+  quiverFields: SvgQuiverFieldItem[];
+  tangents: TangentItem[];
+  polarTangents: PolarTangentItem[];
+  integrals: IntegralItem[];
+  polarIntegrals: PolarIntegralItem[];
+  extrema: ExtremumItem[];
+  polarExtrema: ExtremumItem[];
+}
+
+export interface SvgPlotCallbacks {
+  onViewChange?: (transform: ViewTransform) => void;
+  onAddOrSelectTangent?: (functionId: string, coord: number) => void;
+  onUpdateTangent?: (id: string, coord: number) => void;
+  onAddOrUpdateIntegral?: (
+    functionId: string,
+    a: number,
+    b: number,
+    existingId?: string,
+  ) => void;
+  onToggleExtremum?: (functionId: string) => void;
+}
+
+export interface CompiledRealEntry {
+  item: RealFunctionItem;
+  fn: ScalarEvaluator | null;
+  tex: string;
+  error: string | null;
+}
+
+export interface CompiledPolarEntry {
+  item: PolarFunctionItem;
+  fn: ScalarEvaluator | null;
+  tex: string;
+  error: string | null;
+}
+
+export interface CompiledParametricEntry {
+  item: ParametricCurveItem;
+  xFn: ScalarEvaluator | null;
+  yFn: ScalarEvaluator | null;
+  xTex: string;
+  yTex: string;
+  error: string | null;
+}
+
+export interface CompiledContourEntry {
+  item: SvgContourPlotItem;
+  fn: Scalar2DEvaluator | null;
+  tex: string;
+  error: string | null;
+}
+
+export interface CompiledQuiverEntry {
+  item: SvgQuiverFieldItem;
+  pFn: Scalar2DEvaluator | null;
+  qFn: Scalar2DEvaluator | null;
+  pTex: string;
+  qTex: string;
+  error: string | null;
+}
+
+export interface ComputedCalculusSummary {
+  tangents: Map<string, DerivativeResult>;
+  polarTangents: Map<string, PolarDerivativeResult>;
+  integrals: Map<string, IntegralResult>;
+  polarIntegrals: Map<string, PolarIntegralResult>;
+  extrema: Map<string, ExtremumPoint[]>;
+  polarExtrema: Map<string, SvgPolarExtremumPoint[]>;
+}
+
+export interface SvgColormapLegendEntry {
+  id: string;
+  name: string;
+  kind: "contour" | "quiver";
+  codomainLabel: string;
+  rampId: RampId;
+  min: number;
+  max: number;
+}
+
+let nextSvgInstanceId = 1;
+
+function rgbaCss(c: RGBA): string {
+  const r = Math.round(Math.max(0, Math.min(1, c[0])) * 255);
+  const g = Math.round(Math.max(0, Math.min(1, c[1])) * 255);
+  const b = Math.round(Math.max(0, Math.min(1, c[2])) * 255);
+  const a = Math.max(0, Math.min(1, c[3]));
+  return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+}
+
+function rgbCss(r: number, g: number, b: number, a = 1): string {
+  return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+}
+
+/**
+ * Determine GeoGebra-style minor grid subdivisions inside a major step:
+ * 1-series and 5-series divide into 5 sub-cells; 2-series divides into 4 sub-cells.
+ */
+export function getGeoGebraSubdivisions(majorStep: number): number {
+  if (!Number.isFinite(majorStep) || majorStep <= 0) return 5;
+  const exp = Math.floor(Math.log10(majorStep));
+  const leading = majorStep / 10 ** exp;
+  if (Math.abs(leading - 2) < 0.2) return 4;
+  return 5;
+}
+
+function detectIsDarkTheme(): boolean {
+  if (typeof document === "undefined") return false;
+  if (document.body?.dataset?.theme === "dark") return true;
+  if (document.documentElement.classList.contains("dark")) return true;
+  return false;
+}
+
+function createCleanGroup(parent: SVGElement, className?: string): SVGGElement {
+  const g = document.createElementNS(SVG_NS, "g") as SVGGElement;
+  const attrs: Record<string, string> = {
+    fill: "none",
+    stroke: "none",
   };
-  private gridSize = new Vector(1, 1);
-  private minGridScreenSize = 50;
-  private plots: SvgPlots = {};
-  private eventListeners = new EventListenerStore();
-  private crosshairGroup: SVGGElement;
-  private gridGroup: SVGGElement;
-  private axisGroup: SVGGElement;
+  if (className) attrs.class = className;
+  setAttributes(g, attrs);
+  parent.appendChild(g);
+  return g;
+}
 
-  private onPointerMoveBound: (event: PointerEvent) => void;
-  private onPointerLeaveBound: () => void;
-
-  private resizeObserver: ResizeObserver | null = null;
-  private currentWidth = 0;
-  private currentHeight = 0;
-
-  constructor(
-    container: HTMLDivElement,
-    width?: number,
-    height?: number,
-    viewBox?: string,
-    viewRange?: ViewRange,
-  ) {
-    // Get SVG dimensions from container if not provided
-    const rect = container.getBoundingClientRect();
-
-    if (!width) width = rect.width;
-    if (!height) height = rect.height;
-
-    this.currentWidth = width;
-    this.currentHeight = height;
-
-    if (!viewBox) viewBox = `0 0 ${width} ${height}`; // Viewbox matches viewport by default
-
-    if (viewRange) this.viewRange = viewRange;
-
-    // Create SVG element
-    this.svgElement = document.createElementNS(
-      this.xmlns,
-      "svg",
-    ) as SVGSVGElement;
-    const svgAttr = {
-      xmlns: this.xmlns,
-      width: width.toString(),
-      height: height.toString(),
-      viewBox: viewBox,
-    };
-
-    setAttributes(this.svgElement, svgAttr);
-    container.appendChild(this.svgElement);
-
-    // Create defs element
-    this.svgDefs = document.createElementNS(
-      this.xmlns,
-      "defs",
-    ) as SVGDefsElement;
-    this.svgElement.appendChild(this.svgDefs);
-
-    // Create group elements
-
-    this.plotGroup = document.createElementNS(this.xmlns, "g") as SVGGElement;
-    this.setViewTransform();
-    this.svgElement.appendChild(this.plotGroup);
-
-    this.crosshairGroup = document.createElementNS(
-      this.xmlns,
-      "g",
-    ) as SVGGElement;
-    this.svgElement.appendChild(this.crosshairGroup);
-
-    this.gridGroup = document.createElementNS(this.xmlns, "g") as SVGGElement;
-    this.svgElement.appendChild(this.gridGroup);
-
-    this.axisGroup = document.createElementNS(this.xmlns, "g") as SVGGElement;
-    this.svgElement.appendChild(this.axisGroup);
-
-    this.onPointerMoveBound = this.onPointerMove.bind(this);
-    this.onPointerLeaveBound = this.onPointerLeave.bind(this);
-
-    // Add functionality
-    this.crosshair();
-    this.panOnDrag();
-    this.zoomOnWheel();
-    this.resizeOnDrag();
-
-    let resizeTimeout: number | null = null;
-    this.resizeObserver = new ResizeObserver((entries) => {
-      if (resizeTimeout) cancelAnimationFrame(resizeTimeout);
-
-      resizeTimeout = requestAnimationFrame(() => {
-        for (const entry of entries) {
-          const w =
-            entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
-          const h =
-            entry.contentBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
-          if (w > 0 && h > 0) {
-            this.resize(w, h);
-          }
-        }
-      });
-    });
-    this.resizeObserver.observe(container);
+function clearGroup(g: SVGGElement) {
+  while (g.firstChild) {
+    g.removeChild(g.firstChild);
   }
+}
 
-  public cleanup() {
-    this.eventListeners.cleanupEventListeners();
-    this.resizeObserver?.disconnect();
-    this.resizeObserver = null;
-    // Remove svg
-    //this.svgElement.parentNode?.removeChild(this.svgElement)
-  }
-
-  public resize(width: number, height: number) {
-    this.currentWidth = width;
-    this.currentHeight = height;
-
-    const viewBox = `0 0 ${width} ${height}`; // Viewbox matches viewport by default
-    const attr = {
-      width: width.toString(),
-      height: height.toString(),
-      viewBox: viewBox,
-    };
-    setAttributes(this.svgElement, attr);
-    this.transformView();
-  }
-
-  private setViewTransform() {
-    const width = this.currentWidth;
-    const height = this.currentHeight;
-
-    const viewLength = new Vector(
-      this.viewRange.x.diff() as number,
-      this.viewRange.y.diff() as number,
-    );
-    const transform = new DOMMatrix([
-      width / viewLength.x,
-      0,
-      0,
-      height / viewLength.y,
-      width * (-this.viewRange.x[0] / viewLength.x),
-      height * (-this.viewRange.y[0] / viewLength.y),
-    ]);
-    setSvgTransform(this.plotGroup, transform);
-  }
-
-  private crosshair() {
-    const onPointerEnterBound = this.onPointerEnter.bind(this);
-    this.eventListeners.storeEventListener(
-      "pointerenter",
-      this.svgElement,
-      onPointerEnterBound,
-    );
-  }
-
-  private onPointerEnter() {
-    if (!this.crosshairGroup) return;
-
-    // Text element displaying cursor position
-    const attr = {
-      id: "crosshair-text",
-      "font-size": "0.75em",
-      fill: "rgb(var(--color-text) / 1)",
-    };
-    addChildElement(this.crosshairGroup, "text", attr);
-
-    // Crosshair lines
-    const pathAttr = {
-      d: "",
-      stroke: "rgb(var(--color-text) / 1)",
-      "stroke-width": "1px",
-      "stroke-dasharray": "5px",
-      opacity: "0.5",
-      "vector-effect": "non-scaling-stroke",
-    };
-    addChildElement(this.crosshairGroup, "path", {
-      ...pathAttr,
-      id: "crosshair-line-x",
-    });
-
-    addChildElement(this.crosshairGroup, "path", {
-      ...pathAttr,
-      id: "crosshair-line-y",
-    });
-
-    this.svgElement.addEventListener("pointermove", this.onPointerMoveBound);
-    this.svgElement.addEventListener("pointerleave", this.onPointerLeaveBound);
-  }
-
-  private onPointerMove(event: PointerEvent) {
-    const text = document.getElementById("crosshair-text");
-    const xLine = document.getElementById("crosshair-line-x");
-    const yLine = document.getElementById("crosshair-line-y");
-    if (!text || !xLine || !yLine) return;
-
-    const transform = this.plotGroup.getCTM()!;
-    const svgPos = mousePosition(this.svgElement, event);
-    if (!svgPos || !transform) return;
-
-    const drawPos = screenToDrawPosition(svgPos, transform)!;
-
-    const coordText = (coord: number, ix: number): string => {
-      return this.gridSize[ix] < 0.01 || this.gridSize[ix] > 999
-        ? coord.toExponential(2)
-        : coord.toFixed(2);
-    };
-
-    text.setAttribute("x", `${svgPos.x + 15}`);
-    text.setAttribute("y", `${svgPos.y + 20}`);
-    text.textContent = `(${coordText(drawPos.x, 0)}, ${coordText(
-      -drawPos.y,
-      1,
-    )})`;
-
-    xLine.setAttribute(
-      "d",
-      `M${svgPos.x},${transform.f}L${svgPos.x},${svgPos.y}`,
-    );
-    yLine.setAttribute(
-      "d",
-      `M${transform.e},${svgPos.y}L${svgPos.x},${svgPos.y}`,
-    );
-  }
-
-  private onPointerLeave() {
-    for (const i of ["text", "line-x", "line-y"]) {
-      const el = document.getElementById(`crosshair-${i}`);
-      el?.remove();
+function segmentsToPathData(
+  segments: Array<{ x1: number; y1: number; x2: number; y2: number }>,
+): string {
+  if (segments.length === 0) return "";
+  const parts: string[] = [];
+  let lastX = Number.NaN;
+  let lastY = Number.NaN;
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    if (
+      !Number.isFinite(s.x1) ||
+      !Number.isFinite(s.y1) ||
+      !Number.isFinite(s.x2) ||
+      !Number.isFinite(s.y2)
+    ) {
+      continue;
     }
-    this.svgElement.removeEventListener("pointermove", this.onPointerMoveBound);
-    this.svgElement.removeEventListener(
-      "pointerleave",
-      this.onPointerLeaveBound,
-    );
-  }
-
-  private panOnDrag() {
-    const dragButton = 1;
-    let startPos = new DOMPoint(0, 0);
-    let isPanning = false;
-
-    const onClickBound = (event: PointerEvent) => {
-      if (event.button !== dragButton) return;
-      event.preventDefault();
-
-      // Click position
-      const pos = mousePosition(this.svgElement, event);
-      if (!pos) return;
-      startPos = pos;
-      isPanning = true;
-
-      const onPointerMoveBound = (e: PointerEvent) => {
-        if (!isPanning) return;
-
-        const transform = this.plotGroup.getCTM()!;
-        const panPos = mousePosition(this.svgElement, e);
-        if (!panPos) return;
-
-        const dist = {
-          x: (startPos.x - panPos.x) / transform.a,
-          y: (startPos.y - panPos.y) / transform.d,
-        };
-
-        this.viewRange.x.addScalarInplace(dist.x);
-        this.viewRange.y.addScalarInplace(dist.y);
-
-        this.transformView(true);
-
-        startPos = panPos;
-      };
-
-      const onPointerUpBound = () => {
-        isPanning = false;
-        this.redrawPlots();
-
-        // Clean up event listeners
-        this.svgElement.removeEventListener("pointermove", onPointerMoveBound);
-        this.svgElement.removeEventListener("pointerup", onPointerUpBound);
-      };
-
-      // Add temporary event listeners
-      this.svgElement.addEventListener("pointermove", onPointerMoveBound);
-      this.svgElement.addEventListener("pointerup", onPointerUpBound);
-    };
-
-    this.eventListeners.storeEventListener(
-      "pointerdown",
-      this.svgElement,
-      onClickBound,
-    );
-  }
-
-  private zoomOnWheel() {
-    const onWheelBound = (event: WheelEvent) => {
-      const viewLength = new Vector(
-        this.viewRange.x.diff() as number,
-        this.viewRange.y.diff() as number,
-      );
-      const svgPos = mousePosition(this.svgElement, event);
-      if (!svgPos) return;
-      const transform = this.plotGroup.getCTM()!;
-
-      const drawPos = screenToDrawPosition(svgPos, transform)!;
-
-      // Calculate zoom deltas
-      const zoomFactor = 0.05;
-      const dw = viewLength.x * Math.sign(-event.deltaY) * zoomFactor;
-      const dh = viewLength.y * Math.sign(-event.deltaY) * zoomFactor;
-
-      // Calculate position-based adjustments
-      const dx = dw * ((drawPos.x - this.viewRange.x[0]) / viewLength.x);
-      const dy = dh * ((drawPos.y - this.viewRange.y[0]) / viewLength.y);
-
-      // Update view range
-      this.viewRange.x[0] += dx;
-      this.viewRange.y[0] += dy;
-      this.viewRange.x[1] = this.viewRange.x[0] + (viewLength.x - dw);
-      this.viewRange.y[1] = this.viewRange.y[0] + (viewLength.y - dh);
-
-      this.transformView();
-    };
-
-    this.eventListeners.storeEventListener(
-      "wheel",
-      this.svgElement,
-      onWheelBound,
-    );
-  }
-
-  private resizeOnDrag() {
-    const dragButton = 0;
-    let dragged = false;
-    let dragPos: DOMPoint | null = null;
-    let clickPos: DOMPoint | null = null;
-
-    const onClickBound = (event: PointerEvent) => {
-      if (event.button !== dragButton) return;
-      event.preventDefault();
-
-      dragged = true;
-
-      // Click coordinates
-      clickPos = mousePosition(this.svgElement, event);
-      if (!clickPos) {
-        dragged = false;
-        return;
-      }
-
-      // Create coverage rectangle
-      const path = {
-        id: "zoom-rect",
-        fill: "rgb(var(--color-secondary))",
-        opacity: "0.1",
-      };
-      addChildElement(this.svgElement, "path", path);
-
-      const onDragBound = (e: PointerEvent) => {
-        if (!dragged || !clickPos) return;
-
-        dragPos = mousePosition(this.svgElement, e);
-        if (!dragPos) return;
-
-        const rect = document.getElementById("zoom-rect");
-        if (!rect) return;
-
-        const d = `M${clickPos.x},${clickPos.y} L${dragPos.x},${clickPos.y} ${dragPos.x},${dragPos.y} ${clickPos.x},${dragPos.y}Z`;
-        rect.setAttribute("d", d);
-      };
-
-      const endDragBound = () => {
-        dragged = false;
-        if (!clickPos || !dragPos) return;
-
-        const rect = document.getElementById("zoom-rect");
-        if (rect) rect.remove();
-
-        const transform = this.plotGroup.getCTM()!;
-
-        // Calculate new view range based on drag rectangle
-        const svgTopLeft = new DOMPoint(
-          Math.min(clickPos.x, dragPos.x),
-          Math.min(clickPos.y, dragPos.y),
-        );
-        const topLeft = screenToDrawPosition(svgTopLeft, transform);
-
-        const svgBottomRight = new DOMPoint(
-          Math.max(clickPos.x, dragPos.x),
-          Math.max(clickPos.y, dragPos.y),
-        );
-        const bottomRight = screenToDrawPosition(svgBottomRight, transform);
-
-        // Only update if we have valid coordinates and a meaningful drag distance
-        if (
-          topLeft &&
-          bottomRight &&
-          Math.abs(dragPos.x - clickPos.x) > 10 &&
-          Math.abs(dragPos.y - clickPos.y) > 10
-        ) {
-          this.viewRange = {
-            x: new Vector(topLeft.x, bottomRight.x),
-            y: new Vector(topLeft.y, bottomRight.y),
-          };
-          this.transformView();
-        }
-
-        // Cleanup event handlers
-        this.svgElement.removeEventListener("pointermove", onDragBound);
-        this.svgElement.removeEventListener("pointerup", endDragBound);
-      };
-
-      // Add temporary event listeners
-      this.svgElement.addEventListener("pointermove", onDragBound);
-      this.svgElement.addEventListener("pointerup", endDragBound);
-    };
-
-    this.eventListeners.storeEventListener(
-      "pointerdown",
-      this.svgElement,
-      onClickBound,
-    );
-  }
-
-  public fitViewToPlots(fn?: string, offset = 0.1): void {
-    let yMin = Number.POSITIVE_INFINITY;
-    let yMax = Number.NEGATIVE_INFINITY;
-
-    if (fn && this.plots[fn]) {
-      yMin = this.plots[fn].yBounds[0];
-      yMax = this.plots[fn].yBounds[1];
+    const connected =
+      Math.abs(s.x1 - lastX) < 0.15 && Math.abs(s.y1 - lastY) < 0.15;
+    if (connected) {
+      parts.push(`L${s.x2.toFixed(2)},${s.y2.toFixed(2)}`);
     } else {
-      // Find min/max y bounds across all plots
-      for (const plotFn in this.plots) {
-        const bounds = this.plots[plotFn].yBounds;
-        if (bounds[0] < yMin) yMin = bounds[0];
-        if (bounds[1] > yMax) yMax = bounds[1];
-      }
-
-      // If no plots, use current view range
-      if (
-        yMin === Number.POSITIVE_INFINITY ||
-        yMax === Number.NEGATIVE_INFINITY
-      ) {
-        yMin = this.viewRange.y[0];
-        yMax = this.viewRange.y[1];
-      }
+      parts.push(
+        `M${s.x1.toFixed(2)},${s.y1.toFixed(2)}L${s.x2.toFixed(2)},${s.y2.toFixed(2)}`,
+      );
     }
+    lastX = s.x2;
+    lastY = s.y2;
+  }
+  return parts.join("");
+}
 
-    // Apply offset and update view range
-    const newViewRange = {
-      x: new Vector(this.viewRange.x[0], this.viewRange.x[1]),
-      y: new Vector(yMin - offset, yMax + offset),
-    };
+function roundCoord(v: number): number {
+  const r = Math.round(v * 10) / 10;
+  return r === 0 ? 0 : r;
+}
 
-    this.viewRange = newViewRange;
-    this.transformView();
+/**
+ * Chain unordered flat contour segments `[x1, y1, x2, y2, ...]` into
+ * continuous SVG polylines (closing loops with `Z`) using a zero-allocation
+ * intrusive half-edge list over `Int32Array`.
+ */
+function chainSegmentsToPathData(segs: number[]): string {
+  const n = segs.length >> 2;
+  if (n === 0) return "";
+  if (n === 1) {
+    return `M${roundCoord(segs[0])},${roundCoord(segs[1])}L${roundCoord(segs[2])},${roundCoord(segs[3])}`;
   }
 
-  private transformView(pan = false) {
-    this.setViewTransform();
+  const keyA = new Float64Array(n);
+  const keyB = new Float64Array(n);
+  const head = new Map<number, number>();
+  const nextHalf = new Int32Array(n * 2);
+  nextHalf.fill(-1);
+  const visited = new Uint8Array(n);
 
-    this.transformGrid();
-    this.transformAxis();
+  for (let i = 0; i < n; i++) {
+    const base = i << 2;
+    const ka =
+      (Math.round(segs[base] * 16) + 65536) * 1048576 +
+      (Math.round(segs[base + 1] * 16) + 65536);
+    const kb =
+      (Math.round(segs[base + 2] * 16) + 65536) * 1048576 +
+      (Math.round(segs[base + 3] * 16) + 65536);
+    keyA[i] = ka;
+    keyB[i] = kb;
+    if (ka === kb) {
+      visited[i] = 1;
+      continue;
+    }
+    const ha = i << 1;
+    const prevA = head.get(ka);
+    if (prevA !== undefined) nextHalf[ha] = prevA;
+    head.set(ka, ha);
 
-    if (!pan) {
-      this.redrawPlots();
+    const hb = ha | 1;
+    const prevB = head.get(kb);
+    if (prevB !== undefined) nextHalf[hb] = prevB;
+    head.set(kb, hb);
+  }
+
+  const chunks: string[] = [];
+
+  const traceChain = (startSeg: number, startAtA: boolean) => {
+    visited[startSeg] = 1;
+    const base0 = startSeg << 2;
+    const sx = startAtA ? segs[base0] : segs[base0 + 2];
+    const sy = startAtA ? segs[base0 + 1] : segs[base0 + 3];
+    let curX = startAtA ? segs[base0 + 2] : segs[base0];
+    let curY = startAtA ? segs[base0 + 3] : segs[base0 + 1];
+    let curKey = startAtA ? keyB[startSeg] : keyA[startSeg];
+    const startKey = startAtA ? keyA[startSeg] : keyB[startSeg];
+
+    let chain = `M${roundCoord(sx)},${roundCoord(sy)}L${roundCoord(curX)},${roundCoord(curY)}`;
+    let steps = 1;
+    const maxSteps = n + 2;
+
+    while (steps++ < maxSteps) {
+      let he = head.get(curKey);
+      let nextSeg = -1;
+      while (he !== undefined && he >= 0) {
+        const cand = he >> 1;
+        if (!visited[cand]) {
+          nextSeg = cand;
+          break;
+        }
+        he = nextHalf[he];
+      }
+      if (nextSeg === -1) break;
+      visited[nextSeg] = 1;
+      const base = nextSeg << 2;
+      const matchA = keyA[nextSeg] === curKey;
+      curX = matchA ? segs[base + 2] : segs[base];
+      curY = matchA ? segs[base + 3] : segs[base + 1];
+      curKey = matchA ? keyB[nextSeg] : keyA[nextSeg];
+      if (curKey === startKey) {
+        chain += "Z";
+        break;
+      }
+      chain += `L${roundCoord(curX)},${roundCoord(curY)}`;
+    }
+    chunks.push(chain);
+  };
+
+  // Trace open boundary-clipped chains first (odd degree endpoints)
+  for (let i = 0; i < n; i++) {
+    if (visited[i]) continue;
+    let cA = 0;
+    let heA = head.get(keyA[i]);
+    while (heA !== undefined && heA >= 0) {
+      cA++;
+      heA = nextHalf[heA];
+    }
+    if ((cA & 1) === 1) {
+      traceChain(i, true);
+      continue;
+    }
+    let cB = 0;
+    let heB = head.get(keyB[i]);
+    while (heB !== undefined && heB >= 0) {
+      cB++;
+      heB = nextHalf[heB];
+    }
+    if ((cB & 1) === 1) {
+      traceChain(i, false);
     }
   }
 
-  private ticks(redraw = false) {
-    const transform = this.plotGroup.getCTM()!;
+  // Then trace closed interior contour loops
+  for (let i = 0; i < n; i++) {
+    if (visited[i]) continue;
+    traceChain(i, true);
+  }
 
-    const svgSize = {
-      x: this.currentWidth,
-      y: this.currentHeight,
+  return chunks.join("");
+}
+
+function trianglesToPathData(tris: FillTriangleVertex[]): string {
+  if (tris.length < 3) return "";
+  const parts: string[] = [];
+  for (let i = 0; i + 2 < tris.length; i += 3) {
+    const a = tris[i];
+    const b = tris[i + 1];
+    const c = tris[i + 2];
+    if (
+      !Number.isFinite(a.x) ||
+      !Number.isFinite(a.y) ||
+      !Number.isFinite(b.x) ||
+      !Number.isFinite(b.y) ||
+      !Number.isFinite(c.x) ||
+      !Number.isFinite(c.y)
+    ) {
+      continue;
+    }
+    parts.push(
+      `M${a.x.toFixed(2)},${a.y.toFixed(2)}L${b.x.toFixed(2)},${b.y.toFixed(2)}L${c.x.toFixed(2)},${c.y.toFixed(2)}Z`,
+    );
+  }
+  return parts.join("");
+}
+
+function findPolarExtrema(
+  fn: ScalarEvaluator,
+  thetaMinRad: number,
+  thetaMaxRad: number,
+  unit: AngleUnit,
+  samples = 360,
+): SvgPolarExtremumPoint[] {
+  const extrema = findExtrema(fn, thetaMinRad, thetaMaxRad, samples, 24);
+  const out: SvgPolarExtremumPoint[] = [];
+  for (const pt of extrema) {
+    const r = pt.y;
+    const x = r * Math.cos(pt.x);
+    const y = r * Math.sin(pt.x);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    out.push({
+      theta: fromRadians(pt.x, unit),
+      r,
+      x,
+      y,
+      kind: pt.kind,
+    });
+  }
+  return out;
+}
+
+/**
+ * Compile all scene items using the shared math engine so both the SVG
+ * controller and sidebar UI reuse identical compiled evaluators and errors.
+ */
+export function compileSvgSceneItems(state: SvgSceneState) {
+  const real: CompiledRealEntry[] = state.realFunctions.map((item) => {
+    const res = compileRealFunction(item.expression);
+    return { item, fn: res.evaluator, tex: res.tex, error: res.error };
+  });
+
+  const polar: CompiledPolarEntry[] = state.polarFunctions.map((item) => {
+    const res = compilePolarFunction(item.expression);
+    return { item, fn: res.evaluator, tex: res.tex, error: res.error };
+  });
+
+  const parametric: CompiledParametricEntry[] = state.parametricCurves.map(
+    (item) => {
+      const rx = compileParametricFunction(item.xExpr);
+      const ry = compileParametricFunction(item.yExpr);
+      const err = rx.error
+        ? `x(t): ${rx.error}`
+        : ry.error
+          ? `y(t): ${ry.error}`
+          : null;
+      return {
+        item,
+        xFn: rx.ok ? rx.evaluator : null,
+        yFn: ry.ok ? ry.evaluator : null,
+        xTex: rx.tex,
+        yTex: ry.tex,
+        error: err,
+      };
+    },
+  );
+
+  const contours: CompiledContourEntry[] = state.contourPlots.map((item) => {
+    const res = compileScalarField(item.expression);
+    return { item, fn: res.evaluator, tex: res.tex, error: res.error };
+  });
+
+  const quivers: CompiledQuiverEntry[] = state.quiverFields.map((item) => {
+    const rp = compileScalarField(item.pExpr);
+    const rq = compileScalarField(item.qExpr);
+    const err = rp.error
+      ? `P: ${rp.error}`
+      : rq.error
+        ? `Q: ${rq.error}`
+        : null;
+    return {
+      item,
+      pFn: rp.ok ? rp.evaluator : null,
+      qFn: rq.ok ? rq.evaluator : null,
+      pTex: rp.tex,
+      qTex: rq.tex,
+      error: err,
     };
+  });
 
-    const clamp = (key: string) => {
-      const axisOffset = { x: -30, y: 15 };
-      const minOffset = { x: 10, y: 15 };
-      const maxOffset = { x: 30, y: 10 };
+  return { real, polar, parametric, contours, quivers };
+}
 
-      const translate = key === "x" ? transform.e : transform.f;
+export type ContourQuality = "interactive" | "high";
 
-      if (translate < 0) return `${minOffset[key]}`;
+interface SampledContourField {
+  cols: number;
+  rows: number;
+  grid: Float32Array;
+  min: number;
+  max: number;
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  originX: number;
+  originY: number;
+  spanPxW: number;
+  spanPxH: number;
+}
 
-      if (translate > svgSize[key]) return `${svgSize[key] - maxOffset[key]}`;
+interface CachedContourEntry {
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  cols: number;
+  rows: number;
+  sample: SampledContourField;
+}
 
-      return `${translate + axisOffset[key]}`;
-    };
+const contourSampleCache = new WeakMap<Scalar2DEvaluator, CachedContourEntry>();
 
-    const tickFormat = (tick: number, index: number): string => {
-      if (tick === 0) return "0";
+function evaluateContourGrid(
+  fn: Scalar2DEvaluator,
+  xMin: number,
+  xMax: number,
+  yMin: number,
+  yMax: number,
+  cols: number,
+  rows: number,
+  originX: number,
+  originY: number,
+  spanPxW: number,
+  spanPxH: number,
+): SampledContourField | null {
+  const grid = new Float32Array((cols + 1) * (rows + 1));
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  const dx = xMax - xMin;
+  const dy = yMax - yMin;
 
-      const gridSize = this.gridSize[index];
-
-      if (index === 1) {
-        tick *= -1;
+  for (let r = 0; r <= rows; r++) {
+    const wy = yMax - (dy * r) / rows;
+    const rowOff = r * (cols + 1);
+    for (let c = 0; c <= cols; c++) {
+      const wx = xMin + (dx * c) / cols;
+      const z = fn(wx, wy);
+      grid[rowOff + c] = z;
+      if (Number.isFinite(z)) {
+        if (z < min) min = z;
+        if (z > max) max = z;
       }
-      if (gridSize > 999) {
-        return tick.toExponential(0);
-      }
-      if (gridSize < 0.01) {
-        return tick.toExponential(3);
-      }
-      if (gridSize < 0.1) {
-        return tick.toFixed(2);
-      }
-      if (gridSize < 1) {
-        return tick.toFixed(1);
-      }
-      return tick.toFixed(0);
-    };
+    }
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
+    return null;
+  }
+  return {
+    cols,
+    rows,
+    grid,
+    min,
+    max,
+    xMin,
+    xMax,
+    yMin,
+    yMax,
+    originX,
+    originY,
+    spanPxW,
+    spanPxH,
+  };
+}
 
-    const createTicks = (index: number, key: "x" | "y") => {
-      const perp = key === "x" ? "y" : "x";
-      const step = this.gridSize[index];
-      const scale = index === 0 ? transform.a : transform.d;
-      const translate = index === 0 ? transform.e : transform.f;
+function sampleContourField(
+  fn: Scalar2DEvaluator,
+  transform: ViewTransform,
+  width: number,
+  height: number,
+  quality: ContourQuality = "high",
+): SampledContourField | null {
+  if (width <= 0 || height <= 0) return null;
+  const bounds = getWorldBounds(transform, width, height);
+  const cached = contourSampleCache.get(fn);
+  const sameBounds =
+    cached !== undefined &&
+    Math.abs(cached.xMin - bounds.xMin) < 1e-9 &&
+    Math.abs(cached.xMax - bounds.xMax) < 1e-9 &&
+    Math.abs(cached.yMin - bounds.yMin) < 1e-9 &&
+    Math.abs(cached.yMax - bounds.yMax) < 1e-9;
 
-      let tick = index === 0 ? this.viewRange.x[0] : this.viewRange.y[0];
-      if (tick % step !== 0) {
-        tick += tick < 0 ? -tick % step : step - (tick % step);
-      }
-      let screenPos = tick * scale + translate;
+  let cols =
+    quality === "high"
+      ? Math.max(200, Math.min(360, Math.round(width / 3.2)))
+      : Math.max(140, Math.min(240, Math.round(width / 4.6)));
+  let rows =
+    quality === "high"
+      ? Math.max(136, Math.min(240, Math.round(height / 3.2)))
+      : Math.max(96, Math.min(165, Math.round(height / 4.6)));
 
-      while (screenPos < svgSize[key]) {
-        if (tick === 0) {
-          tick += step;
-          screenPos += step * scale;
+  if (sameBounds && cached.cols >= cols && cached.rows >= rows) {
+    return cached.sample;
+  }
+
+  let sample = evaluateContourGrid(
+    fn,
+    bounds.xMin,
+    bounds.xMax,
+    bounds.yMin,
+    bounds.yMax,
+    cols,
+    rows,
+    0,
+    0,
+    width,
+    height,
+  );
+  if (!sample) return null;
+
+  // On settled high-res renders, probe interior midpoints for Nyquist aliasing
+  // (e.g., periodic functions zoomed far out) and refine up to 480x310 if needed.
+  if (quality === "high") {
+    const stepX = (bounds.xMax - bounds.xMin) / cols;
+    const stepY = (bounds.yMax - bounds.yMin) / rows;
+    const spanZ = sample.max - sample.min;
+    let aliasCount = 0;
+    let probeCount = 0;
+    const strideR = Math.max(4, Math.floor(rows / 8));
+    const strideC = Math.max(4, Math.floor(cols / 8));
+
+    for (let r = strideR; r < rows - strideR; r += strideR) {
+      const wyMid = bounds.yMax - (r + 0.5) * stepY;
+      for (let c = strideC; c < cols - strideC; c += strideC) {
+        const idx = r * (cols + 1) + c;
+        const v00 = sample.grid[idx];
+        const v10 = sample.grid[idx + 1];
+        const v01 = sample.grid[idx + cols + 1];
+        const v11 = sample.grid[idx + cols + 2];
+        if (
+          !Number.isFinite(v00) ||
+          !Number.isFinite(v10) ||
+          !Number.isFinite(v01) ||
+          !Number.isFinite(v11)
+        ) {
           continue;
         }
-        const attr = {
-          class: "tick-text",
-          "font-size": "0.75rem",
-          fill: "rgb(var(--color-text) / 1)",
-        };
-        attr[`${key}`] = String(screenPos);
-        attr[`${perp}`] = clamp(perp);
-        const text = document.createElementNS(this.xmlns, "text");
-        setAttributes(text, attr);
-        this.axisGroup.appendChild(text);
-        text.textContent = tickFormat(tick, index);
-
-        tick += step;
-        screenPos += step * scale;
-      }
-    };
-
-    if (redraw) {
-      removeElementsByClass(this.axisGroup, "tick-text");
-    }
-
-    createTicks(0, "x");
-    createTicks(1, "y");
-  }
-
-  public axes() {
-    // Pattern
-    const attr = {
-      id: "axis-pattern",
-      patternUnits: "userSpaceOnUse",
-      width: "100%",
-      height: "100%",
-    };
-    const pattern = document.createElementNS(this.xmlns, "pattern");
-    setAttributes(pattern, attr);
-
-    const transform = this.plotGroup.getCTM()!;
-
-    // x axis
-    addChildElement(pattern, "line", {
-      class: "x-axis",
-      x1: "0",
-      y1: `${transform.f}`,
-      x2: "100%",
-      y2: `${transform.f}`,
-      stroke: "rgb(var(--color-text) / 1)",
-      "stroke-width": "0.3",
-    });
-
-    // y axis
-    addChildElement(pattern, "line", {
-      class: "y-axis",
-      x1: `${transform.e}`,
-      y1: "0",
-      x2: `${transform.e}`,
-      y2: "100%",
-      stroke: "rgb(var(--color-text) / 1)",
-      "stroke-width": "0.3",
-    });
-
-    this.svgDefs.appendChild(pattern);
-
-    // Axis rectangle
-    addChildElement(this.axisGroup, "rect", {
-      class: "axis-rect",
-      width: "100%",
-      height: "100%",
-      fill: "url(#axis-pattern)",
-      "vector-effect": "non-scaling-stroke",
-    });
-
-    // Ticks
-    this.ticks();
-  }
-
-  private transformAxis() {
-    const pattern = document.getElementById("axis-pattern");
-    if (!pattern) return;
-
-    const transform = this.plotGroup.getCTM()!;
-
-    // x axis
-    const xAxis = pattern.getElementsByClassName("x-axis")[0];
-    setAttributes(xAxis, { y1: `${transform.f}`, y2: `${transform.f}` });
-
-    // y axis
-    const yAxis = pattern.getElementsByClassName("y-axis")[0];
-    setAttributes(yAxis, {
-      x1: `${transform.e}`,
-      x2: `${transform.e}`,
-    });
-
-    // Ticks
-    this.ticks(true);
-  }
-
-  public grid() {
-    const transform = this.plotGroup.getCTM()!;
-
-    const min = [
-      this.minGridScreenSize / transform.a,
-      this.minGridScreenSize / transform.d,
-    ];
-    this.gridSize = new Vector(gridUnit(min[0]), gridUnit(min[1]));
-
-    // Pattern
-    const pattern = document.createElementNS(this.xmlns, "pattern");
-    setAttributes(pattern, {
-      id: "grid-pattern",
-      patternUnits: "userSpaceOnUse",
-      patternTransform: DOMMatrix.fromMatrix(transform).toString(),
-      width: `${this.gridSize.x}`,
-      height: `${this.gridSize.y}`,
-    });
-
-    // Horizontal grid line
-    addChildElement(pattern, "line", {
-      class: "y-grid",
-      x1: "0",
-      y1: "0",
-      x2: `${this.gridSize.x}`,
-      y2: "0",
-      stroke: "rgb(var(--color-text) / 0.2)",
-      "stroke-width": `${1 / transform.d}`,
-    });
-
-    // Vertical grid line
-    addChildElement(pattern, "line", {
-      class: "x-grid",
-      x1: "0",
-      y1: "0",
-      x2: "0",
-      y2: `${this.gridSize.y}`,
-      stroke: "rgb(var(--color-text) / 0.2)",
-      "stroke-width": `${1 / transform.a}`,
-    });
-
-    this.svgDefs.appendChild(pattern);
-
-    // Grid rectangle
-    addChildElement(this.gridGroup, "rect", {
-      class: "grid-rect",
-      width: "100%",
-      height: "100%",
-      fill: "url(#grid-pattern)",
-      "vector-effect": "non-scaling-stroke",
-    });
-  }
-
-  public transformGrid() {
-    const pattern = document.getElementById("grid-pattern")!;
-    const transform = this.plotGroup.getCTM()!;
-
-    const min = [
-      this.minGridScreenSize / transform.a,
-      this.minGridScreenSize / transform.d,
-    ];
-    this.gridSize = new Vector(gridUnit(min[0]), gridUnit(min[1]));
-
-    setAttributes(pattern, {
-      patternTransform: DOMMatrix.fromMatrix(transform).toString(),
-      width: `${this.gridSize.x}`,
-      height: `${this.gridSize.y}`,
-    });
-
-    // Horizontal grid line
-    const horizontalLine = pattern.getElementsByClassName("y-grid")[0];
-    setAttributes(horizontalLine, {
-      x2: `${this.gridSize.x}`,
-      "stroke-width": `${1 / transform.d}`,
-    });
-
-    // Vertical grid line
-    const verticalLine = pattern.getElementsByClassName("x-grid")[0];
-    setAttributes(verticalLine, {
-      y2: `${this.gridSize.y}`,
-      "stroke-width": `${1 / transform.a}`,
-    });
-  }
-
-  public innerShadow() {
-    const filter = document.createElementNS(
-      this.xmlns,
-      "filter",
-    ) as SVGFilterElement;
-    setAttributes(filter, { id: "inset-shadow-sm" });
-
-    // Shadow offset
-    const feOffset = document.createElementNS(
-      this.xmlns,
-      "feOffset",
-    ) as SVGFEOffsetElement;
-    setAttributes(feOffset, { dx: "0", dy: "0" });
-    filter.appendChild(feOffset);
-
-    // Shadow blur
-    const feBlur = document.createElementNS(
-      this.xmlns,
-      "feGaussianBlur",
-    ) as SVGFEGaussianBlurElement;
-    setAttributes(feBlur, { stdDeviation: "1", result: "offset-blur" });
-    filter.appendChild(feBlur);
-
-    // Invert drop shadow to make inset shadow
-    const feComposite1 = document.createElementNS(
-      this.xmlns,
-      "feComposite",
-    ) as SVGFECompositeElement;
-    setAttributes(feComposite1, {
-      operator: "out",
-      in: "SourceGraphic",
-      in2: "offset-blur",
-      result: "inverse",
-    });
-    filter.appendChild(feComposite1);
-
-    // Cur colour inside shadow
-    const feFlood = document.createElementNS(
-      this.xmlns,
-      "feFlood",
-    ) as SVGFEFloodElement;
-    setAttributes(feFlood, {
-      "flood-color": "black",
-      "flood-opacity": "1",
-      result: "color",
-    });
-    filter.appendChild(feFlood);
-
-    const feComposite2 = document.createElementNS(
-      this.xmlns,
-      "feComposite",
-    ) as SVGFECompositeElement;
-    setAttributes(feComposite2, {
-      operator: "in",
-      in: "color",
-      in2: "inverse",
-      result: "shadow-sm",
-    });
-    filter.appendChild(feComposite2);
-
-    // Place shadow over element
-    const feComposite3 = document.createElementNS(
-      this.xmlns,
-      "feComposite",
-    ) as SVGFECompositeElement;
-    setAttributes(feComposite3, {
-      operator: "over",
-      in: "shadow-sm",
-      in2: "ShadowGraphic",
-    });
-    filter.appendChild(feComposite3);
-
-    this.svgDefs.appendChild(filter);
-  }
-
-  public plot(fn: string, color = "red", redraw = false, points?: number) {
-    // Check if the same function has been plotted already
-    if (!redraw && fn in this.plots) {
-      console.warn(`Function already plotted: ${fn}`);
-      return null;
-    }
-    const lambda = mathParse(fn).compile();
-    if (!lambda) {
-      console.error(`Invalid function of x: ${fn}`);
-      return null;
-    }
-
-    const viewWidth = this.viewRange.x.diff() as number;
-
-    if (!points) {
-      points = Number.parseInt(this.svgElement.getAttribute("width")!);
-    }
-
-    const domain = Vector.linspace(
-      this.viewRange.x[0] - viewWidth,
-      this.viewRange.x[1] + viewWidth,
-      points * 3,
-    ).toArray();
-
-    const path: string[] = Array(domain.length).fill("");
-
-    const y = -lambda.evaluate({ x: domain[0] });
-    path[0] = `M${domain[0]},${y}`;
-
-    let yMin = y;
-    let yMax = y;
-    for (let i = 1; i < domain.length; i++) {
-      const y = -lambda.evaluate({ x: domain[i] });
-
-      if (!Number.isFinite(y)) {
-        // Add a move command to handle discontinuities
-        if (i < domain.length - 1) {
-          const nextValidY = -lambda.evaluate({ x: domain[i + 1] });
-          if (Number.isFinite(nextValidY)) {
-            path.push(`M${domain[i + 1]},${nextValidY}`);
-            i++; // Skip to the next point as we've already used it
-          }
+        const wxMid = bounds.xMin + (c + 0.5) * stepX;
+        const vMid = fn(wxMid, wyMid);
+        if (!Number.isFinite(vMid)) continue;
+        probeCount++;
+        const cellMin = Math.min(v00, v10, v01, v11);
+        const cellMax = Math.max(v00, v10, v01, v11);
+        if (
+          vMid < cellMin - spanZ * 0.08 ||
+          vMid > cellMax + spanZ * 0.08
+        ) {
+          aliasCount++;
         }
+      }
+    }
+
+    if (probeCount >= 12 && aliasCount / probeCount > 0.22 && cols < 480) {
+      cols = Math.min(480, Math.round(cols * 1.45));
+      rows = Math.min(310, Math.round(rows * 1.45));
+      const denser = evaluateContourGrid(
+        fn,
+        bounds.xMin,
+        bounds.xMax,
+        bounds.yMin,
+        bounds.yMax,
+        cols,
+        rows,
+        0,
+        0,
+        width,
+        height,
+      );
+      if (denser) sample = denser;
+    }
+  }
+
+  contourSampleCache.set(fn, {
+    xMin: bounds.xMin,
+    xMax: bounds.xMax,
+    yMin: bounds.yMin,
+    yMax: bounds.yMax,
+    cols,
+    rows,
+    sample,
+  });
+  return sample;
+}
+
+export function buildColoredContourBatches(
+  fn: Scalar2DEvaluator,
+  transform: ViewTransform,
+  width: number,
+  height: number,
+  levels: number,
+  lineWidth: number,
+  color: string,
+  useColormap: boolean,
+  rampId: RampId,
+  quality: ContourQuality = "high",
+): Array<{ d: string; stroke: string; strokeWidth: number }> {
+  const initialSample = sampleContourField(fn, transform, width, height, quality);
+  if (!initialSample) return [];
+
+  const numLevels = Math.max(2, Math.min(28, Math.round(levels)));
+  let min = initialSample.min;
+  let max = initialSample.max;
+  let span = max - min;
+  const firstLevel = min + span / (numLevels + 1);
+  const lastLevel = min + (span * numLevels) / (numLevels + 1);
+
+  // If zoomed far out on a localized feature, refine a compact uniform sub-grid
+  // over just the active bounding box (zero T-junctions, razor-sharp contours).
+  let activeSample = initialSample;
+  {
+    const { cols, rows, grid } = initialSample;
+    let cMin = cols;
+    let cMax = -1;
+    let rMin = rows;
+    let rMax = -1;
+    for (let r = 0; r < rows; r++) {
+      const rowOff = r * (cols + 1);
+      for (let c = 0; c < cols; c++) {
+        const vTL = grid[rowOff + c];
+        const vTR = grid[rowOff + c + 1];
+        const vBR = grid[rowOff + cols + c + 2];
+        const vBL = grid[rowOff + cols + c + 1];
+        if (
+          !Number.isFinite(vTL) ||
+          !Number.isFinite(vTR) ||
+          !Number.isFinite(vBR) ||
+          !Number.isFinite(vBL)
+        ) {
+          continue;
+        }
+        const cellMin = Math.min(vTL, vTR, vBR, vBL);
+        const cellMax = Math.max(vTL, vTR, vBR, vBL);
+        if (cellMax >= firstLevel && cellMin <= lastLevel && cellMax > cellMin) {
+          if (c < cMin) cMin = c;
+          if (c > cMax) cMax = c;
+          if (r < rMin) rMin = r;
+          if (r > rMax) rMax = r;
+        }
+      }
+    }
+
+    if (cMax >= cMin && rMax >= rMin) {
+      const boxCols = cMax - cMin + 1;
+      const boxRows = rMax - rMin + 1;
+      if (
+        boxCols * boxRows < cols * rows * 0.28 &&
+        boxCols < cols * 0.65 &&
+        boxRows < rows * 0.65
+      ) {
+        const padC0 = Math.max(0, cMin - 2);
+        const padC1 = Math.min(cols, cMax + 3);
+        const padR0 = Math.max(0, rMin - 2);
+        const padR1 = Math.min(rows, rMax + 3);
+        const wxSpan = initialSample.xMax - initialSample.xMin;
+        const wySpan = initialSample.yMax - initialSample.yMin;
+        const subXMin = initialSample.xMin + (wxSpan * padC0) / cols;
+        const subXMax = initialSample.xMin + (wxSpan * padC1) / cols;
+        const subYMax = initialSample.yMax - (wySpan * padR0) / rows;
+        const subYMin = initialSample.yMax - (wySpan * padR1) / rows;
+        const originX = (width * padC0) / cols;
+        const originY = (height * padR0) / rows;
+        const spanPxW = (width * (padC1 - padC0)) / cols;
+        const spanPxH = (height * (padR1 - padR0)) / rows;
+        const subCols = Math.max(120, Math.min(260, Math.round(spanPxW / 1.8)));
+        const subRows = Math.max(90, Math.min(200, Math.round(spanPxH / 1.8)));
+        const sub = evaluateContourGrid(
+          fn,
+          subXMin,
+          subXMax,
+          subYMin,
+          subYMax,
+          subCols,
+          subRows,
+          originX,
+          originY,
+          spanPxW,
+          spanPxH,
+        );
+        if (sub) {
+          min = Math.min(min, sub.min);
+          max = Math.max(max, sub.max);
+          span = max - min;
+          activeSample = sub;
+        }
+      }
+    }
+  }
+
+  if (!Number.isFinite(span) || span <= 0) return [];
+
+  const { cols, rows, grid, originX, originY, spanPxW, spanPxH } = activeSample;
+  const cellW = spanPxW / cols;
+  const cellH = spanPxH / rows;
+  const levelVals = new Float64Array(numLevels);
+  const levelTs = new Float64Array(numLevels);
+  const levelSegs: number[][] = Array.from({ length: numLevels }, () => []);
+
+  for (let l = 0; l < numLevels; l++) {
+    const t = (l + 1) / (numLevels + 1);
+    levelTs[l] = t;
+    levelVals[l] = min + span * t;
+  }
+
+  for (let r = 0; r < rows; r++) {
+    const y0 = originY + r * cellH;
+    const y1 = y0 + cellH;
+    const rowOff = r * (cols + 1);
+    for (let c = 0; c < cols; c++) {
+      const idx = rowOff + c;
+      const vTL = grid[idx];
+      const vTR = grid[idx + 1];
+      const vBR = grid[idx + cols + 2];
+      const vBL = grid[idx + cols + 1];
+      if (
+        !Number.isFinite(vTL) ||
+        !Number.isFinite(vTR) ||
+        !Number.isFinite(vBR) ||
+        !Number.isFinite(vBL)
+      ) {
         continue;
       }
 
-      // Update y bounds
-      yMin = Math.min(yMin, y);
-      yMax = Math.max(yMax, y);
+      const cellMin = Math.min(vTL, vTR, vBR, vBL);
+      const cellMax = Math.max(vTL, vTR, vBR, vBL);
+      if (cellMax <= cellMin) continue;
 
-      if (path[path.length - 1].startsWith("M")) {
-        // Add line segment or start new path segment
-        path.push(`L${domain[i]},${y}`);
-      } else {
-        path.push(`${domain[i]},${y}`);
-      }
-    }
-    path[1] = `L${path[1]}`;
-
-    const attr = {
-      id: fn,
-      class: "plot-path",
-      d: path.join(" "),
-      fill: "none",
-      stroke: color,
-      "stroke-width": "2px",
-      "vector-effect": "non-scaling-stroke",
-      //'stroke-width': `${1/((this.transform[0] + this.transform[3])/2)}`
-    };
-    addChildElement(this.plotGroup, "path", attr);
-
-    this.plots[fn] = {
-      yBounds: [yMin, yMax],
-      color: color,
-    };
-  }
-
-  public deletePlot(fn: string) {
-    if (fn in this.plots) {
-      const path = document.getElementById(fn);
-      if (!path) return;
-      path.parentNode?.removeChild(path);
-      delete this.plots[fn];
-    }
-  }
-
-  public changeColor(fn: string, color: string) {
-    if (fn in this.plots) {
-      const path = document.getElementById(fn);
-      if (!path) return;
-      path.setAttribute("stroke", color);
-      this.plots[fn].color = color;
-    }
-  }
-
-  public listPlots(): string[] {
-    return Object.keys(this.plots);
-  }
-
-  public updatePlots(plots: { [fn: string]: { color: string } }) {
-    const oldFns = new Set(Object.keys(this.plots));
-    const newFns = new Set(Object.keys(plots));
-
-    const delFns = difference(oldFns, newFns);
-    for (const fn of delFns) {
-      this.deletePlot(fn);
-    }
-
-    const addFns = difference(newFns, oldFns);
-    for (const fn of addFns) {
-      this.plot(fn, plots[fn].color);
-    }
-
-    const changeFns = intersection(oldFns, newFns);
-    for (const fn of changeFns) {
-      this.changeColor(fn, plots[fn].color);
-    }
-  }
-
-  private redrawPlots() {
-    for (const fn in this.plots) {
-      const yBounds = this.plots[fn].yBounds;
-      const redraw = !(
-        this.viewRange.y[0] > yBounds[1] || this.viewRange.y[1] < yBounds[0]
+      const lStart = Math.max(
+        0,
+        Math.floor(((cellMin - min) / span) * (numLevels + 1)) - 1,
       );
-      if (redraw) {
-        const path = document.getElementById(fn);
-        if (!path) return;
-        path.parentNode?.removeChild(path);
-        const clr = this.plots[fn].color;
-        this.plot(fn, clr, true);
+      const lEnd = Math.min(
+        numLevels - 1,
+        Math.ceil(((cellMax - min) / span) * (numLevels + 1)) - 1,
+      );
+      if (lEnd < lStart) continue;
+
+      const x0 = originX + c * cellW;
+      const x1 = x0 + cellW;
+
+      for (let l = lStart; l <= lEnd; l++) {
+        const level = levelVals[l];
+        if (cellMax < level || cellMin >= level) continue;
+
+        const bTL = vTL < level;
+        const bTR = vTR < level;
+        const bBR = vBR < level;
+        const bBL = vBL < level;
+
+        let pCount = 0;
+        let p0x = 0;
+        let p0y = 0;
+        let p1x = 0;
+        let p1y = 0;
+        let p2x = 0;
+        let p2y = 0;
+        let p3x = 0;
+        let p3y = 0;
+
+        if (bTL !== bTR) {
+          const d = vTR - vTL;
+          const t = Math.abs(d) < 1e-12 ? 0.5 : Math.max(0, Math.min(1, (level - vTL) / d));
+          p0x = x0 + t * cellW;
+          p0y = y0;
+          pCount = 1;
+        }
+        if (bTR !== bBR) {
+          const d = vBR - vTR;
+          const t = Math.abs(d) < 1e-12 ? 0.5 : Math.max(0, Math.min(1, (level - vTR) / d));
+          const px = x1;
+          const py = y0 + t * cellH;
+          if (pCount === 0) {
+            p0x = px;
+            p0y = py;
+          } else {
+            p1x = px;
+            p1y = py;
+          }
+          pCount++;
+        }
+        if (bBR !== bBL) {
+          const d = vBR - vBL;
+          const t = Math.abs(d) < 1e-12 ? 0.5 : Math.max(0, Math.min(1, (level - vBL) / d));
+          const px = x0 + t * cellW;
+          const py = y1;
+          if (pCount === 0) {
+            p0x = px;
+            p0y = py;
+          } else if (pCount === 1) {
+            p1x = px;
+            p1y = py;
+          } else {
+            p2x = px;
+            p2y = py;
+          }
+          pCount++;
+        }
+        if (bBL !== bTL) {
+          const d = vBL - vTL;
+          const t = Math.abs(d) < 1e-12 ? 0.5 : Math.max(0, Math.min(1, (level - vTL) / d));
+          const px = x0;
+          const py = y0 + t * cellH;
+          if (pCount === 1) {
+            p1x = px;
+            p1y = py;
+          } else if (pCount === 2) {
+            p2x = px;
+            p2y = py;
+          } else if (pCount === 3) {
+            p3x = px;
+            p3y = py;
+          }
+          pCount++;
+        }
+
+        const bucket = levelSegs[l];
+        if (pCount === 2) {
+          bucket.push(p0x, p0y, p1x, p1y);
+        } else if (pCount === 4) {
+          const denom = vTL - vTR + vBR - vBL;
+          const fSaddle =
+            Math.abs(denom) > 1e-12
+              ? (vTL * vBR - vTR * vBL) / denom
+              : 0.25 * (vTL + vTR + vBR + vBL);
+          if ((fSaddle < level) === bTL) {
+            bucket.push(p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y);
+          } else {
+            bucket.push(p0x, p0y, p3x, p3y, p1x, p1y, p2x, p2y);
+          }
+        }
       }
+    }
+  }
+
+  const rampFn = useColormap ? makeRamp(getRampDef(rampId)) : null;
+  const zeroTol = span / (numLevels * 4);
+  const batches: Array<{ d: string; stroke: string; strokeWidth: number }> = [];
+  const plainParts: string[] = [];
+  const zeroParts: string[] = [];
+
+  for (let l = 0; l < numLevels; l++) {
+    const segs = levelSegs[l];
+    if (segs.length === 0) continue;
+    const d = chainSegmentsToPathData(segs);
+    if (!d) continue;
+    const isZero = Math.abs(levelVals[l]) < zeroTol;
+
+    if (rampFn) {
+      const [rr, gg, bb] = rampFn(levelTs[l]);
+      batches.push({
+        d,
+        stroke: rgbCss(rr, gg, bb, isZero ? 1 : 0.92),
+        strokeWidth: isZero ? lineWidth * 1.35 : lineWidth,
+      });
+    } else if (isZero) {
+      zeroParts.push(d);
+    } else {
+      plainParts.push(d);
+    }
+  }
+
+  if (!rampFn) {
+    if (plainParts.length > 0) {
+      batches.push({
+        d: plainParts.join(""),
+        stroke: color,
+        strokeWidth: lineWidth,
+      });
+    }
+    if (zeroParts.length > 0) {
+      batches.push({
+        d: zeroParts.join(""),
+        stroke: color,
+        strokeWidth: lineWidth * 1.35,
+      });
+    }
+  }
+
+  return batches;
+}
+
+function sampleQuiverVectors(
+  pFn: Scalar2DEvaluator,
+  qFn: Scalar2DEvaluator,
+  transform: ViewTransform,
+  width: number,
+  height: number,
+  density: number,
+): {
+  cols: number;
+  rows: number;
+  vectors: Array<{ sx: number; sy: number; vx: number; vy: number; mag: number }>;
+  maxMag: number;
+} | null {
+  const bounds = getWorldBounds(transform, width, height);
+  const cols = Math.max(4, Math.min(36, Math.round(density)));
+  const aspect = width > 0 ? height / width : 0.7;
+  const rows = Math.max(4, Math.min(28, Math.round(cols * aspect)));
+  const vectors: Array<{ sx: number; sy: number; vx: number; vy: number; mag: number }> = [];
+  let maxMag = 0;
+
+  for (let r = 0; r < rows; r++) {
+    const wy = bounds.yMax - ((bounds.yMax - bounds.yMin) * (r + 0.5)) / rows;
+    for (let c = 0; c < cols; c++) {
+      const wx = bounds.xMin + ((bounds.xMax - bounds.xMin) * (c + 0.5)) / cols;
+      const vx = pFn(wx, wy);
+      const vy = qFn(wx, wy);
+      if (!Number.isFinite(vx) || !Number.isFinite(vy)) continue;
+      const mag = Math.hypot(vx, vy);
+      if (mag < 1e-8) continue;
+      const p = worldToScreen(wx, wy, transform);
+      vectors.push({ sx: p.x, sy: p.y, vx, vy, mag });
+      if (mag > maxMag) maxMag = mag;
+    }
+  }
+  if (maxMag === 0) return null;
+  return { cols, rows, vectors, maxMag };
+}
+
+function buildColoredQuiverBatches(
+  pFn: Scalar2DEvaluator,
+  qFn: Scalar2DEvaluator,
+  transform: ViewTransform,
+  width: number,
+  height: number,
+  density: number,
+  scaleFactor: number,
+  color: string,
+  colorByMagnitude: boolean,
+  rampId: RampId,
+): Array<{ d: string; stroke: string }> {
+  if (!colorByMagnitude) {
+    const segs = buildQuiverSegments(
+      pFn,
+      qFn,
+      transform,
+      width,
+      height,
+      density,
+      scaleFactor,
+      hexToRgba(color, 0.9),
+      false,
+    );
+    const d = segmentsToPathData(segs);
+    return d ? [{ d, stroke: color }] : [];
+  }
+
+  const sampled = sampleQuiverVectors(pFn, qFn, transform, width, height, density);
+  if (!sampled) return [];
+  const { cols, rows, vectors, maxMag } = sampled;
+
+  const cellSpacingPx = Math.min(width / cols, height / rows);
+  const maxLenPx = cellSpacingPx * 0.78 * Math.max(0.2, scaleFactor);
+  const numBuckets = 16;
+  const buckets: Array<Array<{ x1: number; y1: number; x2: number; y2: number }>> =
+    Array.from({ length: numBuckets }, () => []);
+  const rampFn = makeRamp(getRampDef(rampId));
+  const headAngle = 0.52;
+  const cos = Math.cos(headAngle);
+  const sin = Math.sin(headAngle);
+
+  for (const vec of vectors) {
+    const normMag = Math.min(1, vec.mag / maxMag);
+    const len = Math.max(6, normMag * maxLenPx);
+    const dx = vec.vx / vec.mag;
+    const dy = -vec.vy / vec.mag;
+    const half = len * 0.5;
+    const x1 = vec.sx - dx * half;
+    const y1 = vec.sy - dy * half;
+    const x2 = vec.sx + dx * half;
+    const y2 = vec.sy + dy * half;
+    const headLen = Math.min(7, len * 0.38);
+
+    const bIdx = Math.min(numBuckets - 1, Math.floor(normMag * numBuckets));
+    buckets[bIdx].push(
+      { x1, y1, x2, y2 },
+      {
+        x1: x2,
+        y1: y2,
+        x2: x2 - headLen * (dx * cos - dy * sin),
+        y2: y2 - headLen * (dx * sin + dy * cos),
+      },
+      {
+        x1: x2,
+        y1: y2,
+        x2: x2 - headLen * (dx * cos + dy * sin),
+        y2: y2 - headLen * (-dx * sin + dy * cos),
+      },
+    );
+  }
+
+  const out: Array<{ d: string; stroke: string }> = [];
+  for (let i = 0; i < numBuckets; i++) {
+    const d = segmentsToPathData(buckets[i]);
+    if (!d) continue;
+    const [rr, gg, bb] = rampFn((i + 0.5) / numBuckets);
+    out.push({ d, stroke: rgbCss(rr, gg, bb, 0.94) });
+  }
+  return out;
+}
+
+export function computeSvgColormapLegends(
+  compiled: ReturnType<typeof compileSvgSceneItems>,
+  transform: ViewTransform,
+  width: number,
+  height: number,
+): SvgColormapLegendEntry[] {
+  const legends: SvgColormapLegendEntry[] = [];
+
+  for (const entry of compiled.contours) {
+    if (!entry.item.visible || !entry.item.useColormap || !entry.fn) continue;
+    const sampled = sampleContourField(
+      entry.fn,
+      transform,
+      width,
+      height,
+      "interactive",
+    );
+    if (!sampled) continue;
+    legends.push({
+      id: entry.item.id,
+      name: entry.item.name,
+      kind: "contour",
+      codomainLabel: "f(x, y)",
+      rampId: entry.item.rampId,
+      min: sampled.min,
+      max: sampled.max,
+    });
+  }
+
+  for (const entry of compiled.quivers) {
+    if (
+      !entry.item.visible ||
+      !entry.item.colorByMagnitude ||
+      !entry.pFn ||
+      !entry.qFn
+    ) {
+      continue;
+    }
+    const sampled = sampleQuiverVectors(
+      entry.pFn,
+      entry.qFn,
+      transform,
+      width,
+      height,
+      entry.item.density,
+    );
+    if (!sampled) continue;
+    legends.push({
+      id: entry.item.id,
+      name: entry.item.name,
+      kind: "quiver",
+      codomainLabel: "‖F(x, y)‖",
+      rampId: entry.item.rampId,
+      min: 0,
+      max: sampled.maxMag,
+    });
+  }
+
+  return legends;
+}
+
+function findClosestParametricSnap(
+  curves: CompiledParametricEntry[],
+  screenX: number,
+  screenY: number,
+  transform: ViewTransform,
+  thresholdPx: number,
+): SnapHit | null {
+  let best: SnapHit | null = null;
+  for (const entry of curves) {
+    if (!entry.item.visible || !entry.xFn || !entry.yFn) continue;
+    const n = Math.max(80, Math.min(1200, Math.round(entry.item.samples)));
+    const { tMin, tMax } = entry.item;
+    for (let i = 0; i <= n; i++) {
+      const u = tMin + ((tMax - tMin) * i) / n;
+      const wx = entry.xFn(u);
+      const wy = entry.yFn(u);
+      if (!Number.isFinite(wx) || !Number.isFinite(wy)) continue;
+      const p = worldToScreen(wx, wy, transform);
+      const d = Math.hypot(p.x - screenX, p.y - screenY);
+      if (d <= thresholdPx && (!best || d < best.distancePx)) {
+        best = {
+          functionId: entry.item.id,
+          x: wx,
+          y: wy,
+          screenX: p.x,
+          screenY: p.y,
+          distancePx: d,
+          color: entry.item.color,
+        };
+      }
+    }
+  }
+  return best;
+}
+
+function drawMarkerShape(
+  parent: SVGElement,
+  shape: "circle" | "up" | "down" | "diamond",
+  cx: number,
+  cy: number,
+  r: number,
+  fill: string,
+  stroke: string,
+  strokeWidth: number,
+) {
+  if (shape === "circle") {
+    addChildElement(parent, "circle", {
+      cx: cx.toFixed(2),
+      cy: cy.toFixed(2),
+      r: r.toFixed(2),
+      fill,
+      stroke,
+      "stroke-width": strokeWidth.toFixed(2),
+    });
+    return;
+  }
+  if (shape === "up") {
+    const h = r * 1.18;
+    const w = r * 1.12;
+    const d = `M${cx.toFixed(2)},${(cy - h).toFixed(2)}L${(cx + w).toFixed(2)},${(cy + h * 0.72).toFixed(2)}L${(cx - w).toFixed(2)},${(cy + h * 0.72).toFixed(2)}Z`;
+    addChildElement(parent, "path", {
+      d,
+      fill,
+      stroke,
+      "stroke-width": strokeWidth.toFixed(2),
+      "stroke-linejoin": "round",
+    });
+    return;
+  }
+  if (shape === "down") {
+    const h = r * 1.18;
+    const w = r * 1.12;
+    const d = `M${cx.toFixed(2)},${(cy + h).toFixed(2)}L${(cx + w).toFixed(2)},${(cy - h * 0.72).toFixed(2)}L${(cx - w).toFixed(2)},${(cy - h * 0.72).toFixed(2)}Z`;
+    addChildElement(parent, "path", {
+      d,
+      fill,
+      stroke,
+      "stroke-width": strokeWidth.toFixed(2),
+      "stroke-linejoin": "round",
+    });
+    return;
+  }
+  const d = `M${cx.toFixed(2)},${(cy - r).toFixed(2)}L${(cx + r).toFixed(2)},${cy.toFixed(2)}L${cx.toFixed(2)},${(cy + r).toFixed(2)}L${(cx - r).toFixed(2)},${cy.toFixed(2)}Z`;
+  addChildElement(parent, "path", {
+    d,
+    fill,
+    stroke,
+    "stroke-width": strokeWidth.toFixed(2),
+    "stroke-linejoin": "round",
+  });
+}
+
+function drawCallout(
+  parent: SVGElement,
+  text: string,
+  x: number,
+  y: number,
+  alignX: "left" | "center" | "right",
+  alignY: "top" | "middle" | "bottom",
+  color: string,
+  bg: string,
+  fontSize = 11,
+  borderColor?: string,
+) {
+  const approxCharW = fontSize * 0.6;
+  const padX = 5;
+  const padY = 2.5;
+  const w = Math.max(18, text.length * approxCharW + padX * 2);
+  const h = fontSize + padY * 2 + 1;
+
+  let rx = x;
+  if (alignX === "center") rx = x - w * 0.5;
+  else if (alignX === "right") rx = x - w;
+
+  let ry = y;
+  if (alignY === "middle") ry = y - h * 0.5;
+  else if (alignY === "bottom") ry = y - h;
+
+  const rectAttrs: Record<string, string> = {
+    x: rx.toFixed(1),
+    y: ry.toFixed(1),
+    width: w.toFixed(1),
+    height: h.toFixed(1),
+    rx: "3",
+    fill: bg,
+  };
+  if (borderColor) {
+    rectAttrs.stroke = borderColor;
+    rectAttrs["stroke-width"] = "1";
+  }
+  addChildElement(parent, "rect", rectAttrs);
+
+  const anchor =
+    alignX === "center" ? "middle" : alignX === "right" ? "end" : "start";
+  const tx =
+    alignX === "center" ? rx + w * 0.5 : alignX === "right" ? rx + w - padX : rx + padX;
+  const ty = ry + h * 0.5 + fontSize * 0.35;
+
+  const el = document.createElementNS(SVG_NS, "text");
+  setAttributes(el, {
+    x: tx.toFixed(1),
+    y: ty.toFixed(1),
+    fill: color,
+    "font-size": `${fontSize}`,
+    "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
+    "text-anchor": anchor,
+    "pointer-events": "none",
+  });
+  el.textContent = text;
+  parent.appendChild(el);
+}
+
+export function computeSvgCalculusSummary(
+  state: SvgSceneState,
+  compiled: ReturnType<typeof compileSvgSceneItems>,
+  transform: ViewTransform,
+  width: number,
+  height: number,
+): ComputedCalculusSummary {
+  const summary: ComputedCalculusSummary = {
+    tangents: new Map(),
+    polarTangents: new Map(),
+    integrals: new Map(),
+    polarIntegrals: new Map(),
+    extrema: new Map(),
+    polarExtrema: new Map(),
+  };
+
+  const bounds = getWorldBounds(transform, width, height);
+
+  if (state.coordMode === "cartesian") {
+    const fnMap = new Map(compiled.real.map((e) => [e.item.id, e]));
+    for (const tg of state.tangents) {
+      if (!tg.enabled) continue;
+      const entry = fnMap.get(tg.functionId);
+      if (!entry?.fn) continue;
+      summary.tangents.set(tg.id, computeDerivative(entry.fn, tg.x));
+    }
+    for (const ig of state.integrals) {
+      if (!ig.enabled) continue;
+      const entry = fnMap.get(ig.functionId);
+      if (!entry?.fn) continue;
+      summary.integrals.set(ig.id, computeDefiniteIntegral(entry.fn, ig.a, ig.b));
+    }
+    for (const ex of state.extrema) {
+      if (!ex.enabled) continue;
+      const entry = fnMap.get(ex.functionId);
+      if (!entry?.fn) continue;
+      summary.extrema.set(
+        ex.functionId,
+        findExtrema(entry.fn, bounds.xMin, bounds.xMax, 520, 40),
+      );
+    }
+  } else {
+    const fnMap = new Map(compiled.polar.map((e) => [e.item.id, e]));
+    for (const tg of state.polarTangents) {
+      if (!tg.enabled) continue;
+      const entry = fnMap.get(tg.functionId);
+      if (!entry?.fn) continue;
+      summary.polarTangents.set(
+        tg.id,
+        computePolarDerivative(entry.fn, tg.theta, state.angleUnit),
+      );
+    }
+    for (const ig of state.polarIntegrals) {
+      if (!ig.enabled) continue;
+      const entry = fnMap.get(ig.functionId);
+      if (!entry?.fn) continue;
+      summary.polarIntegrals.set(
+        ig.id,
+        computePolarSectorArea(entry.fn, ig.a, ig.b, state.angleUnit),
+      );
+    }
+    for (const ex of state.polarExtrema) {
+      if (!ex.enabled) continue;
+      const entry = fnMap.get(ex.functionId);
+      if (!entry?.fn) continue;
+      const t0 = toRadians(entry.item.thetaMin, state.angleUnit);
+      const t1 = toRadians(entry.item.thetaMax, state.angleUnit);
+      summary.polarExtrema.set(
+        ex.functionId,
+        findPolarExtrema(entry.fn, t0, t1, state.angleUnit),
+      );
+    }
+  }
+
+  return summary;
+}
+
+interface ActiveDragHandle {
+  kind: "pan" | "zoomBox" | "tangent" | "polarTangent" | "integralA" | "integralB" | "polarIntegralA" | "polarIntegralB";
+  pointerId: number;
+  startX: number;
+  startY: number;
+  startTransform: ViewTransform;
+  itemId?: string;
+  functionId?: string;
+  moved: boolean;
+}
+
+interface HandleTarget {
+  kind: ActiveDragHandle["kind"];
+  itemId: string;
+  functionId: string;
+  sx: number;
+  sy: number;
+  radius: number;
+}
+
+export class Svg2dPlot {
+  #container: HTMLDivElement;
+  #svg: SVGSVGElement;
+  #defs: SVGDefsElement;
+  #clipRect: SVGRectElement;
+  #negHatchLine: SVGLineElement;
+  #negHatchBg: SVGRectElement;
+
+  #gridGroup: SVGGElement;
+  #axisGroup: SVGGElement;
+  #integralGroup: SVGGElement;
+  #contourGroup: SVGGElement;
+  #quiverGroup: SVGGElement;
+  #curveGroup: SVGGElement;
+  #tangentGroup: SVGGElement;
+  #criticalGroup: SVGGElement;
+  #crosshairGroup: SVGGElement;
+  #handleGroup: SVGGElement;
+  #overlayGroup: SVGGElement;
+
+  #instanceId: number;
+  #clipId: string;
+  #negHatchId: string;
+
+  #width = 800;
+  #height = 600;
+  #transform: ViewTransform = {
+    scaleX: 52,
+    scaleY: 52,
+    offsetX: 400,
+    offsetY: 300,
+  };
+  #hasInitializedTransform = false;
+
+  #state: SvgSceneState | null = null;
+  #compiled: ReturnType<typeof compileSvgSceneItems> | null = null;
+  #callbacks: SvgPlotCallbacks = {};
+  #palette: ThemePalette = LIGHT_THEME_PALETTE;
+
+  #pointerScreen: { x: number; y: number } | null = null;
+  #lastSnap: SnapHit | null = null;
+  #activeDrag: ActiveDragHandle | null = null;
+  #rafPending: number | null = null;
+  #contourQuality: ContourQuality = "high";
+  #contourSettleTimer: ReturnType<typeof setTimeout> | null = null;
+  #zoomRectEl: SVGPathElement | null = null;
+
+  #eventListeners = new EventListenerStore();
+  #resizeObserver: ResizeObserver | null = null;
+  #themeObserver: MutationObserver | null = null;
+
+  #handleTargets: HandleTarget[] = [];
+
+  constructor(container: HTMLDivElement, callbacks: SvgPlotCallbacks = {}) {
+    this.#container = container;
+    this.#callbacks = callbacks;
+    this.#instanceId = nextSvgInstanceId++;
+    this.#clipId = `svg-plot-${this.#instanceId}-clip`;
+    this.#negHatchId = `svg-plot-${this.#instanceId}-hatch-neg`;
+    this.#palette = detectIsDarkTheme()
+      ? DARK_THEME_PALETTE
+      : LIGHT_THEME_PALETTE;
+
+    const rect = container.getBoundingClientRect();
+    this.#width = Math.max(100, rect.width || 800);
+    this.#height = Math.max(100, rect.height || 600);
+    this.#transform = this.#createDefaultTransform(this.#width, this.#height);
+    this.#hasInitializedTransform = rect.width > 0 && rect.height > 0;
+
+    this.#svg = document.createElementNS(SVG_NS, "svg") as SVGSVGElement;
+    setAttributes(this.#svg, {
+      xmlns: SVG_NS,
+      width: `${this.#width}`,
+      height: `${this.#height}`,
+      viewBox: `0 0 ${this.#width} ${this.#height}`,
+      role: "img",
+      "aria-label": "Interactive 2D mathematical SVG plot",
+    });
+    this.#svg.style.display = "block";
+    this.#svg.style.width = "100%";
+    this.#svg.style.height = "100%";
+    this.#svg.style.touchAction = "none";
+    this.#svg.style.userSelect = "none";
+    container.appendChild(this.#svg);
+
+    // Instance-scoped <defs>
+    this.#defs = document.createElementNS(SVG_NS, "defs") as SVGDefsElement;
+    this.#svg.appendChild(this.#defs);
+
+    const clipPath = document.createElementNS(
+      SVG_NS,
+      "clipPath",
+    ) as SVGClipPathElement;
+    setAttributes(clipPath, { id: this.#clipId });
+    this.#clipRect = document.createElementNS(
+      SVG_NS,
+      "rect",
+    ) as SVGRectElement;
+    setAttributes(this.#clipRect, {
+      x: "0",
+      y: "0",
+      width: `${this.#width}`,
+      height: `${this.#height}`,
+    });
+    clipPath.appendChild(this.#clipRect);
+    this.#defs.appendChild(clipPath);
+
+    const negPattern = document.createElementNS(
+      SVG_NS,
+      "pattern",
+    ) as SVGPatternElement;
+    setAttributes(negPattern, {
+      id: this.#negHatchId,
+      patternUnits: "userSpaceOnUse",
+      width: "8",
+      height: "8",
+      patternTransform: "rotate(45)",
+    });
+    this.#negHatchBg = document.createElementNS(
+      SVG_NS,
+      "rect",
+    ) as SVGRectElement;
+    setAttributes(this.#negHatchBg, {
+      width: "8",
+      height: "8",
+      fill: rgbaCss(this.#palette.negativeFill),
+    });
+    this.#negHatchLine = document.createElementNS(
+      SVG_NS,
+      "line",
+    ) as SVGLineElement;
+    setAttributes(this.#negHatchLine, {
+      x1: "0",
+      y1: "0",
+      x2: "0",
+      y2: "8",
+      stroke: "rgba(220, 38, 38, 0.55)",
+      "stroke-width": "1.6",
+    });
+    negPattern.appendChild(this.#negHatchBg);
+    negPattern.appendChild(this.#negHatchLine);
+    this.#defs.appendChild(negPattern);
+
+    // Deterministic z-ordered layers
+    this.#gridGroup = createCleanGroup(this.#svg, "svg-plot-grid");
+    this.#axisGroup = createCleanGroup(this.#svg, "svg-plot-axes");
+
+    const clippedRoot = createCleanGroup(this.#svg, "svg-plot-clipped");
+    setAttributes(clippedRoot, { "clip-path": `url(#${this.#clipId})` });
+
+    this.#integralGroup = createCleanGroup(clippedRoot, "svg-plot-integrals");
+    this.#contourGroup = createCleanGroup(clippedRoot, "svg-plot-contours");
+    this.#quiverGroup = createCleanGroup(clippedRoot, "svg-plot-quivers");
+    this.#curveGroup = createCleanGroup(clippedRoot, "svg-plot-curves");
+    this.#tangentGroup = createCleanGroup(clippedRoot, "svg-plot-tangents");
+    this.#criticalGroup = createCleanGroup(clippedRoot, "svg-plot-critical");
+
+    this.#crosshairGroup = createCleanGroup(this.#svg, "svg-plot-crosshair");
+    this.#handleGroup = createCleanGroup(this.#svg, "svg-plot-handles");
+    this.#overlayGroup = createCleanGroup(this.#svg, "svg-plot-overlay");
+
+    this.#attachEvents();
+    this.#observeResize();
+    this.#observeTheme();
+  }
+
+  #createDefaultTransform(w: number, h: number): ViewTransform {
+    const scale = Math.max(36, Math.min(82, Math.min(w, h) / 11));
+    return {
+      scaleX: scale,
+      scaleY: scale,
+      offsetX: w * 0.5,
+      offsetY: h * 0.5,
+    };
+  }
+
+  public setCallbacks(callbacks: SvgPlotCallbacks) {
+    this.#callbacks = callbacks;
+  }
+
+  public getTransform(): ViewTransform {
+    return { ...this.#transform };
+  }
+
+  public getViewportSize(): { width: number; height: number } {
+    return { width: this.#width, height: this.#height };
+  }
+
+  public setState(state: SvgSceneState) {
+    this.#state = state;
+    this.#compiled = compileSvgSceneItems(state);
+    this.#resetContourSettle();
+    this.#updateCursor();
+    this.#scheduleRender();
+  }
+
+  public resetView() {
+    this.#resetContourSettle();
+    this.#transform = this.#createDefaultTransform(this.#width, this.#height);
+    this.#callbacks.onViewChange?.({ ...this.#transform });
+    this.#scheduleRender();
+  }
+
+  public fitViewToPlots() {
+    if (!this.#state || !this.#compiled) {
+      this.resetView();
+      return;
+    }
+
+    let xMin = Number.POSITIVE_INFINITY;
+    let xMax = Number.NEGATIVE_INFINITY;
+    let yMin = Number.POSITIVE_INFINITY;
+    let yMax = Number.NEGATIVE_INFINITY;
+
+    const expand = (wx: number, wy: number) => {
+      if (!Number.isFinite(wx) || !Number.isFinite(wy)) return;
+      if (Math.abs(wx) > 1e4 || Math.abs(wy) > 1e4) return;
+      if (wx < xMin) xMin = wx;
+      if (wx > xMax) xMax = wx;
+      if (wy < yMin) yMin = wy;
+      if (wy > yMax) yMax = wy;
+    };
+
+    if (this.#state.coordMode === "cartesian") {
+      const sampleXMin = -8;
+      const sampleXMax = 8;
+      for (const entry of this.#compiled.real) {
+        if (!entry.item.visible || !entry.fn) continue;
+        for (let i = 0; i <= 160; i++) {
+          const x = sampleXMin + ((sampleXMax - sampleXMin) * i) / 160;
+          const y = entry.fn(x);
+          if (Number.isFinite(y) && Math.abs(y) < 50) {
+            expand(x, y);
+          }
+        }
+      }
+    } else {
+      for (const entry of this.#compiled.polar) {
+        if (!entry.item.visible || !entry.fn) continue;
+        const t0 = toRadians(entry.item.thetaMin, this.#state.angleUnit);
+        const t1 = toRadians(entry.item.thetaMax, this.#state.angleUnit);
+        for (let i = 0; i <= 200; i++) {
+          const th = t0 + ((t1 - t0) * i) / 200;
+          const r = entry.fn(th);
+          if (Number.isFinite(r) && Math.abs(r) < 50) {
+            expand(r * Math.cos(th), r * Math.sin(th));
+          }
+        }
+      }
+    }
+
+    for (const entry of this.#compiled.parametric) {
+      if (!entry.item.visible || !entry.xFn || !entry.yFn) continue;
+      const { tMin, tMax } = entry.item;
+      for (let i = 0; i <= 160; i++) {
+        const u = tMin + ((tMax - tMin) * i) / 160;
+        expand(entry.xFn(u), entry.yFn(u));
+      }
+    }
+
+    if (
+      !Number.isFinite(xMin) ||
+      !Number.isFinite(xMax) ||
+      !Number.isFinite(yMin) ||
+      !Number.isFinite(yMax)
+    ) {
+      this.resetView();
+      return;
+    }
+
+    const spanX = Math.max(2, xMax - xMin);
+    const spanY = Math.max(2, yMax - yMin);
+    const padX = spanX * 0.14;
+    const padY = spanY * 0.18;
+    const scaleX = this.#width / (spanX + padX * 2);
+    const scaleY = this.#height / (spanY + padY * 2);
+    const uniformScale = Math.max(8, Math.min(2000, Math.min(scaleX, scaleY)));
+    const cx = (xMin + xMax) * 0.5;
+    const cy = (yMin + yMax) * 0.5;
+
+    this.#resetContourSettle();
+    this.#transform = {
+      scaleX: uniformScale,
+      scaleY: uniformScale,
+      offsetX: this.#width * 0.5 - cx * uniformScale,
+      offsetY: this.#height * 0.5 + cy * uniformScale,
+    };
+    this.#callbacks.onViewChange?.({ ...this.#transform });
+    this.#scheduleRender();
+  }
+
+  public computeCalculusSummary(): ComputedCalculusSummary {
+    if (!this.#state || !this.#compiled) {
+      return {
+        tangents: new Map(),
+        polarTangents: new Map(),
+        integrals: new Map(),
+        polarIntegrals: new Map(),
+        extrema: new Map(),
+        polarExtrema: new Map(),
+      };
+    }
+    return computeSvgCalculusSummary(
+      this.#state,
+      this.#compiled,
+      this.#transform,
+      this.#width,
+      this.#height,
+    );
+  }
+
+  public cleanup() {
+    if (this.#rafPending !== null) {
+      cancelAnimationFrame(this.#rafPending);
+      this.#rafPending = null;
+    }
+    if (this.#contourSettleTimer !== null) {
+      clearTimeout(this.#contourSettleTimer);
+      this.#contourSettleTimer = null;
+    }
+    this.#eventListeners.cleanupEventListeners();
+    this.#resizeObserver?.disconnect();
+    this.#resizeObserver = null;
+    this.#themeObserver?.disconnect();
+    this.#themeObserver = null;
+    this.#svg.parentNode?.removeChild(this.#svg);
+  }
+
+  #observeResize() {
+    this.#resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w =
+          entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
+        const h =
+          entry.contentBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+        if (w <= 0 || h <= 0) continue;
+        if (!this.#hasInitializedTransform) {
+          this.#width = w;
+          this.#height = h;
+          this.#transform = this.#createDefaultTransform(w, h);
+          this.#hasInitializedTransform = true;
+        } else {
+          const prevCenterWorld = screenToWorld(
+            this.#width * 0.5,
+            this.#height * 0.5,
+            this.#transform,
+          );
+          this.#width = w;
+          this.#height = h;
+          this.#transform = {
+            ...this.#transform,
+            offsetX: w * 0.5 - prevCenterWorld.x * this.#transform.scaleX,
+            offsetY: h * 0.5 + prevCenterWorld.y * this.#transform.scaleY,
+          };
+        }
+        setAttributes(this.#svg, {
+          width: `${this.#width}`,
+          height: `${this.#height}`,
+          viewBox: `0 0 ${this.#width} ${this.#height}`,
+        });
+        setAttributes(this.#clipRect, {
+          width: `${this.#width}`,
+          height: `${this.#height}`,
+        });
+        this.#callbacks.onViewChange?.({ ...this.#transform });
+        this.#scheduleRender();
+      }
+    });
+    this.#resizeObserver.observe(this.#container);
+  }
+
+  #observeTheme() {
+    const syncTheme = () => {
+      const next = detectIsDarkTheme()
+        ? DARK_THEME_PALETTE
+        : LIGHT_THEME_PALETTE;
+      if (next !== this.#palette) {
+        this.#palette = next;
+        setAttributes(this.#negHatchBg, {
+          fill: rgbaCss(this.#palette.negativeFill),
+        });
+        setAttributes(this.#negHatchLine, {
+          stroke: detectIsDarkTheme()
+            ? "rgba(252, 165, 165, 0.55)"
+            : "rgba(220, 38, 38, 0.5)",
+        });
+        this.#scheduleRender();
+      }
+    };
+    this.#themeObserver = new MutationObserver(syncTheme);
+    this.#themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+    if (document.body) {
+      this.#themeObserver.observe(document.body, {
+        attributes: true,
+        attributeFilter: ["data-theme"],
+      });
+    }
+  }
+
+  #updateCursor() {
+    if (this.#activeDrag) {
+      if (this.#activeDrag.kind === "pan") this.#svg.style.cursor = "grabbing";
+      else if (this.#activeDrag.kind === "zoomBox")
+        this.#svg.style.cursor = "crosshair";
+      else this.#svg.style.cursor = "ew-resize";
+      return;
+    }
+    const mode = this.#state?.mode ?? "pan";
+    if (mode === "pan") this.#svg.style.cursor = "grab";
+    else if (mode === "tangent" || mode === "integral" || mode === "extremum") {
+      this.#svg.style.cursor = "crosshair";
+    }
+  }
+
+  #hitTestHandle(sx: number, sy: number): HandleTarget | null {
+    let best: HandleTarget | null = null;
+    let bestD = Number.POSITIVE_INFINITY;
+    for (const h of this.#handleTargets) {
+      const d = Math.hypot(sx - h.sx, sy - h.sy);
+      if (d <= h.radius && d < bestD) {
+        best = h;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  #findNearestSnap(sx: number, sy: number, thresholdPx: number): SnapHit | null {
+    if (!this.#state || !this.#compiled || thresholdPx <= 0) return null;
+    let hit: SnapHit | null = null;
+
+    if (this.#state.coordMode === "cartesian") {
+      const candidates = this.#compiled.real
+        .filter((e) => e.item.visible && e.fn)
+        .map((e) => ({
+          id: e.item.id,
+          evaluator: e.fn!,
+          color: e.item.color,
+          visible: e.item.visible,
+        }));
+      hit = findClosestSnapPoint(candidates, sx, sy, this.#transform, thresholdPx);
+    } else {
+      const candidates = this.#compiled.polar
+        .filter((e) => e.item.visible && e.fn)
+        .map((e) => ({
+          id: e.item.id,
+          color: e.item.color,
+          thetaMinRad: toRadians(e.item.thetaMin, this.#state!.angleUnit),
+          thetaMaxRad: toRadians(e.item.thetaMax, this.#state!.angleUnit),
+          fn: e.fn!,
+        }));
+      hit = findClosestPolarSnapPoint(
+        candidates,
+        sx,
+        sy,
+        this.#state.angleUnit,
+        this.#transform,
+        thresholdPx,
+      );
+    }
+
+    const pHit = findClosestParametricSnap(
+      this.#compiled.parametric,
+      sx,
+      sy,
+      this.#transform,
+      thresholdPx,
+    );
+    if (pHit && (!hit || pHit.distancePx < hit.distancePx)) {
+      hit = pHit;
+    }
+    return hit;
+  }
+
+  #attachEvents() {
+    const onPointerDown = (event: PointerEvent) => {
+      if (!this.#state || !this.#compiled) return;
+      const pos = mousePosition(this.#svg, event);
+      if (!pos) return;
+      this.#pointerScreen = { x: pos.x, y: pos.y };
+
+      // Middle mouse always pans
+      if (event.button === 1) {
+        event.preventDefault();
+        this.#svg.setPointerCapture(event.pointerId);
+        this.#activeDrag = {
+          kind: "pan",
+          pointerId: event.pointerId,
+          startX: pos.x,
+          startY: pos.y,
+          startTransform: { ...this.#transform },
+          moved: false,
+        };
+        this.#updateCursor();
+        return;
+      }
+
+      if (event.button !== 0) return;
+
+      // Shift + drag = box zoom
+      if (event.shiftKey) {
+        event.preventDefault();
+        this.#svg.setPointerCapture(event.pointerId);
+        this.#activeDrag = {
+          kind: "zoomBox",
+          pointerId: event.pointerId,
+          startX: pos.x,
+          startY: pos.y,
+          startTransform: { ...this.#transform },
+          moved: false,
+        };
+        const zoomPath = document.createElementNS(SVG_NS, "path") as SVGPathElement;
+        setAttributes(zoomPath, {
+          fill: "rgb(var(--color-secondary) / 0.12)",
+          stroke: "rgb(var(--color-secondary) / 0.7)",
+          "stroke-width": "1",
+          "stroke-dasharray": "4 3",
+          d: "",
+        });
+        this.#overlayGroup.appendChild(zoomPath);
+        this.#zoomRectEl = zoomPath;
+        this.#updateCursor();
+        return;
+      }
+
+      // Check draggable handles first in any mode
+      const handle = this.#hitTestHandle(pos.x, pos.y);
+      if (handle) {
+        event.preventDefault();
+        this.#svg.setPointerCapture(event.pointerId);
+        this.#activeDrag = {
+          kind: handle.kind,
+          pointerId: event.pointerId,
+          startX: pos.x,
+          startY: pos.y,
+          startTransform: { ...this.#transform },
+          itemId: handle.itemId,
+          functionId: handle.functionId,
+          moved: false,
+        };
+        this.#updateCursor();
+        return;
+      }
+
+      if (this.#state.mode === "pan") {
+        event.preventDefault();
+        this.#svg.setPointerCapture(event.pointerId);
+        this.#activeDrag = {
+          kind: "pan",
+          pointerId: event.pointerId,
+          startX: pos.x,
+          startY: pos.y,
+          startTransform: { ...this.#transform },
+          moved: false,
+        };
+        this.#updateCursor();
+        return;
+      }
+
+      // Interactive calculus tool placement
+      const snapRadius = Math.max(28, this.#state.snapping.thresholdPx * 1.4);
+      const hit = this.#findNearestSnap(pos.x, pos.y, snapRadius);
+      const world = screenToWorld(pos.x, pos.y, this.#transform);
+
+      if (this.#state.mode === "tangent") {
+        const isPolar = this.#state.coordMode === "polar";
+        if (isPolar) {
+          const validIds = new Set(
+            this.#compiled.polar.filter((e) => e.item.visible && e.fn).map((e) => e.item.id),
+          );
+          const targetId =
+            hit && validIds.has(hit.functionId)
+              ? hit.functionId
+              : Array.from(validIds)[0];
+          if (!targetId) return;
+          const polarPt =
+            hit && hit.theta !== undefined
+              ? hit.theta
+              : cartesianToPolar(world.x, world.y, this.#state.angleUnit).theta;
+          this.#callbacks.onAddOrSelectTangent?.(targetId, polarPt);
+        } else {
+          const validIds = new Set(
+            this.#compiled.real.filter((e) => e.item.visible && e.fn).map((e) => e.item.id),
+          );
+          const targetId =
+            hit && validIds.has(hit.functionId)
+              ? hit.functionId
+              : Array.from(validIds)[0];
+          if (!targetId) return;
+          const tx = hit && validIds.has(hit.functionId) ? hit.x : world.x;
+          this.#callbacks.onAddOrSelectTangent?.(targetId, tx);
+        }
+        return;
+      }
+
+      if (this.#state.mode === "integral") {
+        const isPolar = this.#state.coordMode === "polar";
+        if (isPolar) {
+          const validIds = new Set(
+            this.#compiled.polar.filter((e) => e.item.visible && e.fn).map((e) => e.item.id),
+          );
+          const targetId =
+            hit && validIds.has(hit.functionId)
+              ? hit.functionId
+              : Array.from(validIds)[0];
+          if (!targetId) return;
+          const startTheta =
+            hit && hit.theta !== undefined
+              ? hit.theta
+              : cartesianToPolar(world.x, world.y, this.#state.angleUnit).theta;
+          const defaultSpan = this.#state.angleUnit === "deg" ? 60 : Math.PI / 3;
+          this.#callbacks.onAddOrUpdateIntegral?.(
+            targetId,
+            startTheta,
+            startTheta + defaultSpan,
+          );
+        } else {
+          const validIds = new Set(
+            this.#compiled.real.filter((e) => e.item.visible && e.fn).map((e) => e.item.id),
+          );
+          const targetId =
+            hit && validIds.has(hit.functionId)
+              ? hit.functionId
+              : Array.from(validIds)[0];
+          if (!targetId) return;
+          const startX = hit && validIds.has(hit.functionId) ? hit.x : world.x;
+          const step = Math.max(0.5, niceGridUnit(68 / this.#transform.scaleX));
+          this.#callbacks.onAddOrUpdateIntegral?.(targetId, startX, startX + step * 2);
+        }
+        return;
+      }
+
+      if (this.#state.mode === "extremum") {
+        const isPolar = this.#state.coordMode === "polar";
+        const validIds = new Set(
+          (isPolar ? this.#compiled.polar : this.#compiled.real)
+            .filter((e) => e.item.visible && e.fn)
+            .map((e) => e.item.id),
+        );
+        const targetId =
+          hit && validIds.has(hit.functionId)
+            ? hit.functionId
+            : Array.from(validIds)[0];
+        if (!targetId) return;
+        this.#callbacks.onToggleExtremum?.(targetId);
+      }
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (!this.#state) return;
+      const pos = mousePosition(this.#svg, event);
+      if (!pos) return;
+      this.#pointerScreen = { x: pos.x, y: pos.y };
+
+      if (this.#activeDrag && this.#activeDrag.pointerId === event.pointerId) {
+        const dx = pos.x - this.#activeDrag.startX;
+        const dy = pos.y - this.#activeDrag.startY;
+        if (Math.hypot(dx, dy) > 2) this.#activeDrag.moved = true;
+
+        if (this.#activeDrag.kind === "pan") {
+          this.#transform = {
+            ...this.#activeDrag.startTransform,
+            offsetX: this.#activeDrag.startTransform.offsetX + dx,
+            offsetY: this.#activeDrag.startTransform.offsetY + dy,
+          };
+          if (this.#compiled?.contours.some((c) => c.item.visible)) {
+            this.#contourQuality = "interactive";
+            this.#scheduleContourSettle();
+          }
+          this.#scheduleRender();
+          return;
+        }
+
+        if (this.#activeDrag.kind === "zoomBox" && this.#zoomRectEl) {
+          const x0 = Math.min(this.#activeDrag.startX, pos.x);
+          const y0 = Math.min(this.#activeDrag.startY, pos.y);
+          const x1 = Math.max(this.#activeDrag.startX, pos.x);
+          const y1 = Math.max(this.#activeDrag.startY, pos.y);
+          this.#zoomRectEl.setAttribute(
+            "d",
+            `M${x0},${y0}L${x1},${y0}L${x1},${y1}L${x0},${y1}Z`,
+          );
+          return;
+        }
+
+        const world = screenToWorld(pos.x, pos.y, this.#transform);
+        if (this.#activeDrag.kind === "tangent" && this.#activeDrag.itemId) {
+          this.#callbacks.onUpdateTangent?.(this.#activeDrag.itemId, world.x);
+          return;
+        }
+        if (this.#activeDrag.kind === "polarTangent" && this.#activeDrag.itemId) {
+          const p = cartesianToPolar(world.x, world.y, this.#state.angleUnit);
+          this.#callbacks.onUpdateTangent?.(this.#activeDrag.itemId, p.theta);
+          return;
+        }
+        if (
+          (this.#activeDrag.kind === "integralA" ||
+            this.#activeDrag.kind === "integralB") &&
+          this.#activeDrag.itemId &&
+          this.#activeDrag.functionId
+        ) {
+          const ig = this.#state.integrals.find((it) => it.id === this.#activeDrag!.itemId);
+          if (ig) {
+            const nextA = this.#activeDrag.kind === "integralA" ? world.x : ig.a;
+            const nextB = this.#activeDrag.kind === "integralB" ? world.x : ig.b;
+            this.#callbacks.onAddOrUpdateIntegral?.(
+              ig.functionId,
+              nextA,
+              nextB,
+              ig.id,
+            );
+          }
+          return;
+        }
+        if (
+          (this.#activeDrag.kind === "polarIntegralA" ||
+            this.#activeDrag.kind === "polarIntegralB") &&
+          this.#activeDrag.itemId &&
+          this.#activeDrag.functionId
+        ) {
+          const ig = this.#state.polarIntegrals.find(
+            (it) => it.id === this.#activeDrag!.itemId,
+          );
+          if (ig) {
+            const p = cartesianToPolar(world.x, world.y, this.#state.angleUnit);
+            const nextA =
+              this.#activeDrag.kind === "polarIntegralA" ? p.theta : ig.a;
+            const nextB =
+              this.#activeDrag.kind === "polarIntegralB" ? p.theta : ig.b;
+            this.#callbacks.onAddOrUpdateIntegral?.(
+              ig.functionId,
+              nextA,
+              nextB,
+              ig.id,
+            );
+          }
+          return;
+        }
+      }
+
+      // Hover cursor feedback over draggable handles
+      if (!this.#activeDrag) {
+        const handle = this.#hitTestHandle(pos.x, pos.y);
+        if (handle) this.#svg.style.cursor = "ew-resize";
+        else this.#updateCursor();
+      }
+
+      this.#renderCrosshair();
+    };
+
+    const endDrag = (event: PointerEvent) => {
+      if (!this.#activeDrag || this.#activeDrag.pointerId !== event.pointerId) {
+        return;
+      }
+      const drag = this.#activeDrag;
+      this.#activeDrag = null;
+      if (this.#svg.hasPointerCapture(event.pointerId)) {
+        this.#svg.releasePointerCapture(event.pointerId);
+      }
+      if (drag.kind === "zoomBox") {
+        const pos = mousePosition(this.#svg, event);
+        this.#zoomRectEl?.remove();
+        this.#zoomRectEl = null;
+        if (
+          pos &&
+          Math.abs(pos.x - drag.startX) > 12 &&
+          Math.abs(pos.y - drag.startY) > 12
+        ) {
+          const w0 = screenToWorld(
+            Math.min(drag.startX, pos.x),
+            Math.min(drag.startY, pos.y),
+            this.#transform,
+          );
+          const w1 = screenToWorld(
+            Math.max(drag.startX, pos.x),
+            Math.max(drag.startY, pos.y),
+            this.#transform,
+          );
+          const spanX = Math.max(1e-6, w1.x - w0.x);
+          const spanY = Math.max(1e-6, w0.y - w1.y);
+          this.#resetContourSettle();
+          this.#transform = {
+            scaleX: Math.min(1e6, Math.max(2, this.#width / spanX)),
+            scaleY: Math.min(1e6, Math.max(2, this.#height / spanY)),
+            offsetX: -w0.x * (this.#width / spanX),
+            offsetY: w0.y * (this.#height / spanY),
+          };
+          this.#callbacks.onViewChange?.({ ...this.#transform });
+          this.#scheduleRender();
+        }
+      } else if (drag.kind === "pan" && drag.moved) {
+        this.#callbacks.onViewChange?.({ ...this.#transform });
+      }
+      this.#updateCursor();
+    };
+
+    const onPointerLeave = () => {
+      if (this.#activeDrag) return;
+      this.#pointerScreen = null;
+      this.#lastSnap = null;
+      clearGroup(this.#crosshairGroup);
+    };
+
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const pos = mousePosition(this.#svg, event);
+      if (!pos) return;
+      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+      this.#transform = zoomAtPoint(this.#transform, pos.x, pos.y, factor);
+      if (this.#compiled?.contours.some((c) => c.item.visible)) {
+        this.#contourQuality = "interactive";
+        this.#scheduleContourSettle();
+      }
+      this.#callbacks.onViewChange?.({ ...this.#transform });
+      this.#scheduleRender();
+    };
+
+    this.#eventListeners.storeEventListener("pointerdown", this.#svg, onPointerDown);
+    this.#eventListeners.storeEventListener("pointermove", this.#svg, onPointerMove);
+    this.#eventListeners.storeEventListener("pointerup", this.#svg, endDrag);
+    this.#eventListeners.storeEventListener("pointercancel", this.#svg, endDrag);
+    this.#eventListeners.storeEventListener("pointerleave", this.#svg, onPointerLeave);
+    this.#eventListeners.storeEventListener("wheel", this.#svg, onWheel);
+  }
+
+  #resetContourSettle() {
+    if (this.#contourSettleTimer !== null) {
+      clearTimeout(this.#contourSettleTimer);
+      this.#contourSettleTimer = null;
+    }
+    this.#contourQuality = "high";
+  }
+
+  #scheduleContourSettle() {
+    if (this.#contourSettleTimer !== null) {
+      clearTimeout(this.#contourSettleTimer);
+    }
+    this.#contourSettleTimer = setTimeout(() => {
+      this.#contourSettleTimer = null;
+      this.#contourQuality = "high";
+      if (this.#compiled?.contours.some((c) => c.item.visible)) {
+        this.#render();
+        this.#callbacks.onViewChange?.({ ...this.#transform });
+      }
+    }, 110);
+  }
+
+  #scheduleRender() {
+    if (this.#rafPending !== null) return;
+    this.#rafPending = requestAnimationFrame(() => {
+      this.#rafPending = null;
+      this.#render();
+    });
+  }
+
+  #render() {
+    if (!this.#state || !this.#compiled) return;
+    this.#handleTargets = [];
+
+    clearGroup(this.#gridGroup);
+    clearGroup(this.#axisGroup);
+    clearGroup(this.#integralGroup);
+    clearGroup(this.#contourGroup);
+    clearGroup(this.#quiverGroup);
+    clearGroup(this.#curveGroup);
+    clearGroup(this.#tangentGroup);
+    clearGroup(this.#criticalGroup);
+    clearGroup(this.#handleGroup);
+
+    if (this.#state.coordMode === "polar") {
+      this.#renderPolarGridAndAxes();
+    } else {
+      this.#renderCartesianGridAndAxes();
+    }
+
+    this.#renderIntegrals();
+    this.#renderContours();
+    this.#renderQuivers();
+    this.#renderCurves();
+    this.#renderTangents();
+    this.#renderCriticalPoints();
+    this.#renderCrosshair();
+  }
+
+  #renderCartesianGridAndAxes() {
+    if (!this.#state) return;
+    const { majorX, majorY, ticks } = computeAxisTicks(
+      this.#transform,
+      this.#width,
+      this.#height,
+      this.#state.axisLayout,
+      72,
+    );
+    const bounds = getWorldBounds(this.#transform, this.#width, this.#height);
+    const minorColor = rgbaCss(this.#palette.minorGrid);
+    const majorColor = rgbaCss(this.#palette.majorGrid);
+    const axisColor = rgbaCss(this.#palette.axis);
+    const tickColor = rgbaCss(this.#palette.tickMark);
+    const labelColor = rgbaCss(this.#palette.labelText);
+    const labelBg = rgbaCss(this.#palette.labelBg);
+
+    if (this.#state.showMinorGrid) {
+      const subX = getGeoGebraSubdivisions(majorX);
+      const subY = getGeoGebraSubdivisions(majorY);
+      const stepX = majorX / subX;
+      const stepY = majorY / subY;
+      const minorParts: string[] = [];
+
+      const x0 = Math.ceil(bounds.xMin / stepX) * stepX;
+      const xCount = Math.min(260, Math.floor((bounds.xMax - x0) / stepX) + 1);
+      for (let i = 0; i < xCount; i++) {
+        const wx = x0 + i * stepX;
+        const sx = wx * this.#transform.scaleX + this.#transform.offsetX;
+        if (sx < 0 || sx > this.#width) continue;
+        minorParts.push(`M${sx.toFixed(1)},0L${sx.toFixed(1)},${this.#height}`);
+      }
+
+      const y0 = Math.ceil(bounds.yMin / stepY) * stepY;
+      const yCount = Math.min(260, Math.floor((bounds.yMax - y0) / stepY) + 1);
+      for (let i = 0; i < yCount; i++) {
+        const wy = y0 + i * stepY;
+        const sy = this.#transform.offsetY - wy * this.#transform.scaleY;
+        if (sy < 0 || sy > this.#height) continue;
+        minorParts.push(`M0,${sy.toFixed(1)}L${this.#width},${sy.toFixed(1)}`);
+      }
+
+      if (minorParts.length > 0) {
+        addChildElement(this.#gridGroup, "path", {
+          d: minorParts.join(""),
+          stroke: minorColor,
+          "stroke-width": "0.8",
+        });
+      }
+    }
+
+    // Major grid
+    const majorParts: string[] = [];
+    const mx0 = Math.ceil(bounds.xMin / majorX) * majorX;
+    const mxCount = Math.min(100, Math.floor((bounds.xMax - mx0) / majorX) + 1);
+    for (let i = 0; i < mxCount; i++) {
+      const wx = mx0 + i * majorX;
+      const sx = wx * this.#transform.scaleX + this.#transform.offsetX;
+      if (sx < 0 || sx > this.#width) continue;
+      majorParts.push(`M${sx.toFixed(1)},0L${sx.toFixed(1)},${this.#height}`);
+    }
+    const my0 = Math.ceil(bounds.yMin / majorY) * majorY;
+    const myCount = Math.min(100, Math.floor((bounds.yMax - my0) / majorY) + 1);
+    for (let i = 0; i < myCount; i++) {
+      const wy = my0 + i * majorY;
+      const sy = this.#transform.offsetY - wy * this.#transform.scaleY;
+      if (sy < 0 || sy > this.#height) continue;
+      majorParts.push(`M0,${sy.toFixed(1)}L${this.#width},${sy.toFixed(1)}`);
+    }
+    if (majorParts.length > 0) {
+      addChildElement(this.#gridGroup, "path", {
+        d: majorParts.join(""),
+        stroke: majorColor,
+        "stroke-width": "1.1",
+      });
+    }
+
+    // Main Axes
+    if (this.#state.axisLayout === "border") {
+      addChildElement(this.#axisGroup, "rect", {
+        x: "0.5",
+        y: "0.5",
+        width: `${Math.max(1, this.#width - 1)}`,
+        height: `${Math.max(1, this.#height - 1)}`,
+        fill: "none",
+        stroke: rgbaCss(this.#palette.borderLine),
+        "stroke-width": "1.2",
+      });
+    } else {
+      const ox = this.#transform.offsetX;
+      const oy = this.#transform.offsetY;
+      if (oy >= 0 && oy <= this.#height) {
+        addChildElement(this.#axisGroup, "line", {
+          x1: "0",
+          y1: oy.toFixed(1),
+          x2: `${this.#width}`,
+          y2: oy.toFixed(1),
+          stroke: axisColor,
+          "stroke-width": "1.4",
+        });
+      }
+      if (ox >= 0 && ox <= this.#width) {
+        addChildElement(this.#axisGroup, "line", {
+          x1: ox.toFixed(1),
+          y1: "0",
+          x2: ox.toFixed(1),
+          y2: `${this.#height}`,
+          stroke: axisColor,
+          "stroke-width": "1.4",
+        });
+      }
+    }
+
+    // Tick marks + labels
+    const tickParts: string[] = [];
+    for (const tk of ticks) {
+      tickParts.push(
+        `M${tk.tickX1.toFixed(1)},${tk.tickY1.toFixed(1)}L${tk.tickX2.toFixed(1)},${tk.tickY2.toFixed(1)}`,
+      );
+      drawCallout(
+        this.#axisGroup,
+        tk.text,
+        tk.x,
+        tk.y,
+        tk.alignX,
+        tk.alignY,
+        labelColor,
+        labelBg,
+        10.5,
+      );
+    }
+    if (tickParts.length > 0) {
+      addChildElement(this.#axisGroup, "path", {
+        d: tickParts.join(""),
+        stroke: tickColor,
+        "stroke-width": "1.1",
+      });
+    }
+
+    // Origin label when cross axes are in view
+    if (
+      this.#state.axisLayout === "cross" &&
+      this.#transform.offsetX > 22 &&
+      this.#transform.offsetX < this.#width - 12 &&
+      this.#transform.offsetY > 12 &&
+      this.#transform.offsetY < this.#height - 22
+    ) {
+      drawCallout(
+        this.#axisGroup,
+        "0",
+        this.#transform.offsetX - 6,
+        this.#transform.offsetY + 6,
+        "right",
+        "top",
+        labelColor,
+        labelBg,
+        10.5,
+      );
+    }
+  }
+
+  #renderPolarGridAndAxes() {
+    if (!this.#state) return;
+    const scaleAvg = Math.sqrt(this.#transform.scaleX * this.#transform.scaleY);
+    const majorR = niceGridUnit(72 / scaleAvg);
+    const subDiv = getGeoGebraSubdivisions(majorR);
+    const minorR = majorR / subDiv;
+    const origin = worldToScreen(0, 0, this.#transform);
+
+    const corners = [
+      screenToWorld(0, 0, this.#transform),
+      screenToWorld(this.#width, 0, this.#transform),
+      screenToWorld(this.#width, this.#height, this.#transform),
+      screenToWorld(0, this.#height, this.#transform),
+    ];
+    const maxR = Math.max(...corners.map((c) => Math.hypot(c.x, c.y)));
+    let minR = 0;
+    if (
+      origin.x < 0 ||
+      origin.x > this.#width ||
+      origin.y < 0 ||
+      origin.y > this.#height
+    ) {
+      const cx = Math.max(0, Math.min(this.#width, origin.x));
+      const cy = Math.max(0, Math.min(this.#height, origin.y));
+      const w = screenToWorld(cx, cy, this.#transform);
+      minR = Math.hypot(w.x, w.y);
+    }
+
+    const minorColor = rgbaCss(this.#palette.minorGrid);
+    const majorColor = rgbaCss(this.#palette.majorGrid);
+    const axisColor = rgbaCss(this.#palette.axis);
+
+    const clippedGrid = createCleanGroup(this.#gridGroup);
+    setAttributes(clippedGrid, { "clip-path": `url(#${this.#clipId})` });
+
+    // Minor concentric circles + 15° spokes
+    if (this.#state.showMinorGrid) {
+      const startMinor = Math.max(1, Math.floor(minR / minorR));
+      const endMinor = Math.min(startMinor + 120, Math.ceil(maxR / minorR));
+      for (let k = startMinor; k <= endMinor; k++) {
+        if (k % subDiv === 0) continue;
+        const r = k * minorR;
+        addChildElement(clippedGrid, "ellipse", {
+          cx: origin.x.toFixed(1),
+          cy: origin.y.toFixed(1),
+          rx: (r * this.#transform.scaleX).toFixed(1),
+          ry: (r * this.#transform.scaleY).toFixed(1),
+          fill: "none",
+          stroke: minorColor,
+          "stroke-width": "0.8",
+        });
+      }
+
+      const minorSpokes: string[] = [];
+      for (let deg = 15; deg < 360; deg += 30) {
+        const rad = (deg * Math.PI) / 180;
+        const p = worldToScreen(
+          Math.cos(rad) * maxR * 1.15,
+          Math.sin(rad) * maxR * 1.15,
+          this.#transform,
+        );
+        minorSpokes.push(
+          `M${origin.x.toFixed(1)},${origin.y.toFixed(1)}L${p.x.toFixed(1)},${p.y.toFixed(1)}`,
+        );
+      }
+      addChildElement(clippedGrid, "path", {
+        d: minorSpokes.join(""),
+        stroke: minorColor,
+        "stroke-width": "0.8",
+      });
+    }
+
+    // Major concentric circles + 30° spokes
+    const startMajor = Math.max(1, Math.floor(minR / majorR));
+    const endMajor = Math.min(startMajor + 60, Math.ceil(maxR / majorR));
+    for (let k = startMajor; k <= endMajor; k++) {
+      const r = k * majorR;
+      addChildElement(clippedGrid, "ellipse", {
+        cx: origin.x.toFixed(1),
+        cy: origin.y.toFixed(1),
+        rx: (r * this.#transform.scaleX).toFixed(1),
+        ry: (r * this.#transform.scaleY).toFixed(1),
+        fill: "none",
+        stroke: majorColor,
+        "stroke-width": "1.05",
+      });
+    }
+
+    const majorSpokes: string[] = [];
+    for (let deg = 0; deg < 360; deg += 30) {
+      if (deg === 0 || deg === 90 || deg === 180 || deg === 270) continue;
+      const rad = (deg * Math.PI) / 180;
+      const p = worldToScreen(
+        Math.cos(rad) * maxR * 1.15,
+        Math.sin(rad) * maxR * 1.15,
+        this.#transform,
+      );
+      majorSpokes.push(
+        `M${origin.x.toFixed(1)},${origin.y.toFixed(1)}L${p.x.toFixed(1)},${p.y.toFixed(1)}`,
+      );
+    }
+    addChildElement(clippedGrid, "path", {
+      d: majorSpokes.join(""),
+      stroke: majorColor,
+      "stroke-width": "1.0",
+    });
+
+    // Principal horizontal & vertical rays (stronger in cross mode, muted in border mode)
+    const principalStroke =
+      this.#state.axisLayout === "border" ? majorColor : axisColor;
+    if (origin.y >= 0 && origin.y <= this.#height) {
+      addChildElement(this.#axisGroup, "line", {
+        x1: "0",
+        y1: origin.y.toFixed(1),
+        x2: `${this.#width}`,
+        y2: origin.y.toFixed(1),
+        stroke: principalStroke,
+        "stroke-width": this.#state.axisLayout === "border" ? "1.1" : "1.35",
+      });
+    }
+    if (origin.x >= 0 && origin.x <= this.#width) {
+      addChildElement(this.#axisGroup, "line", {
+        x1: origin.x.toFixed(1),
+        y1: "0",
+        x2: origin.x.toFixed(1),
+        y2: `${this.#height}`,
+        stroke: principalStroke,
+        "stroke-width": this.#state.axisLayout === "border" ? "1.1" : "1.35",
+      });
+    }
+
+    if (this.#state.axisLayout === "border") {
+      addChildElement(this.#axisGroup, "rect", {
+        x: "0.5",
+        y: "0.5",
+        width: `${Math.max(1, this.#width - 1)}`,
+        height: `${Math.max(1, this.#height - 1)}`,
+        fill: "none",
+        stroke: rgbaCss(this.#palette.borderLine),
+        "stroke-width": "1.2",
+      });
+    }
+
+    const tickLabels = computePolarTicks(
+      this.#transform,
+      this.#width,
+      this.#height,
+      this.#state.angleUnit,
+      this.#palette,
+    );
+    for (const lb of tickLabels) {
+      drawCallout(
+        this.#axisGroup,
+        lb.text,
+        lb.x,
+        lb.y,
+        lb.alignX,
+        lb.alignY,
+        rgbaCss(lb.color),
+        rgbaCss(lb.bg),
+        lb.fontSizePx ?? 10.5,
+      );
+    }
+  }
+
+  #renderContours() {
+    if (!this.#compiled) return;
+    for (const entry of this.#compiled.contours) {
+      if (!entry.item.visible || !entry.fn) continue;
+      const batches = buildColoredContourBatches(
+        entry.fn,
+        this.#transform,
+        this.#width,
+        this.#height,
+        entry.item.levels,
+        entry.item.lineWidth,
+        entry.item.color,
+        entry.item.useColormap,
+        entry.item.rampId,
+        this.#contourQuality,
+      );
+      for (const b of batches) {
+        addChildElement(this.#contourGroup, "path", {
+          d: b.d,
+          fill: "none",
+          stroke: b.stroke,
+          "stroke-width": b.strokeWidth.toFixed(2),
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        });
+      }
+    }
+  }
+
+  #renderQuivers() {
+    if (!this.#compiled) return;
+    for (const entry of this.#compiled.quivers) {
+      if (!entry.item.visible || !entry.pFn || !entry.qFn) continue;
+      const batches = buildColoredQuiverBatches(
+        entry.pFn,
+        entry.qFn,
+        this.#transform,
+        this.#width,
+        this.#height,
+        entry.item.density,
+        entry.item.scale,
+        entry.item.color,
+        entry.item.colorByMagnitude,
+        entry.item.rampId,
+      );
+      for (const b of batches) {
+        addChildElement(this.#quiverGroup, "path", {
+          d: b.d,
+          fill: "none",
+          stroke: b.stroke,
+          "stroke-width": "1.35",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        });
+      }
+    }
+  }
+
+  #renderCurves() {
+    if (!this.#state || !this.#compiled) return;
+
+    if (this.#state.coordMode === "cartesian") {
+      for (const entry of this.#compiled.real) {
+        if (!entry.item.visible || !entry.fn) continue;
+        const segs = sampleRealFunction(
+          entry.fn,
+          this.#transform,
+          this.#width,
+          this.#height,
+          hexToRgba(entry.item.color, 1),
+          1.2,
+          1.5,
+        );
+        const d = segmentsToPathData(segs);
+        if (d) {
+          addChildElement(this.#curveGroup, "path", {
+            d,
+            fill: "none",
+            stroke: entry.item.color,
+            "stroke-width": "2.2",
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+          });
+        }
+      }
+    } else {
+      for (const entry of this.#compiled.polar) {
+        if (!entry.item.visible || !entry.fn) continue;
+        const t0 = toRadians(entry.item.thetaMin, this.#state.angleUnit);
+        const t1 = toRadians(entry.item.thetaMax, this.#state.angleUnit);
+        const segs = samplePolarCurve(
+          entry.fn,
+          t0,
+          t1,
+          this.#transform,
+          this.#width,
+          this.#height,
+          hexToRgba(entry.item.color, 1),
+          1.2,
+        );
+        const d = segmentsToPathData(segs);
+        if (d) {
+          addChildElement(this.#curveGroup, "path", {
+            d,
+            fill: "none",
+            stroke: entry.item.color,
+            "stroke-width": "2.2",
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+          });
+        }
+      }
+    }
+
+    // Parametric curves render in both Cartesian and Polar views
+    for (const entry of this.#compiled.parametric) {
+      if (!entry.item.visible || !entry.xFn || !entry.yFn) continue;
+      const segs = sampleParametricCurve(
+        entry.xFn,
+        entry.yFn,
+        entry.item.tMin,
+        entry.item.tMax,
+        entry.item.samples,
+        this.#transform,
+        hexToRgba(entry.item.color, 1),
+        1.2,
+      );
+      const d = segmentsToPathData(segs);
+      if (d) {
+        addChildElement(this.#curveGroup, "path", {
+          d,
+          fill: "none",
+          stroke: entry.item.color,
+          "stroke-width": "2.2",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        });
+      }
+    }
+  }
+
+  #renderIntegrals() {
+    if (!this.#state || !this.#compiled) return;
+    const posFill = rgbaCss(this.#palette.positiveFill);
+    const labelBg = rgbaCss(this.#palette.labelBg);
+    const labelColor = rgbaCss(this.#palette.labelText);
+
+    if (this.#state.coordMode === "cartesian") {
+      const fnMap = new Map(this.#compiled.real.map((e) => [e.item.id, e]));
+      for (const ig of this.#state.integrals) {
+        if (!ig.enabled) continue;
+        const entry = fnMap.get(ig.functionId);
+        if (!entry?.fn || !entry.item.visible) continue;
+
+        const tris = buildIntegralFillTriangles(
+          entry.fn,
+          ig.a,
+          ig.b,
+          this.#transform,
+          this.#palette.positiveFill,
+          this.#palette.negativeFill,
+          180,
+          this.#height,
+        );
+        const posTris: FillTriangleVertex[] = [];
+        const negTris: FillTriangleVertex[] = [];
+        for (let i = 0; i + 2 < tris.length; i += 3) {
+          if (tris[i].sign >= 0) posTris.push(tris[i], tris[i + 1], tris[i + 2]);
+          else negTris.push(tris[i], tris[i + 1], tris[i + 2]);
+        }
+
+        const posD = trianglesToPathData(posTris);
+        if (posD) {
+          addChildElement(this.#integralGroup, "path", {
+            d: posD,
+            fill: posFill,
+            stroke: "none",
+          });
+        }
+        const negD = trianglesToPathData(negTris);
+        if (negD) {
+          addChildElement(this.#integralGroup, "path", {
+            d: negD,
+            fill: `url(#${this.#negHatchId})`,
+            stroke: "none",
+          });
+        }
+
+        // Vertical boundary lines + draggable handles on x-axis
+        for (const which of ["a", "b"] as const) {
+          const boundX = which === "a" ? ig.a : ig.b;
+          const boundY = entry.fn(boundX);
+          const pAxis = worldToScreen(boundX, 0, this.#transform);
+          if (Number.isFinite(boundY)) {
+            const pCurve = worldToScreen(boundX, boundY, this.#transform);
+            addChildElement(this.#integralGroup, "line", {
+              x1: pAxis.x.toFixed(1),
+              y1: pAxis.y.toFixed(1),
+              x2: pCurve.x.toFixed(1),
+              y2: pCurve.y.toFixed(1),
+              stroke: entry.item.color,
+              "stroke-width": "1.6",
+              "stroke-dasharray": "4 3",
+            });
+          }
+
+          drawMarkerShape(
+            this.#handleGroup,
+            "circle",
+            pAxis.x,
+            pAxis.y,
+            6.5,
+            entry.item.color,
+            "#ffffff",
+            2,
+          );
+          drawCallout(
+            this.#handleGroup,
+            `${which}=${formatValue(boundX, 2)}`,
+            pAxis.x,
+            pAxis.y + (which === "a" ? 11 : 25),
+            "center",
+            "top",
+            labelColor,
+            labelBg,
+            10,
+            entry.item.color,
+          );
+          this.#handleTargets.push({
+            kind: which === "a" ? "integralA" : "integralB",
+            itemId: ig.id,
+            functionId: ig.functionId,
+            sx: pAxis.x,
+            sy: pAxis.y,
+            radius: 14,
+          });
+        }
+
+        // Compact integral value badge at midpoint
+        const res = computeDefiniteIntegral(entry.fn, ig.a, ig.b);
+        const midX = (ig.a + ig.b) * 0.5;
+        const midY = entry.fn(midX);
+        const labelPos = worldToScreen(
+          midX,
+          Number.isFinite(midY) ? midY * 0.5 : 0,
+          this.#transform,
+        );
+        const summaryText = res.valid
+          ? `∫=${formatValue(res.signed ?? 0, 3)}`
+          : (res.warning ?? "Invalid");
+        drawCallout(
+          this.#handleGroup,
+          summaryText,
+          labelPos.x,
+          labelPos.y,
+          "center",
+          "middle",
+          labelColor,
+          labelBg,
+          10.5,
+          entry.item.color,
+        );
+      }
+      return;
+    }
+
+    // Polar sector area integrals
+    const fnMap = new Map(this.#compiled.polar.map((e) => [e.item.id, e]));
+    for (const ig of this.#state.polarIntegrals) {
+      if (!ig.enabled) continue;
+      const entry = fnMap.get(ig.functionId);
+      if (!entry?.fn || !entry.item.visible) continue;
+
+      const tris = buildPolarSectorTriangles(
+        entry.fn,
+        ig.a,
+        ig.b,
+        this.#state.angleUnit,
+        this.#transform,
+        this.#palette.positiveFill,
+        this.#palette.negativeFill,
+        this.#width,
+        this.#height,
+      );
+      const posTris: FillTriangleVertex[] = [];
+      const negTris: FillTriangleVertex[] = [];
+      for (let i = 0; i + 2 < tris.length; i += 3) {
+        if (tris[i].sign >= 0) posTris.push(tris[i], tris[i + 1], tris[i + 2]);
+        else negTris.push(tris[i], tris[i + 1], tris[i + 2]);
+      }
+      const posD = trianglesToPathData(posTris);
+      if (posD) {
+        addChildElement(this.#integralGroup, "path", {
+          d: posD,
+          fill: posFill,
+          stroke: "none",
+        });
+      }
+      const negD = trianglesToPathData(negTris);
+      if (negD) {
+        addChildElement(this.#integralGroup, "path", {
+          d: negD,
+          fill: `url(#${this.#negHatchId})`,
+          stroke: "none",
+        });
+      }
+
+      const origin = worldToScreen(0, 0, this.#transform);
+      for (const which of ["a", "b"] as const) {
+        const theta = which === "a" ? ig.a : ig.b;
+        const thetaRad = toRadians(theta, this.#state.angleUnit);
+        const r = entry.fn(thetaRad);
+        const pt = Number.isFinite(r)
+          ? polarToCartesian(r, theta, this.#state.angleUnit)
+          : polarToCartesian(2, theta, this.#state.angleUnit);
+        const pEnd = worldToScreen(pt.x, pt.y, this.#transform);
+        addChildElement(this.#integralGroup, "line", {
+          x1: origin.x.toFixed(1),
+          y1: origin.y.toFixed(1),
+          x2: pEnd.x.toFixed(1),
+          y2: pEnd.y.toFixed(1),
+          stroke: entry.item.color,
+          "stroke-width": "1.6",
+          "stroke-dasharray": "4 3",
+        });
+        drawMarkerShape(
+          this.#handleGroup,
+          "circle",
+          pEnd.x,
+          pEnd.y,
+          6.5,
+          entry.item.color,
+          "#ffffff",
+          2,
+        );
+        drawCallout(
+          this.#handleGroup,
+          `θ${which}=${formatAngle(theta, this.#state.angleUnit)}`,
+          pEnd.x,
+          pEnd.y - 10,
+          "center",
+          "bottom",
+          labelColor,
+          labelBg,
+          10,
+          entry.item.color,
+        );
+        this.#handleTargets.push({
+          kind: which === "a" ? "polarIntegralA" : "polarIntegralB",
+          itemId: ig.id,
+          functionId: ig.functionId,
+          sx: pEnd.x,
+          sy: pEnd.y,
+          radius: 14,
+        });
+      }
+    }
+  }
+
+  #renderTangents() {
+    if (!this.#state || !this.#compiled) return;
+    const bounds = getWorldBounds(this.#transform, this.#width, this.#height);
+    const labelBg = rgbaCss(this.#palette.labelBg);
+    const labelColor = rgbaCss(this.#palette.labelText);
+
+    if (this.#state.coordMode === "cartesian") {
+      const fnMap = new Map(this.#compiled.real.map((e) => [e.item.id, e]));
+      for (const tg of this.#state.tangents) {
+        if (!tg.enabled) continue;
+        const entry = fnMap.get(tg.functionId);
+        if (!entry?.fn || !entry.item.visible) continue;
+
+        const deriv = computeDerivative(entry.fn, tg.x);
+        if (deriv.y === null) continue;
+        const pt = worldToScreen(tg.x, deriv.y, this.#transform);
+
+        if (tg.showLine && deriv.differentiable && deriv.slope !== null) {
+          const x1 = bounds.xMin;
+          const x2 = bounds.xMax;
+          const y1 = deriv.y + deriv.slope * (x1 - tg.x);
+          const y2 = deriv.y + deriv.slope * (x2 - tg.x);
+          const p1 = worldToScreen(x1, y1, this.#transform);
+          const p2 = worldToScreen(x2, y2, this.#transform);
+          addChildElement(this.#tangentGroup, "line", {
+            x1: p1.x.toFixed(1),
+            y1: p1.y.toFixed(1),
+            x2: p2.x.toFixed(1),
+            y2: p2.y.toFixed(1),
+            stroke: entry.item.color,
+            "stroke-width": "1.6",
+            "stroke-dasharray": "6 4",
+            opacity: "0.9",
+          });
+        }
+
+        drawMarkerShape(
+          this.#handleGroup,
+          "circle",
+          pt.x,
+          pt.y,
+          6.5,
+          entry.item.color,
+          "#ffffff",
+          2,
+        );
+        this.#handleTargets.push({
+          kind: "tangent",
+          itemId: tg.id,
+          functionId: tg.functionId,
+          sx: pt.x,
+          sy: pt.y,
+          radius: 15,
+        });
+
+        const parts: string[] = [];
+        if (tg.showCoords) {
+          parts.push(`(${formatValue(tg.x, 2)}, ${formatValue(deriv.y, 2)})`);
+        }
+        if (tg.showDerivative) {
+          if (deriv.differentiable && deriv.slope !== null) {
+            parts.push(`m=${formatValue(deriv.slope, 3)}`);
+          } else {
+            parts.push(deriv.reason ?? "Non-diff");
+          }
+        }
+        if (parts.length > 0) {
+          drawCallout(
+            this.#handleGroup,
+            parts.join(" · "),
+            pt.x + 10,
+            pt.y - 10,
+            "left",
+            "bottom",
+            labelColor,
+            labelBg,
+            10.5,
+            entry.item.color,
+          );
+        }
+      }
+      return;
+    }
+
+    // Polar tangents
+    const fnMap = new Map(this.#compiled.polar.map((e) => [e.item.id, e]));
+    for (const tg of this.#state.polarTangents) {
+      if (!tg.enabled) continue;
+      const entry = fnMap.get(tg.functionId);
+      if (!entry?.fn || !entry.item.visible) continue;
+
+      const deriv = computePolarDerivative(
+        entry.fn,
+        tg.theta,
+        this.#state.angleUnit,
+      );
+      if (deriv.x === null || deriv.y === null || deriv.r === null) continue;
+      const pt = worldToScreen(deriv.x, deriv.y, this.#transform);
+
+      if (tg.showLine && deriv.differentiable) {
+        const span = Math.max(bounds.xMax - bounds.xMin, bounds.yMax - bounds.yMin);
+        if (deriv.vertical) {
+          const p1 = worldToScreen(deriv.x, bounds.yMin, this.#transform);
+          const p2 = worldToScreen(deriv.x, bounds.yMax, this.#transform);
+          addChildElement(this.#tangentGroup, "line", {
+            x1: p1.x.toFixed(1),
+            y1: p1.y.toFixed(1),
+            x2: p2.x.toFixed(1),
+            y2: p2.y.toFixed(1),
+            stroke: entry.item.color,
+            "stroke-width": "1.6",
+            "stroke-dasharray": "6 4",
+          });
+        } else if (deriv.slope !== null) {
+          const dx = span * 0.6;
+          const p1 = worldToScreen(deriv.x - dx, deriv.y - deriv.slope * dx, this.#transform);
+          const p2 = worldToScreen(deriv.x + dx, deriv.y + deriv.slope * dx, this.#transform);
+          addChildElement(this.#tangentGroup, "line", {
+            x1: p1.x.toFixed(1),
+            y1: p1.y.toFixed(1),
+            x2: p2.x.toFixed(1),
+            y2: p2.y.toFixed(1),
+            stroke: entry.item.color,
+            "stroke-width": "1.6",
+            "stroke-dasharray": "6 4",
+          });
+        }
+      }
+
+      drawMarkerShape(
+        this.#handleGroup,
+        "circle",
+        pt.x,
+        pt.y,
+        6.5,
+        entry.item.color,
+        "#ffffff",
+        2,
+      );
+      this.#handleTargets.push({
+        kind: "polarTangent",
+        itemId: tg.id,
+        functionId: tg.functionId,
+        sx: pt.x,
+        sy: pt.y,
+        radius: 15,
+      });
+
+      const parts: string[] = [];
+      if (tg.showCoords) {
+        parts.push(
+          `r=${formatValue(deriv.r, 2)}, θ=${formatAngle(tg.theta, this.#state.angleUnit)}`,
+        );
+      }
+      if (tg.showDerivative) {
+        if (!deriv.differentiable) {
+          parts.push(deriv.reason ?? "Non-diff");
+        } else if (deriv.vertical) {
+          parts.push("vertical");
+        } else if (deriv.slope !== null) {
+          parts.push(`dy/dx=${formatValue(deriv.slope, 3)}`);
+        }
+      }
+      if (parts.length > 0) {
+        drawCallout(
+          this.#handleGroup,
+          parts.join(" · "),
+          pt.x + 10,
+          pt.y - 10,
+          "left",
+          "bottom",
+          labelColor,
+          labelBg,
+          10.5,
+          entry.item.color,
+        );
+      }
+    }
+  }
+
+  #renderCriticalPoints() {
+    if (!this.#state || !this.#compiled) return;
+    const bounds = getWorldBounds(this.#transform, this.#width, this.#height);
+    const labelBg = rgbaCss(this.#palette.labelBg);
+    const labelColor = rgbaCss(this.#palette.labelText);
+
+    if (this.#state.coordMode === "cartesian") {
+      const fnMap = new Map(this.#compiled.real.map((e) => [e.item.id, e]));
+      for (const ex of this.#state.extrema) {
+        if (!ex.enabled) continue;
+        const entry = fnMap.get(ex.functionId);
+        if (!entry?.fn || !entry.item.visible) continue;
+        const pts = findExtrema(entry.fn, bounds.xMin, bounds.xMax, 520, 40);
+        for (const pt of pts) {
+          const s = worldToScreen(pt.x, pt.y, this.#transform);
+          if (s.y < -12 || s.y > this.#height + 12) continue;
+          const color = pt.kind === "max" ? "#d97706" : "#059669";
+          drawMarkerShape(
+            this.#criticalGroup,
+            pt.kind === "max" ? "up" : "down",
+            s.x,
+            s.y,
+            6.5,
+            color,
+            "#ffffff",
+            1.6,
+          );
+          if (ex.showCoords) {
+            drawCallout(
+              this.#criticalGroup,
+              `${pt.kind === "max" ? "▲ max" : "▼ min"} (${formatValue(pt.x, 2)}, ${formatValue(pt.y, 2)})`,
+              s.x,
+              pt.kind === "max" ? s.y - 10 : s.y + 10,
+              "center",
+              pt.kind === "max" ? "bottom" : "top",
+              labelColor,
+              labelBg,
+              10,
+              color,
+            );
+          }
+        }
+      }
+      return;
+    }
+
+    const fnMap = new Map(this.#compiled.polar.map((e) => [e.item.id, e]));
+    for (const ex of this.#state.polarExtrema) {
+      if (!ex.enabled) continue;
+      const entry = fnMap.get(ex.functionId);
+      if (!entry?.fn || !entry.item.visible) continue;
+      const t0 = toRadians(entry.item.thetaMin, this.#state.angleUnit);
+      const t1 = toRadians(entry.item.thetaMax, this.#state.angleUnit);
+      const pts = findPolarExtrema(entry.fn, t0, t1, this.#state.angleUnit);
+      for (const pt of pts) {
+        const s = worldToScreen(pt.x, pt.y, this.#transform);
+        if (s.x < -12 || s.x > this.#width + 12 || s.y < -12 || s.y > this.#height + 12) {
+          continue;
+        }
+        const color = pt.kind === "max" ? "#d97706" : "#059669";
+        drawMarkerShape(
+          this.#criticalGroup,
+          pt.kind === "max" ? "up" : "down",
+          s.x,
+          s.y,
+          6.5,
+          color,
+          "#ffffff",
+          1.6,
+        );
+        if (ex.showCoords) {
+          drawCallout(
+            this.#criticalGroup,
+            `${pt.kind === "max" ? "▲" : "▼"} r=${formatValue(pt.r, 2)} θ=${formatAngle(pt.theta, this.#state.angleUnit)}`,
+            s.x,
+            s.y - 10,
+            "center",
+            "bottom",
+            labelColor,
+            labelBg,
+            10,
+            color,
+          );
+        }
+      }
+    }
+  }
+
+  #renderCrosshair() {
+    clearGroup(this.#crosshairGroup);
+    if (!this.#state || !this.#pointerScreen) return;
+
+    const sx = this.#pointerScreen.x;
+    const sy = this.#pointerScreen.y;
+    const snap = this.#state.snapping.enabled
+      ? this.#findNearestSnap(sx, sy, this.#state.snapping.thresholdPx)
+      : null;
+    this.#lastSnap = snap;
+    void this.#lastSnap;
+
+    const targetX = snap ? snap.screenX : sx;
+    const targetY = snap ? snap.screenY : sy;
+    const world = snap
+      ? { x: snap.x, y: snap.y }
+      : screenToWorld(targetX, targetY, this.#transform);
+    const crosshairColor = rgbaCss(this.#palette.crosshair);
+    const labelColor = rgbaCss(this.#palette.labelText);
+    const labelBg = rgbaCss(this.#palette.labelBg);
+
+    if (this.#state.coordMode === "polar") {
+      const origin = worldToScreen(0, 0, this.#transform);
+      const r = Math.hypot(world.x, world.y);
+      addChildElement(this.#crosshairGroup, "ellipse", {
+        cx: origin.x.toFixed(1),
+        cy: origin.y.toFixed(1),
+        rx: (r * this.#transform.scaleX).toFixed(1),
+        ry: (r * this.#transform.scaleY).toFixed(1),
+        fill: "none",
+        stroke: crosshairColor,
+        "stroke-width": "1",
+        "stroke-dasharray": "4 4",
+        opacity: "0.65",
+        "pointer-events": "none",
+      });
+      addChildElement(this.#crosshairGroup, "line", {
+        x1: origin.x.toFixed(1),
+        y1: origin.y.toFixed(1),
+        x2: targetX.toFixed(1),
+        y2: targetY.toFixed(1),
+        stroke: crosshairColor,
+        "stroke-width": "1",
+        "stroke-dasharray": "4 4",
+        opacity: "0.75",
+        "pointer-events": "none",
+      });
+    } else {
+      addChildElement(this.#crosshairGroup, "line", {
+        x1: targetX.toFixed(1),
+        y1: "0",
+        x2: targetX.toFixed(1),
+        y2: `${this.#height}`,
+        stroke: crosshairColor,
+        "stroke-width": "1",
+        "stroke-dasharray": "4 4",
+        opacity: "0.65",
+        "pointer-events": "none",
+      });
+      addChildElement(this.#crosshairGroup, "line", {
+        x1: "0",
+        y1: targetY.toFixed(1),
+        x2: `${this.#width}`,
+        y2: targetY.toFixed(1),
+        stroke: crosshairColor,
+        "stroke-width": "1",
+        "stroke-dasharray": "4 4",
+        opacity: "0.65",
+        "pointer-events": "none",
+      });
+    }
+
+    if (snap) {
+      drawMarkerShape(
+        this.#crosshairGroup,
+        "circle",
+        snap.screenX,
+        snap.screenY,
+        7.5,
+        "none",
+        rgbaCss(this.#palette.snapRing),
+        2.2,
+      );
+      drawMarkerShape(
+        this.#crosshairGroup,
+        "circle",
+        snap.screenX,
+        snap.screenY,
+        3.2,
+        snap.color,
+        "#ffffff",
+        1,
+      );
+    }
+
+    const showReadout = !snap || this.#state.snapping.showCoords;
+    if (showReadout) {
+      const text =
+        this.#state.coordMode === "polar"
+          ? formatDualCoords(
+              world.x,
+              world.y,
+              this.#state.angleUnit,
+              snap?.r !== undefined && snap?.theta !== undefined
+                ? { r: snap.r, theta: snap.theta }
+                : undefined,
+            )
+          : `(${formatValue(world.x, 3)}, ${formatValue(world.y, 3)})`;
+
+      const alignRight = targetX > this.#width - 170;
+      const alignBottom = targetY > this.#height - 40;
+      drawCallout(
+        this.#crosshairGroup,
+        text,
+        alignRight ? targetX - 12 : targetX + 12,
+        alignBottom ? targetY - 12 : targetY + 12,
+        alignRight ? "right" : "left",
+        alignBottom ? "bottom" : "top",
+        labelColor,
+        labelBg,
+        10.5,
+        snap ? snap.color : undefined,
+      );
     }
   }
 }

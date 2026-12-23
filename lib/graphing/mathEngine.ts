@@ -864,7 +864,8 @@ export function buildHeatmapTexture(
 
 /**
  * Marching-squares contour extraction over the visible viewport.
- * Produces crisp, anti-aliased GPU stroke segments at evenly spaced levels.
+ * Produces crisp, anti-aliased stroke segments at evenly spaced levels using
+ * viewport-adaptive resolution and the bilinear asymptotic decider for saddles.
  */
 export function buildContourSegments(
   fn: Scalar2DEvaluator,
@@ -874,20 +875,26 @@ export function buildContourSegments(
   levels: number,
   color: RGBA,
   halfWidth = 1.0,
-  cols = 88,
-  rows = 58,
+  cols?: number,
+  rows?: number,
 ): StrokeSegmentInstance[] {
+  if (width <= 0 || height <= 0) return []
+  const gridCols =
+    cols ?? Math.max(120, Math.min(260, Math.round(width / 4.5)))
+  const gridRows =
+    rows ?? Math.max(88, Math.min(180, Math.round(height / 4.5)))
+
   const bounds = getWorldBounds(transform, width, height)
-  const grid = new Float32Array((cols + 1) * (rows + 1))
+  const grid = new Float32Array((gridCols + 1) * (gridRows + 1))
   let min = Number.POSITIVE_INFINITY
   let max = Number.NEGATIVE_INFINITY
 
-  for (let r = 0; r <= rows; r++) {
-    const wy = bounds.yMax - ((bounds.yMax - bounds.yMin) * r) / rows
-    for (let c = 0; c <= cols; c++) {
-      const wx = bounds.xMin + ((bounds.xMax - bounds.xMin) * c) / cols
+  for (let r = 0; r <= gridRows; r++) {
+    const wy = bounds.yMax - ((bounds.yMax - bounds.yMin) * r) / gridRows
+    for (let c = 0; c <= gridCols; c++) {
+      const wx = bounds.xMin + ((bounds.xMax - bounds.xMin) * c) / gridCols
       const z = fn(wx, wy)
-      grid[r * (cols + 1) + c] = z
+      grid[r * (gridCols + 1) + c] = z
       if (Number.isFinite(z)) {
         if (z < min) min = z
         if (z > max) max = z
@@ -900,9 +907,24 @@ export function buildContourSegments(
   }
 
   const numLevels = Math.max(2, Math.min(28, Math.round(levels)))
+  const span = max - min
+  const levelVals = new Float64Array(numLevels)
+  const levelColors: RGBA[] = new Array(numLevels)
+  const levelHws = new Float64Array(numLevels)
+
+  for (let l = 0; l < numLevels; l++) {
+    const level = min + (span * (l + 1)) / (numLevels + 1)
+    const isZero = Math.abs(level) < span / (numLevels * 4)
+    levelVals[l] = level
+    levelColors[l] = isZero
+      ? [color[0], color[1], color[2], Math.min(1, color[3] * 1.15)]
+      : color
+    levelHws[l] = isZero ? halfWidth * 1.4 : halfWidth
+  }
+
   const segments: StrokeSegmentInstance[] = []
-  const cellW = width / cols
-  const cellH = height / rows
+  const cellW = width / gridCols
+  const cellH = height / gridRows
 
   const interp = (v1: number, v2: number, level: number) => {
     const denom = v2 - v1
@@ -910,48 +932,66 @@ export function buildContourSegments(
     return Math.max(0, Math.min(1, (level - v1) / denom))
   }
 
-  for (let l = 1; l <= numLevels; l++) {
-    const level = min + ((max - min) * l) / (numLevels + 1)
-    const isZero = Math.abs(level) < (max - min) / (numLevels * 4)
-    const segColor: RGBA = isZero
-      ? [color[0], color[1], color[2], Math.min(1, color[3] * 1.15)]
-      : color
-    const hw = isZero ? halfWidth * 1.4 : halfWidth
+  for (let r = 0; r < gridRows; r++) {
+    const y0 = r * cellH
+    const y1 = y0 + cellH
+    for (let c = 0; c < gridCols; c++) {
+      const idx = r * (gridCols + 1) + c
+      const vTL = grid[idx]
+      const vTR = grid[idx + 1]
+      const vBR = grid[idx + gridCols + 2]
+      const vBL = grid[idx + gridCols + 1]
+      if (
+        !Number.isFinite(vTL) ||
+        !Number.isFinite(vTR) ||
+        !Number.isFinite(vBR) ||
+        !Number.isFinite(vBL)
+      ) {
+        continue
+      }
 
-    for (let r = 0; r < rows; r++) {
-      const y0 = r * cellH
-      const y1 = y0 + cellH
-      for (let c = 0; c < cols; c++) {
-        const idx = r * (cols + 1) + c
-        const vTL = grid[idx]
-        const vTR = grid[idx + 1]
-        const vBR = grid[idx + cols + 2]
-        const vBL = grid[idx + cols + 1]
-        if (
-          !Number.isFinite(vTL) ||
-          !Number.isFinite(vTR) ||
-          !Number.isFinite(vBR) ||
-          !Number.isFinite(vBL)
-        ) {
-          continue
-        }
+      const cellMin = Math.min(vTL, vTR, vBR, vBL)
+      const cellMax = Math.max(vTL, vTR, vBR, vBL)
+      if (cellMax <= cellMin) continue
 
-        const x0 = c * cellW
-        const x1 = x0 + cellW
+      const lStart = Math.max(
+        0,
+        Math.floor(((cellMin - min) / span) * (numLevels + 1)) - 1,
+      )
+      const lEnd = Math.min(
+        numLevels - 1,
+        Math.ceil(((cellMax - min) / span) * (numLevels + 1)) - 1,
+      )
+      if (lEnd < lStart) continue
+
+      const x0 = c * cellW
+      const x1 = x0 + cellW
+
+      for (let l = lStart; l <= lEnd; l++) {
+        const level = levelVals[l]
+        if (cellMax < level || cellMin >= level) continue
+
+        const bTL = vTL < level
+        const bTR = vTR < level
+        const bBR = vBR < level
+        const bBL = vBL < level
 
         const pts: Array<[number, number]> = []
-        if ((vTL < level) !== (vTR < level)) {
+        if (bTL !== bTR) {
           pts.push([x0 + interp(vTL, vTR, level) * cellW, y0])
         }
-        if ((vTR < level) !== (vBR < level)) {
+        if (bTR !== bBR) {
           pts.push([x1, y0 + interp(vTR, vBR, level) * cellH])
         }
-        if ((vBR < level) !== (vBL < level)) {
+        if (bBR !== bBL) {
           pts.push([x0 + interp(vBL, vBR, level) * cellW, y1])
         }
-        if ((vBL < level) !== (vTL < level)) {
+        if (bBL !== bTL) {
           pts.push([x0, y0 + interp(vTL, vBL, level) * cellH])
         }
+
+        const segColor = levelColors[l]
+        const hw = levelHws[l]
 
         if (pts.length === 2) {
           segments.push({
@@ -963,22 +1003,47 @@ export function buildContourSegments(
             color: segColor,
           })
         } else if (pts.length === 4) {
-          segments.push({
-            x1: pts[0][0],
-            y1: pts[0][1],
-            x2: pts[1][0],
-            y2: pts[1][1],
-            halfWidth: hw,
-            color: segColor,
-          })
-          segments.push({
-            x1: pts[2][0],
-            y1: pts[2][1],
-            x2: pts[3][0],
-            y2: pts[3][1],
-            halfWidth: hw,
-            color: segColor,
-          })
+          // Exact bilinear asymptotic decider for 4-crossing saddle topology
+          const denom = vTL - vTR + vBR - vBL
+          const fSaddle =
+            Math.abs(denom) > 1e-12
+              ? (vTL * vBR - vTR * vBL) / denom
+              : 0.25 * (vTL + vTR + vBR + vBL)
+          if ((fSaddle < level) === bTL) {
+            segments.push({
+              x1: pts[0][0],
+              y1: pts[0][1],
+              x2: pts[1][0],
+              y2: pts[1][1],
+              halfWidth: hw,
+              color: segColor,
+            })
+            segments.push({
+              x1: pts[2][0],
+              y1: pts[2][1],
+              x2: pts[3][0],
+              y2: pts[3][1],
+              halfWidth: hw,
+              color: segColor,
+            })
+          } else {
+            segments.push({
+              x1: pts[0][0],
+              y1: pts[0][1],
+              x2: pts[3][0],
+              y2: pts[3][1],
+              halfWidth: hw,
+              color: segColor,
+            })
+            segments.push({
+              x1: pts[1][0],
+              y1: pts[1][1],
+              x2: pts[2][0],
+              y2: pts[2][1],
+              halfWidth: hw,
+              color: segColor,
+            })
+          }
         }
       }
     }
