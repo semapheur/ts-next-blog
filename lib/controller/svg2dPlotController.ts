@@ -64,6 +64,12 @@ import {
   type ThemePalette,
   type ViewTransform,
 } from "lib/graphing/types";
+import {
+  downloadBlob,
+  rasterizeSvgToBlob,
+  rgbaToOpaqueCss,
+  type PlotExportFormat,
+} from "lib/graphing/plotExport";
 import EventListenerStore from "lib/utils/event";
 import { addChildElement, mousePosition, setAttributes } from "lib/utils/svg";
 
@@ -659,10 +665,7 @@ function sampleContourField(
         probeCount++;
         const cellMin = Math.min(v00, v10, v01, v11);
         const cellMax = Math.max(v00, v10, v01, v11);
-        if (
-          vMid < cellMin - spanZ * 0.08 ||
-          vMid > cellMax + spanZ * 0.08
-        ) {
+        if (vMid < cellMin - spanZ * 0.08 || vMid > cellMax + spanZ * 0.08) {
           aliasCount++;
         }
       }
@@ -712,7 +715,13 @@ export function buildColoredContourBatches(
   rampId: RampId,
   quality: ContourQuality = "high",
 ): Array<{ d: string; stroke: string; strokeWidth: number }> {
-  const initialSample = sampleContourField(fn, transform, width, height, quality);
+  const initialSample = sampleContourField(
+    fn,
+    transform,
+    width,
+    height,
+    quality,
+  );
   if (!initialSample) return [];
 
   const numLevels = Math.max(2, Math.min(28, Math.round(levels)));
@@ -748,7 +757,11 @@ export function buildColoredContourBatches(
         }
         const cellMin = Math.min(vTL, vTR, vBR, vBL);
         const cellMax = Math.max(vTL, vTR, vBR, vBL);
-        if (cellMax >= firstLevel && cellMin <= lastLevel && cellMax > cellMin) {
+        if (
+          cellMax >= firstLevel &&
+          cellMin <= lastLevel &&
+          cellMax > cellMin
+        ) {
           if (c < cMin) cMin = c;
           if (c > cMax) cMax = c;
           if (r < rMin) rMin = r;
@@ -876,14 +889,20 @@ export function buildColoredContourBatches(
 
         if (bTL !== bTR) {
           const d = vTR - vTL;
-          const t = Math.abs(d) < 1e-12 ? 0.5 : Math.max(0, Math.min(1, (level - vTL) / d));
+          const t =
+            Math.abs(d) < 1e-12
+              ? 0.5
+              : Math.max(0, Math.min(1, (level - vTL) / d));
           p0x = x0 + t * cellW;
           p0y = y0;
           pCount = 1;
         }
         if (bTR !== bBR) {
           const d = vBR - vTR;
-          const t = Math.abs(d) < 1e-12 ? 0.5 : Math.max(0, Math.min(1, (level - vTR) / d));
+          const t =
+            Math.abs(d) < 1e-12
+              ? 0.5
+              : Math.max(0, Math.min(1, (level - vTR) / d));
           const px = x1;
           const py = y0 + t * cellH;
           if (pCount === 0) {
@@ -897,7 +916,10 @@ export function buildColoredContourBatches(
         }
         if (bBR !== bBL) {
           const d = vBR - vBL;
-          const t = Math.abs(d) < 1e-12 ? 0.5 : Math.max(0, Math.min(1, (level - vBL) / d));
+          const t =
+            Math.abs(d) < 1e-12
+              ? 0.5
+              : Math.max(0, Math.min(1, (level - vBL) / d));
           const px = x0 + t * cellW;
           const py = y1;
           if (pCount === 0) {
@@ -914,7 +936,10 @@ export function buildColoredContourBatches(
         }
         if (bBL !== bTL) {
           const d = vBL - vTL;
-          const t = Math.abs(d) < 1e-12 ? 0.5 : Math.max(0, Math.min(1, (level - vTL) / d));
+          const t =
+            Math.abs(d) < 1e-12
+              ? 0.5
+              : Math.max(0, Math.min(1, (level - vTL) / d));
           const px = x0;
           const py = y0 + t * cellH;
           if (pCount === 1) {
@@ -939,7 +964,7 @@ export function buildColoredContourBatches(
             Math.abs(denom) > 1e-12
               ? (vTL * vBR - vTR * vBL) / denom
               : 0.25 * (vTL + vTR + vBR + vBL);
-          if ((fSaddle < level) === bTL) {
+          if (fSaddle < level === bTL) {
             bucket.push(p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y);
           } else {
             bucket.push(p0x, p0y, p3x, p3y, p1x, p1y, p2x, p2y);
@@ -1006,14 +1031,26 @@ function sampleQuiverVectors(
 ): {
   cols: number;
   rows: number;
-  vectors: Array<{ sx: number; sy: number; vx: number; vy: number; mag: number }>;
+  vectors: Array<{
+    sx: number;
+    sy: number;
+    vx: number;
+    vy: number;
+    mag: number;
+  }>;
   maxMag: number;
 } | null {
   const bounds = getWorldBounds(transform, width, height);
   const cols = Math.max(4, Math.min(36, Math.round(density)));
   const aspect = width > 0 ? height / width : 0.7;
   const rows = Math.max(4, Math.min(28, Math.round(cols * aspect)));
-  const vectors: Array<{ sx: number; sy: number; vx: number; vy: number; mag: number }> = [];
+  const vectors: Array<{
+    sx: number;
+    sy: number;
+    vx: number;
+    vy: number;
+    mag: number;
+  }> = [];
   let maxMag = 0;
 
   for (let r = 0; r < rows; r++) {
@@ -1062,15 +1099,23 @@ function buildColoredQuiverBatches(
     return d ? [{ d, stroke: color }] : [];
   }
 
-  const sampled = sampleQuiverVectors(pFn, qFn, transform, width, height, density);
+  const sampled = sampleQuiverVectors(
+    pFn,
+    qFn,
+    transform,
+    width,
+    height,
+    density,
+  );
   if (!sampled) return [];
   const { cols, rows, vectors, maxMag } = sampled;
 
   const cellSpacingPx = Math.min(width / cols, height / rows);
   const maxLenPx = cellSpacingPx * 0.78 * Math.max(0.2, scaleFactor);
   const numBuckets = 16;
-  const buckets: Array<Array<{ x1: number; y1: number; x2: number; y2: number }>> =
-    Array.from({ length: numBuckets }, () => []);
+  const buckets: Array<
+    Array<{ x1: number; y1: number; x2: number; y2: number }>
+  > = Array.from({ length: numBuckets }, () => []);
   const rampFn = makeRamp(getRampDef(rampId));
   const headAngle = 0.52;
   const cos = Math.cos(headAngle);
@@ -1312,7 +1357,11 @@ function drawCallout(
   const anchor =
     alignX === "center" ? "middle" : alignX === "right" ? "end" : "start";
   const tx =
-    alignX === "center" ? rx + w * 0.5 : alignX === "right" ? rx + w - padX : rx + padX;
+    alignX === "center"
+      ? rx + w * 0.5
+      : alignX === "right"
+        ? rx + w - padX
+        : rx + padX;
   const ty = ry + h * 0.5 + fontSize * 0.35;
 
   const el = document.createElementNS(SVG_NS, "text");
@@ -1359,7 +1408,10 @@ export function computeSvgCalculusSummary(
       if (!ig.enabled) continue;
       const entry = fnMap.get(ig.functionId);
       if (!entry?.fn) continue;
-      summary.integrals.set(ig.id, computeDefiniteIntegral(entry.fn, ig.a, ig.b));
+      summary.integrals.set(
+        ig.id,
+        computeDefiniteIntegral(entry.fn, ig.a, ig.b),
+      );
     }
     for (const ex of state.extrema) {
       if (!ex.enabled) continue;
@@ -1407,7 +1459,15 @@ export function computeSvgCalculusSummary(
 }
 
 interface ActiveDragHandle {
-  kind: "pan" | "zoomBox" | "tangent" | "polarTangent" | "integralA" | "integralB" | "polarIntegralA" | "polarIntegralB";
+  kind:
+    | "pan"
+    | "zoomBox"
+    | "tangent"
+    | "polarTangent"
+    | "integralA"
+    | "integralB"
+    | "polarIntegralA"
+    | "polarIntegralB";
   pointerId: number;
   startX: number;
   startY: number;
@@ -1520,10 +1580,7 @@ export class Svg2dPlot {
       "clipPath",
     ) as SVGClipPathElement;
     setAttributes(clipPath, { id: this.#clipId });
-    this.#clipRect = document.createElementNS(
-      SVG_NS,
-      "rect",
-    ) as SVGRectElement;
+    this.#clipRect = document.createElementNS(SVG_NS, "rect") as SVGRectElement;
     setAttributes(this.#clipRect, {
       x: "0",
       y: "0",
@@ -1737,6 +1794,73 @@ export class Svg2dPlot {
     );
   }
 
+  public exportSvgString(): string {
+    const w = Math.max(1, Math.round(this.#width));
+    const h = Math.max(1, Math.round(this.#height));
+    const clone = this.#svg.cloneNode(true) as SVGSVGElement;
+    clone.setAttribute("xmlns", SVG_NS);
+    clone.setAttribute("width", `${w}`);
+    clone.setAttribute("height", `${h}`);
+    clone.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    clone.removeAttribute("style");
+    clone.style.display = "block";
+
+    // Strip transient pointer crosshair & selection box from static snapshot
+    const transientSelectors = [".svg-plot-crosshair", ".svg-plot-overlay"];
+    for (const sel of transientSelectors) {
+      const el = clone.querySelector(sel);
+      if (el) {
+        while (el.firstChild) el.removeChild(el.firstChild);
+      }
+    }
+
+    // Insert solid theme background rectangle directly after <defs>
+    const bgRect = document.createElementNS(SVG_NS, "rect") as SVGRectElement;
+    setAttributes(bgRect, {
+      x: "0",
+      y: "0",
+      width: `${w}`,
+      height: `${h}`,
+      fill: rgbaToOpaqueCss(this.#palette.background),
+    });
+    const defs = clone.querySelector("defs");
+    if (defs?.nextSibling) {
+      clone.insertBefore(bgRect, defs.nextSibling);
+    } else if (clone.firstChild) {
+      clone.insertBefore(bgRect, clone.firstChild);
+    } else {
+      clone.appendChild(bgRect);
+    }
+
+    const serialized = new XMLSerializer().serializeToString(clone);
+    return `<?xml version="1.0" encoding="UTF-8"?>\n${serialized}`;
+  }
+
+  public async exportPlot(
+    format: PlotExportFormat,
+    filenameBase = "svg-plot",
+  ): Promise<void> {
+    const svgMarkup = this.exportSvgString();
+    if (format === "svg") {
+      const blob = new Blob([svgMarkup], {
+        type: "image/svg+xml;charset=utf-8",
+      });
+      downloadBlob(blob, `${filenameBase}.svg`);
+      return;
+    }
+
+    const bgCss = rgbaToOpaqueCss(this.#palette.background);
+    const blob = await rasterizeSvgToBlob(
+      svgMarkup,
+      this.#width,
+      this.#height,
+      format,
+      bgCss,
+      2,
+    );
+    downloadBlob(blob, `${filenameBase}.${format}`);
+  }
+
   public cleanup() {
     if (this.#rafPending !== null) {
       cancelAnimationFrame(this.#rafPending);
@@ -1856,7 +1980,11 @@ export class Svg2dPlot {
     return best;
   }
 
-  #findNearestSnap(sx: number, sy: number, thresholdPx: number): SnapHit | null {
+  #findNearestSnap(
+    sx: number,
+    sy: number,
+    thresholdPx: number,
+  ): SnapHit | null {
     if (!this.#state || !this.#compiled || thresholdPx <= 0) return null;
     let hit: SnapHit | null = null;
 
@@ -1869,7 +1997,13 @@ export class Svg2dPlot {
           color: e.item.color,
           visible: e.item.visible,
         }));
-      hit = findClosestSnapPoint(candidates, sx, sy, this.#transform, thresholdPx);
+      hit = findClosestSnapPoint(
+        candidates,
+        sx,
+        sy,
+        this.#transform,
+        thresholdPx,
+      );
     } else {
       const candidates = this.#compiled.polar
         .filter((e) => e.item.visible && e.fn)
@@ -1940,7 +2074,10 @@ export class Svg2dPlot {
           startTransform: { ...this.#transform },
           moved: false,
         };
-        const zoomPath = document.createElementNS(SVG_NS, "path") as SVGPathElement;
+        const zoomPath = document.createElementNS(
+          SVG_NS,
+          "path",
+        ) as SVGPathElement;
         setAttributes(zoomPath, {
           fill: "rgb(var(--color-secondary) / 0.12)",
           stroke: "rgb(var(--color-secondary) / 0.7)",
@@ -1997,7 +2134,9 @@ export class Svg2dPlot {
         const isPolar = this.#state.coordMode === "polar";
         if (isPolar) {
           const validIds = new Set(
-            this.#compiled.polar.filter((e) => e.item.visible && e.fn).map((e) => e.item.id),
+            this.#compiled.polar
+              .filter((e) => e.item.visible && e.fn)
+              .map((e) => e.item.id),
           );
           const targetId =
             hit && validIds.has(hit.functionId)
@@ -2011,7 +2150,9 @@ export class Svg2dPlot {
           this.#callbacks.onAddOrSelectTangent?.(targetId, polarPt);
         } else {
           const validIds = new Set(
-            this.#compiled.real.filter((e) => e.item.visible && e.fn).map((e) => e.item.id),
+            this.#compiled.real
+              .filter((e) => e.item.visible && e.fn)
+              .map((e) => e.item.id),
           );
           const targetId =
             hit && validIds.has(hit.functionId)
@@ -2028,7 +2169,9 @@ export class Svg2dPlot {
         const isPolar = this.#state.coordMode === "polar";
         if (isPolar) {
           const validIds = new Set(
-            this.#compiled.polar.filter((e) => e.item.visible && e.fn).map((e) => e.item.id),
+            this.#compiled.polar
+              .filter((e) => e.item.visible && e.fn)
+              .map((e) => e.item.id),
           );
           const targetId =
             hit && validIds.has(hit.functionId)
@@ -2039,7 +2182,8 @@ export class Svg2dPlot {
             hit && hit.theta !== undefined
               ? hit.theta
               : cartesianToPolar(world.x, world.y, this.#state.angleUnit).theta;
-          const defaultSpan = this.#state.angleUnit === "deg" ? 60 : Math.PI / 3;
+          const defaultSpan =
+            this.#state.angleUnit === "deg" ? 60 : Math.PI / 3;
           this.#callbacks.onAddOrUpdateIntegral?.(
             targetId,
             startTheta,
@@ -2047,7 +2191,9 @@ export class Svg2dPlot {
           );
         } else {
           const validIds = new Set(
-            this.#compiled.real.filter((e) => e.item.visible && e.fn).map((e) => e.item.id),
+            this.#compiled.real
+              .filter((e) => e.item.visible && e.fn)
+              .map((e) => e.item.id),
           );
           const targetId =
             hit && validIds.has(hit.functionId)
@@ -2056,7 +2202,11 @@ export class Svg2dPlot {
           if (!targetId) return;
           const startX = hit && validIds.has(hit.functionId) ? hit.x : world.x;
           const step = Math.max(0.5, niceGridUnit(68 / this.#transform.scaleX));
-          this.#callbacks.onAddOrUpdateIntegral?.(targetId, startX, startX + step * 2);
+          this.#callbacks.onAddOrUpdateIntegral?.(
+            targetId,
+            startX,
+            startX + step * 2,
+          );
         }
         return;
       }
@@ -2119,7 +2269,10 @@ export class Svg2dPlot {
           this.#callbacks.onUpdateTangent?.(this.#activeDrag.itemId, world.x);
           return;
         }
-        if (this.#activeDrag.kind === "polarTangent" && this.#activeDrag.itemId) {
+        if (
+          this.#activeDrag.kind === "polarTangent" &&
+          this.#activeDrag.itemId
+        ) {
           const p = cartesianToPolar(world.x, world.y, this.#state.angleUnit);
           this.#callbacks.onUpdateTangent?.(this.#activeDrag.itemId, p.theta);
           return;
@@ -2130,10 +2283,14 @@ export class Svg2dPlot {
           this.#activeDrag.itemId &&
           this.#activeDrag.functionId
         ) {
-          const ig = this.#state.integrals.find((it) => it.id === this.#activeDrag!.itemId);
+          const ig = this.#state.integrals.find(
+            (it) => it.id === this.#activeDrag!.itemId,
+          );
           if (ig) {
-            const nextA = this.#activeDrag.kind === "integralA" ? world.x : ig.a;
-            const nextB = this.#activeDrag.kind === "integralB" ? world.x : ig.b;
+            const nextA =
+              this.#activeDrag.kind === "integralA" ? world.x : ig.a;
+            const nextB =
+              this.#activeDrag.kind === "integralB" ? world.x : ig.b;
             this.#callbacks.onAddOrUpdateIntegral?.(
               ig.functionId,
               nextA,
@@ -2246,11 +2403,27 @@ export class Svg2dPlot {
       this.#scheduleRender();
     };
 
-    this.#eventListeners.storeEventListener("pointerdown", this.#svg, onPointerDown);
-    this.#eventListeners.storeEventListener("pointermove", this.#svg, onPointerMove);
+    this.#eventListeners.storeEventListener(
+      "pointerdown",
+      this.#svg,
+      onPointerDown,
+    );
+    this.#eventListeners.storeEventListener(
+      "pointermove",
+      this.#svg,
+      onPointerMove,
+    );
     this.#eventListeners.storeEventListener("pointerup", this.#svg, endDrag);
-    this.#eventListeners.storeEventListener("pointercancel", this.#svg, endDrag);
-    this.#eventListeners.storeEventListener("pointerleave", this.#svg, onPointerLeave);
+    this.#eventListeners.storeEventListener(
+      "pointercancel",
+      this.#svg,
+      endDrag,
+    );
+    this.#eventListeners.storeEventListener(
+      "pointerleave",
+      this.#svg,
+      onPointerLeave,
+    );
     this.#eventListeners.storeEventListener("wheel", this.#svg, onWheel);
   }
 
@@ -2806,7 +2979,8 @@ export class Svg2dPlot {
         const posTris: FillTriangleVertex[] = [];
         const negTris: FillTriangleVertex[] = [];
         for (let i = 0; i + 2 < tris.length; i += 3) {
-          if (tris[i].sign >= 0) posTris.push(tris[i], tris[i + 1], tris[i + 2]);
+          if (tris[i].sign >= 0)
+            posTris.push(tris[i], tris[i + 1], tris[i + 2]);
           else negTris.push(tris[i], tris[i + 1], tris[i + 2]);
         }
 
@@ -3098,7 +3272,10 @@ export class Svg2dPlot {
       const pt = worldToScreen(deriv.x, deriv.y, this.#transform);
 
       if (tg.showLine && deriv.differentiable) {
-        const span = Math.max(bounds.xMax - bounds.xMin, bounds.yMax - bounds.yMin);
+        const span = Math.max(
+          bounds.xMax - bounds.xMin,
+          bounds.yMax - bounds.yMin,
+        );
         if (deriv.vertical) {
           const p1 = worldToScreen(deriv.x, bounds.yMin, this.#transform);
           const p2 = worldToScreen(deriv.x, bounds.yMax, this.#transform);
@@ -3113,8 +3290,16 @@ export class Svg2dPlot {
           });
         } else if (deriv.slope !== null) {
           const dx = span * 0.6;
-          const p1 = worldToScreen(deriv.x - dx, deriv.y - deriv.slope * dx, this.#transform);
-          const p2 = worldToScreen(deriv.x + dx, deriv.y + deriv.slope * dx, this.#transform);
+          const p1 = worldToScreen(
+            deriv.x - dx,
+            deriv.y - deriv.slope * dx,
+            this.#transform,
+          );
+          const p2 = worldToScreen(
+            deriv.x + dx,
+            deriv.y + deriv.slope * dx,
+            this.#transform,
+          );
           addChildElement(this.#tangentGroup, "line", {
             x1: p1.x.toFixed(1),
             y1: p1.y.toFixed(1),
@@ -3234,7 +3419,12 @@ export class Svg2dPlot {
       const pts = findPolarExtrema(entry.fn, t0, t1, this.#state.angleUnit);
       for (const pt of pts) {
         const s = worldToScreen(pt.x, pt.y, this.#transform);
-        if (s.x < -12 || s.x > this.#width + 12 || s.y < -12 || s.y > this.#height + 12) {
+        if (
+          s.x < -12 ||
+          s.x > this.#width + 12 ||
+          s.y < -12 ||
+          s.y > this.#height + 12
+        ) {
           continue;
         }
         const color = pt.kind === "max" ? "#d97706" : "#059669";

@@ -12,8 +12,21 @@ import { Gpu2dPlot } from "lib/controller/gpu2dPlotController";
 import ComplexControlsPanel from "lib/components/ComplexControlsPanel";
 import Plot3dControlsPanel from "lib/components/Plot3dControlsPanel";
 import PolarControlsPanel from "lib/components/PolarControlsPanel";
-import Slider from "lib/components/Slider";
-import Tex from "lib/components/Tex";
+import {
+  PlotCriticalPointsSection,
+  PlotIntegralsSection,
+  PlotTangentsSection,
+} from "lib/components/plot/PlotCalculusSections";
+import PlotDisplaySettingsSection from "lib/components/plot/PlotDisplaySettingsSection";
+import PlotExpressionsSection, {
+  type Plot2dAddKind,
+} from "lib/components/plot/PlotExpressionsSection";
+import PlotTopToolbar, {
+  type ToolbarModeOption,
+} from "lib/components/plot/PlotTopToolbar";
+import { PlotSegmented } from "lib/components/plot/PlotUiPrimitives";
+import PlotWorkspaceShell from "lib/components/plot/PlotWorkspaceShell";
+import type { PlotExportFormat } from "lib/graphing/plotExport";
 import {
   computeLineIntegralParametric,
   computeLineIntegralPolyline,
@@ -192,8 +205,6 @@ import {
   type CoordinateSystem,
   type ExtremumItem,
   type ExtremumPoint,
-  type GpuBackendKind,
-  type HeatmapColormap,
   type HeatmapGpuData,
   type HeatmapItem,
   type IntegralItem,
@@ -202,8 +213,10 @@ import {
   type IntersectionPoint,
   type ParametricCurveItem,
   type PlotSceneData,
+  type PolarDerivativeResult,
   type PolarFunctionItem,
   type PolarIntegralItem,
+  type PolarIntegralResult,
   type PolarTangentItem,
   type PolarVisualizationItem,
   type QuiverFieldItem,
@@ -320,6 +333,8 @@ interface CompiledQuiverCache {
   qExpr: string;
   pEval: Scalar2DEvaluator | null;
   qEval: Scalar2DEvaluator | null;
+  pTex: string;
+  qTex: string;
   error: string | null;
 }
 
@@ -475,22 +490,19 @@ function clampCalloutPos(
   return { x: outX, y: outY, alignX, alignY };
 }
 
-const KIND_LABELS: Record<VisualizationItem["kind"], string> = {
-  function: "Function",
-  parametric: "Parametric",
-  contour: "Contour",
-  quiver: "Quiver",
-  heatmap: "Heatmap",
-};
-
 const FUNCTION_NAMES = ["f", "g", "h", "p", "q", "r", "s", "u"];
+const EMPTY_POLAR_FUNCTIONS: PolarFunctionItem[] = [];
+const EMPTY_POLAR_TANGENTS: PolarTangentItem[] = [];
+const EMPTY_POLAR_INTEGRALS: PolarIntegralItem[] = [];
+const EMPTY_POLAR_TANGENT_RESULTS = new Map<string, PolarDerivativeResult>();
+const EMPTY_POLAR_INTEGRAL_RESULTS = new Map<string, PolarIntegralResult>();
+const NOOP = () => {};
 
 export default function Gpu2dPlotApp() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const plotRef = useRef<Gpu2dPlot | null>(null);
   const idCounterRef = useRef(10);
 
-  const [backend, setBackend] = useState<GpuBackendKind | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [themeMode, setThemeMode] = useState<ThemeMode>("light");
   const [canvasSize, setCanvasSize] = useState({ width: 820, height: 560 });
@@ -508,17 +520,21 @@ export default function Gpu2dPlotApp() {
   const [axisLayout, setAxisLayout] = useState<AxisLayout>("cross");
   const [showCrosshair, setShowCrosshair] = useState(true);
   const [panelOpen, setPanelOpen] = useState(true);
+  const [toolbarOpen, setToolbarOpen] = useState(true);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
   // Independent 3D plotting & complex relief state
   const [camera3d, setCamera3d] = useState<Camera3D>(DEFAULT_CAMERA_3D);
   const [domainMode3d, setDomainMode3d] = useState<DomainMode3D>("dynamic");
   const [bounds3d, setBounds3d] = useState<Bounds3D>(DEFAULT_BOUNDS_3D);
-  const [coordSystem3d, setCoordSystem3d] = useState<CoordSystem3D>("cartesian");
+  const [coordSystem3d, setCoordSystem3d] =
+    useState<CoordSystem3D>("cartesian");
   const [axisLayout3d, setAxisLayout3d] = useState<AxisLayout3D>("cross");
   const [mode3d, setMode3d] = useState<InteractionMode3D>("orbit");
   const stableDynamicBoundsRef = useRef<Bounds3D>(DEFAULT_BOUNDS_3D);
   const meshRev3dRef = useRef(0);
-  const [plot3dItems, setPlot3dItems] = useState<Plot3DItem[]>(INITIAL_PLOT3D_ITEMS);
+  const [plot3dItems, setPlot3dItems] =
+    useState<Plot3DItem[]>(INITIAL_PLOT3D_ITEMS);
   const [selectedPlot3dId, setSelectedPlot3dId] = useState<string | null>(
     INITIAL_PLOT3D_ITEMS[0]?.id ?? null,
   );
@@ -529,26 +545,54 @@ export default function Gpu2dPlotApp() {
   const [hoverHit3d, setHoverHit3d] = useState<PickHit3D | null>(null);
   const [diffConfig, setDiffConfig] =
     useState<DifferentialAnalysisConfig>(DEFAULT_DIFF_CONFIG);
-  const [lineIntConfig, setLineIntConfig] =
-    useState<LineIntegralConfig>(DEFAULT_LINE_INTEGRAL_CONFIG);
-  const [surfIntConfig, setSurfIntConfig] =
-    useState<SurfaceIntegralConfig>(DEFAULT_SURFACE_INTEGRAL_CONFIG);
-  const [vecCalcConfig, setVecCalcConfig] =
-    useState<VectorCalculusConfig>(DEFAULT_VECTOR_CALC_CONFIG);
+  const [lineIntConfig, setLineIntConfig] = useState<LineIntegralConfig>(
+    DEFAULT_LINE_INTEGRAL_CONFIG,
+  );
+  const [surfIntConfig, setSurfIntConfig] = useState<SurfaceIntegralConfig>(
+    DEFAULT_SURFACE_INTEGRAL_CONFIG,
+  );
+  const [vecCalcConfig, setVecCalcConfig] = useState<VectorCalculusConfig>(
+    DEFAULT_VECTOR_CALC_CONFIG,
+  );
 
   const is3DViewport =
-    workspaceTab === "3d" || (workspaceTab === "complex" && complexDim === "3d");
+    workspaceTab === "3d" ||
+    (workspaceTab === "complex" && complexDim === "3d");
   const is3DRef = useRef(is3DViewport);
   is3DRef.current = is3DViewport;
   const drag3dRef = useRef<
     | null
-    | { kind: "orbit"; pointerId: number; lastX: number; lastY: number; startX: number; startY: number; allowClickPin: boolean }
+    | {
+        kind: "orbit";
+        pointerId: number;
+        lastX: number;
+        lastY: number;
+        startX: number;
+        startY: number;
+        allowClickPin: boolean;
+      }
     | { kind: "pan"; pointerId: number; lastX: number; lastY: number }
     | { kind: "editVertex"; pointerId: number; index: number; zPlane: number }
     | { kind: "editDiffProbe"; pointerId: number; zPlane: number }
-    | { kind: "complexContourVertex"; pointerId: number; contourId: string; index: number; zPlane: number }
-    | { kind: "complexContourCenter"; pointerId: number; contourId: string; zPlane: number }
-    | { kind: "complexContourRadius"; pointerId: number; contourId: string; zPlane: number }
+    | {
+        kind: "complexContourVertex";
+        pointerId: number;
+        contourId: string;
+        index: number;
+        zPlane: number;
+      }
+    | {
+        kind: "complexContourCenter";
+        pointerId: number;
+        contourId: string;
+        zPlane: number;
+      }
+    | {
+        kind: "complexContourRadius";
+        pointerId: number;
+        contourId: string;
+        zPlane: number;
+      }
   >(null);
   const scene3dPickRef = useRef<{
     surfaces: PickableSurface[];
@@ -685,9 +729,8 @@ export default function Gpu2dPlotApp() {
 
     plot
       .init()
-      .then((kind) => {
+      .then(() => {
         if (!active) return;
-        setBackend(kind);
         setBackendError(null);
       })
       .catch((err) => {
@@ -829,6 +872,8 @@ export default function Gpu2dPlotApp() {
               : item.qExpr.trim()
                 ? (prev?.qEval ?? null)
                 : null,
+            pTex: rp.ok ? rp.tex : (prev?.pTex ?? ""),
+            qTex: rq.ok ? rq.tex : (prev?.qTex ?? ""),
             error,
           };
           quiverMap.set(item.id, entry);
@@ -1016,7 +1061,10 @@ export default function Gpu2dPlotApp() {
         });
         continue;
       }
-      map.set(tan.id, computePolarDerivative(c.evaluator, tan.theta, angleUnit));
+      map.set(
+        tan.id,
+        computePolarDerivative(c.evaluator, tan.theta, angleUnit),
+      );
     }
     return map;
   }, [polarTangents, compiled.polarMap, angleUnit]);
@@ -1351,7 +1399,12 @@ export default function Gpu2dPlotApp() {
       if (complexRenderConfig.domainGrid !== "none") {
         const tickPalette = {
           ...palette,
-          labelText: [0.98, 0.98, 0.99, 0.94] as [number, number, number, number],
+          labelText: [0.98, 0.98, 0.99, 0.94] as [
+            number,
+            number,
+            number,
+            number,
+          ],
           labelBg: [0.06, 0.07, 0.09, 0.56] as [number, number, number, number],
         };
         const { ticks } = computeAxisTicks(transform, width, height, "cross");
@@ -1378,7 +1431,11 @@ export default function Gpu2dPlotApp() {
         const col = hexToRgba(c.color, 1);
         if (c.kind === "circle") {
           const centerSc = worldToScreen(c.center.re, c.center.im, transform);
-          const radSc = worldToScreen(c.center.re + c.radius, c.center.im, transform);
+          const radSc = worldToScreen(
+            c.center.re + c.radius,
+            c.center.im,
+            transform,
+          );
           markers.push({
             cx: centerSc.x,
             cy: centerSc.y,
@@ -1405,11 +1462,13 @@ export default function Gpu2dPlotApp() {
               cy: sc.y,
               radius: isSel ? 5.4 : 4.2,
               fill:
-                c.kind === "polyline" && (vIdx === 0 || vIdx === c.vertices.length - 1)
+                c.kind === "polyline" &&
+                (vIdx === 0 || vIdx === c.vertices.length - 1)
                   ? [0.98, 0.98, 0.99, 1]
                   : col,
               stroke:
-                c.kind === "polyline" && (vIdx === 0 || vIdx === c.vertices.length - 1)
+                c.kind === "polyline" &&
+                (vIdx === 0 || vIdx === c.vertices.length - 1)
                   ? col
                   : bgContrastRing,
               strokeWidth: 2,
@@ -1420,7 +1479,9 @@ export default function Gpu2dPlotApp() {
 
       // 3. Draft contour preview while creating polyline/polygon/circle
       if (contourDraftVertices.length > 0) {
-        const draftCol: [number, number, number, number] = [0.22, 0.74, 0.97, 0.92];
+        const draftCol: [number, number, number, number] = [
+          0.22, 0.74, 0.97, 0.92,
+        ];
         for (let i = 0; i < contourDraftVertices.length; i++) {
           const p = worldToScreen(
             contourDraftVertices[i].re,
@@ -1480,7 +1541,9 @@ export default function Gpu2dPlotApp() {
           screenToWorld(pointerScreen.x, pointerScreen.y, transform).y -
             contourDraftCircleCenter.im,
         );
-        const draftCol: [number, number, number, number] = [0.22, 0.74, 0.97, 0.85];
+        const draftCol: [number, number, number, number] = [
+          0.22, 0.74, 0.97, 0.85,
+        ];
         const segs = 48;
         for (let i = 0; i < segs; i++) {
           const a1 = (i / segs) * Math.PI * 2;
@@ -1608,7 +1671,8 @@ export default function Gpu2dPlotApp() {
               wgslExpr: activeCompiledComplex.wgslExpr,
               glslExpr: activeCompiledComplex.glslExpr,
               config: complexRenderConfig,
-              knownNonHolomorphic: activeCompiledComplex.meta.usesNonHolomorphic,
+              knownNonHolomorphic:
+                activeCompiledComplex.meta.usesNonHolomorphic,
             }
           : null,
       };
@@ -1658,7 +1722,11 @@ export default function Gpu2dPlotApp() {
             snapHit &&
             snapHit.functionId === pendingPolarIntegral.functionId &&
             snapHit.theta !== undefined
-              ? unwrapAngleNear(snapHit.theta, pendingPolarIntegral.a, angleUnit)
+              ? unwrapAngleNear(
+                  snapHit.theta,
+                  pendingPolarIntegral.a,
+                  angleUnit,
+                )
               : unwrapAngleNear(rawAngle, pendingPolarIntegral.a, angleUnit);
           const tris = buildPolarSectorTriangles(
             c.evaluator,
@@ -2165,7 +2233,9 @@ export default function Gpu2dPlotApp() {
           ) {
             const bits: string[] = [];
             if (tan.showCoords) {
-              bits.push(`(${formatValue(tan.x, 2)}, ${formatValue(deriv.y, 2)})`);
+              bits.push(
+                `(${formatValue(tan.x, 2)}, ${formatValue(deriv.y, 2)})`,
+              );
             }
             if (tan.showDerivative) {
               bits.push(
@@ -2198,7 +2268,12 @@ export default function Gpu2dPlotApp() {
         const fnColor = hexToRgba(fnItem.color, 1);
         for (const ep of pts) {
           const sc = worldToScreen(ep.x, ep.y, transform);
-          if (sc.x < -12 || sc.x > width + 12 || sc.y < -12 || sc.y > height + 12)
+          if (
+            sc.x < -12 ||
+            sc.x > width + 12 ||
+            sc.y < -12 ||
+            sc.y > height + 12
+          )
             continue;
           markers.push({
             cx: sc.x,
@@ -2243,7 +2318,12 @@ export default function Gpu2dPlotApp() {
         const fnColor = hexToRgba(fnItem.color, 1);
         for (const rp of pts) {
           const sc = worldToScreen(rp.x, 0, transform);
-          if (sc.x < -12 || sc.x > width + 12 || sc.y < -12 || sc.y > height + 12)
+          if (
+            sc.x < -12 ||
+            sc.x > width + 12 ||
+            sc.y < -12 ||
+            sc.y > height + 12
+          )
             continue;
           markers.push({
             cx: sc.x,
@@ -2285,7 +2365,12 @@ export default function Gpu2dPlotApp() {
         );
         for (const ip of pts) {
           const sc = worldToScreen(ip.x, ip.y, transform);
-          if (sc.x < -12 || sc.x > width + 12 || sc.y < -12 || sc.y > height + 12)
+          if (
+            sc.x < -12 ||
+            sc.x > width + 12 ||
+            sc.y < -12 ||
+            sc.y > height + 12
+          )
             continue;
           markers.push({
             cx: sc.x,
@@ -2498,11 +2583,19 @@ export default function Gpu2dPlotApp() {
     const surfaceEvals = new Map<string, (u: number, v: number) => number>();
     const paramSurfEvals = new Map<
       string,
-      { f1: (u: number, v: number) => number; f2: (u: number, v: number) => number; f3: (u: number, v: number) => number }
+      {
+        f1: (u: number, v: number) => number;
+        f2: (u: number, v: number) => number;
+        f3: (u: number, v: number) => number;
+      }
     >();
     const curveEvals = new Map<
       string,
-      { f1: (t: number) => number; f2: (t: number) => number; f3: (t: number) => number }
+      {
+        f1: (t: number) => number;
+        f2: (t: number) => number;
+        f3: (t: number) => number;
+      }
     >();
     const fieldEvals = new Map<
       string,
@@ -2687,7 +2780,12 @@ export default function Gpu2dPlotApp() {
           const ev = compiled3d.paramSurfEvals.get(target.id);
           if (ev) {
             posFn = (u, v) =>
-              fromNativeCoords3D(ev.f1(u, v), ev.f2(u, v), ev.f3(u, v), coordSystem3d);
+              fromNativeCoords3D(
+                ev.f1(u, v),
+                ev.f2(u, v),
+                ev.f3(u, v),
+                coordSystem3d,
+              );
           }
         }
         if (posFn) {
@@ -2753,7 +2851,12 @@ export default function Gpu2dPlotApp() {
             const ev = compiled3d.paramSurfEvals.get(targetSurf.id);
             if (ev) {
               posFn = (u, v) =>
-                fromNativeCoords3D(ev.f1(u, v), ev.f2(u, v), ev.f3(u, v), coordSystem3d);
+                fromNativeCoords3D(
+                  ev.f1(u, v),
+                  ev.f2(u, v),
+                  ev.f3(u, v),
+                  coordSystem3d,
+                );
             }
           }
           if (posFn) {
@@ -2792,8 +2895,6 @@ export default function Gpu2dPlotApp() {
     surfIntConfig,
     vecCalcConfig,
   ]);
-
-
 
   // Camera octant key flips only when crossing a domain-center plane so orbiting inside an octant is zero-rebuild
   const backWallOctantKey = useMemo(() => {
@@ -2862,9 +2963,28 @@ export default function Gpu2dPlotApp() {
     lineParts.push(axes.lines);
     screenLabels.push(...axes.labels);
 
-    const pushSeg = (a: Vec3, b: Vec3, col: [number, number, number, number]) => {
+    const pushSeg = (
+      a: Vec3,
+      b: Vec3,
+      col: [number, number, number, number],
+    ) => {
       lineParts.push(
-        new Float32Array([a.x, a.y, a.z, col[0], col[1], col[2], col[3], b.x, b.y, b.z, col[0], col[1], col[2], col[3]]),
+        new Float32Array([
+          a.x,
+          a.y,
+          a.z,
+          col[0],
+          col[1],
+          col[2],
+          col[3],
+          b.x,
+          b.y,
+          b.z,
+          col[0],
+          col[1],
+          col[2],
+          col[3],
+        ]),
       );
     };
 
@@ -2879,7 +2999,8 @@ export default function Gpu2dPlotApp() {
       const tip = v3Add(origin, vec);
       pushSeg(origin, tip, col);
       const dir = v3Normalize(vec);
-      const upRef = Math.abs(dir.z) < 0.85 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+      const upRef =
+        Math.abs(dir.z) < 0.85 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
       const side1 = v3Normalize({
         x: dir.y * upRef.z - dir.z * upRef.y,
         y: dir.z * upRef.x - dir.x * upRef.z,
@@ -2916,10 +3037,12 @@ export default function Gpu2dPlotApp() {
         if (built.translucent.length > 0) {
           transParts.push(built.translucent);
           sawTranslucent = true;
-          if (complex3dConfig.renderStyle !== "wireframe") allTranslucentWireframe = false;
+          if (complex3dConfig.renderStyle !== "wireframe")
+            allTranslucentWireframe = false;
         }
         if (built.lines.length > 0) lineParts.push(built.lines);
-        if (built.contourLines.length > 0) contourParts.push(built.contourLines);
+        if (built.contourLines.length > 0)
+          contourParts.push(built.contourLines);
         pickableSurfaces.push(built.pickable);
         if (complex3dConfig.renderStyle === "wireframe") wireframeWeight = 0.85;
         complexSurfacePayload = {
@@ -2949,7 +3072,10 @@ export default function Gpu2dPlotApp() {
           max: built.scalarMax,
         };
 
-        const zSpan = Math.max(0.5, effectiveBounds.zMax - effectiveBounds.zMin);
+        const zSpan = Math.max(
+          0.5,
+          effectiveBounds.zMax - effectiveBounds.zMin,
+        );
         const xySpan = Math.max(
           0.5,
           Math.max(
@@ -2957,7 +3083,10 @@ export default function Gpu2dPlotApp() {
             effectiveBounds.yMax - effectiveBounds.yMin,
           ),
         );
-        const zBase = Math.max(effectiveBounds.zMin, Math.min(effectiveBounds.zMax, 0));
+        const zBase = Math.max(
+          effectiveBounds.zMin,
+          Math.min(effectiveBounds.zMax, 0),
+        );
         const lift = Math.max(0.032, zSpan * 0.014);
         const strandOffset = Math.max(0.008, zSpan * 0.003);
         const strictClip = domainMode3d === "custom";
@@ -2978,11 +3107,28 @@ export default function Gpu2dPlotApp() {
           ).height;
           return strictClip ? clampToBoxZ(h) : h;
         };
-        const pushContourSeg = (a: Vec3, b: Vec3, col: [number, number, number, number], thick = false) => {
+        const pushContourSeg = (
+          a: Vec3,
+          b: Vec3,
+          col: [number, number, number, number],
+          thick = false,
+        ) => {
           contourParts.push(
             new Float32Array([
-              a.x, a.y, a.z, col[0], col[1], col[2], col[3],
-              b.x, b.y, b.z, col[0], col[1], col[2], col[3],
+              a.x,
+              a.y,
+              a.z,
+              col[0],
+              col[1],
+              col[2],
+              col[3],
+              b.x,
+              b.y,
+              b.z,
+              col[0],
+              col[1],
+              col[2],
+              col[3],
             ]),
           );
           if (thick) {
@@ -2990,15 +3136,52 @@ export default function Gpu2dPlotApp() {
             const dy = b.y - a.y;
             const lenXY = Math.hypot(dx, dy);
             const nx = lenXY > 1e-4 ? (-dy / lenXY) * strandOffset : 0;
-            const ny = lenXY > 1e-4 ? (dx / lenXY) * strandOffset : strandOffset;
+            const ny =
+              lenXY > 1e-4 ? (dx / lenXY) * strandOffset : strandOffset;
             contourParts.push(
               new Float32Array([
-                a.x, a.y, a.z + strandOffset, col[0], col[1], col[2], col[3],
-                b.x, b.y, b.z + strandOffset, col[0], col[1], col[2], col[3],
-                a.x + nx, a.y + ny, a.z, col[0], col[1], col[2], col[3],
-                b.x + nx, b.y + ny, b.z, col[0], col[1], col[2], col[3],
-                a.x - nx, a.y - ny, a.z, col[0], col[1], col[2], col[3],
-                b.x - nx, b.y - ny, b.z, col[0], col[1], col[2], col[3],
+                a.x,
+                a.y,
+                a.z + strandOffset,
+                col[0],
+                col[1],
+                col[2],
+                col[3],
+                b.x,
+                b.y,
+                b.z + strandOffset,
+                col[0],
+                col[1],
+                col[2],
+                col[3],
+                a.x + nx,
+                a.y + ny,
+                a.z,
+                col[0],
+                col[1],
+                col[2],
+                col[3],
+                b.x + nx,
+                b.y + ny,
+                b.z,
+                col[0],
+                col[1],
+                col[2],
+                col[3],
+                a.x - nx,
+                a.y - ny,
+                a.z,
+                col[0],
+                col[1],
+                col[2],
+                col[3],
+                b.x - nx,
+                b.y - ny,
+                b.z,
+                col[0],
+                col[1],
+                col[2],
+                col[3],
               ]),
             );
           }
@@ -3011,9 +3194,15 @@ export default function Gpu2dPlotApp() {
           const len = Math.hypot(vec.x, vec.y, vec.z);
           if (len < 1e-4) return;
           const dir = v3Normalize(vec);
-          const arrowLen = Math.min(Math.max(len, xySpan * 0.045), xySpan * 0.09);
+          const arrowLen = Math.min(
+            Math.max(len, xySpan * 0.045),
+            xySpan * 0.09,
+          );
           const tip = v3Add(origin, v3Scale(dir, arrowLen * 0.5));
-          const upRef = Math.abs(dir.z) < 0.85 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+          const upRef =
+            Math.abs(dir.z) < 0.85
+              ? { x: 0, y: 0, z: 1 }
+              : { x: 1, y: 0, z: 0 };
           const side1 = v3Normalize({
             x: dir.y * upRef.z - dir.z * upRef.y,
             y: dir.z * upRef.x - dir.x * upRef.z,
@@ -3053,9 +3242,18 @@ export default function Gpu2dPlotApp() {
             shape = 4;
           }
           const zSurf = evalSurfaceZ(f.z.re, f.z.im);
-          const dropCol: [number, number, number, number] = [fill[0], fill[1], fill[2], 0.55];
+          const dropCol: [number, number, number, number] = [
+            fill[0],
+            fill[1],
+            fill[2],
+            0.55,
+          ];
           if (Math.abs(zSurf - zBase) > 1e-3) {
-            pushSeg({ x: f.z.re, y: f.z.im, z: zBase }, { x: f.z.re, y: f.z.im, z: zSurf }, dropCol);
+            pushSeg(
+              { x: f.z.re, y: f.z.im, z: zBase },
+              { x: f.z.re, y: f.z.im, z: zSurf },
+              dropCol,
+            );
             screenMarkers.push({
               world: { x: f.z.re, y: f.z.im, z: zBase },
               radius: isSel ? 4.0 : 2.9,
@@ -3117,13 +3315,35 @@ export default function Gpu2dPlotApp() {
           if (!c.visible) continue;
           const isSel = c.id === selectedContourId;
           const col = hexToRgba(c.color, 1);
-          const baseCol: [number, number, number, number] = [col[0], col[1], col[2], isSel ? 0.65 : 0.44];
-          const dropCol: [number, number, number, number] = [col[0], col[1], col[2], isSel ? 0.46 : 0.28];
-          const surfaceCol: [number, number, number, number] = [col[0], col[1], col[2], isSel ? 1 : 0.92];
+          const baseCol: [number, number, number, number] = [
+            col[0],
+            col[1],
+            col[2],
+            isSel ? 0.65 : 0.44,
+          ];
+          const dropCol: [number, number, number, number] = [
+            col[0],
+            col[1],
+            col[2],
+            isSel ? 0.46 : 0.28,
+          ];
+          const surfaceCol: [number, number, number, number] = [
+            col[0],
+            col[1],
+            col[2],
+            isSel ? 1 : 0.92,
+          ];
 
-          const pushSampledEdge = (a: Complex, b: Complex, addArrow: boolean) => {
+          const pushSampledEdge = (
+            a: Complex,
+            b: Complex,
+            addArrow: boolean,
+          ) => {
             const len = Math.hypot(b.re - a.re, b.im - a.im);
-            const steps = Math.max(8, Math.min(72, Math.ceil(len / (xySpan / 64))));
+            const steps = Math.max(
+              8,
+              Math.min(72, Math.ceil(len / (xySpan / 64))),
+            );
             let prevBase: Vec3 | null = null;
             let prevSurf: Vec3 | null = null;
             let midOrigin: Vec3 | null = null;
@@ -3135,8 +3355,16 @@ export default function Gpu2dPlotApp() {
               const im = a.im + (b.im - a.im) * t;
               const pBase = { x: re, y: im, z: zBase };
               const zVal = evalSurfaceZ(re, im) + lift;
-              const pSurf = { x: re, y: im, z: strictClip ? clampToBoxZ(zVal) : zVal };
-              if (prevBase && prevSurf && (inXY(prevBase.x, prevBase.y) || inXY(re, im))) {
+              const pSurf = {
+                x: re,
+                y: im,
+                z: strictClip ? clampToBoxZ(zVal) : zVal,
+              };
+              if (
+                prevBase &&
+                prevSurf &&
+                (inXY(prevBase.x, prevBase.y) || inXY(re, im))
+              ) {
                 pushSeg(prevBase, pBase, baseCol);
                 pushContourSeg(prevSurf, pSurf, surfaceCol, isSel);
                 if (addArrow && k === midIdx + 1 && inXY(re, im)) {
@@ -3151,7 +3379,8 @@ export default function Gpu2dPlotApp() {
               prevBase = pBase;
               prevSurf = pSurf;
             }
-            if (midOrigin && midVec) pushContourArrow3d(midOrigin, midVec, surfaceCol);
+            if (midOrigin && midVec)
+              pushContourArrow3d(midOrigin, midVec, surfaceCol);
           };
 
           let labelAnchor: Vec3 | null = null;
@@ -3168,19 +3397,36 @@ export default function Gpu2dPlotApp() {
               const im = c.center.im + Math.sin(ang) * c.radius;
               const pBase = { x: re, y: im, z: zBase };
               const zVal = evalSurfaceZ(re, im) + lift;
-              const pSurf = { x: re, y: im, z: strictClip ? clampToBoxZ(zVal) : zVal };
-              if (prevBase && prevSurf && (inXY(prevBase.x, prevBase.y) || inXY(re, im))) {
+              const pSurf = {
+                x: re,
+                y: im,
+                z: strictClip ? clampToBoxZ(zVal) : zVal,
+              };
+              if (
+                prevBase &&
+                prevSurf &&
+                (inXY(prevBase.x, prevBase.y) || inXY(re, im))
+              ) {
                 pushSeg(prevBase, pBase, baseCol);
                 pushContourSeg(prevSurf, pSurf, surfaceCol, isSel);
                 if (arrowSteps.has(k) && inXY(re, im)) {
-                  pushContourArrow3d(prevSurf, {
-                    x: pSurf.x - prevSurf.x,
-                    y: pSurf.y - prevSurf.y,
-                    z: pSurf.z - prevSurf.z,
-                  }, surfaceCol);
+                  pushContourArrow3d(
+                    prevSurf,
+                    {
+                      x: pSurf.x - prevSurf.x,
+                      y: pSurf.y - prevSurf.y,
+                      z: pSurf.z - prevSurf.z,
+                    },
+                    surfaceCol,
+                  );
                 }
               }
-              if (dropSteps.has(k) && k < segs && inXY(re, im) && Math.abs(pSurf.z - zBase) > 1e-3) {
+              if (
+                dropSteps.has(k) &&
+                k < segs &&
+                inXY(re, im) &&
+                Math.abs(pSurf.z - zBase) > 1e-3
+              ) {
                 pushSeg(pBase, pSurf, dropCol);
               }
               prevBase = pBase;
@@ -3197,14 +3443,22 @@ export default function Gpu2dPlotApp() {
                 strokeWidth: 2.0,
                 shape: 0,
               });
-              labelAnchor = { x: c.center.re, y: c.center.im, z: czSurf + lift * 2.5 };
+              labelAnchor = {
+                x: c.center.re,
+                y: c.center.im,
+                z: czSurf + lift * 2.5,
+              };
             }
             const handleRe = c.center.re + c.radius;
             const handleIm = c.center.im;
             if (inXY(handleRe, handleIm)) {
               const hzVal = evalSurfaceZ(handleRe, handleIm) + lift;
               screenMarkers.push({
-                world: { x: handleRe, y: handleIm, z: strictClip ? clampToBoxZ(hzVal) : hzVal },
+                world: {
+                  x: handleRe,
+                  y: handleIm,
+                  z: strictClip ? clampToBoxZ(hzVal) : hzVal,
+                },
                 radius: isSel ? 5.6 : 4.2,
                 fill: col,
                 stroke: [1, 1, 1, 0.95],
@@ -3228,7 +3482,11 @@ export default function Gpu2dPlotApp() {
               const vzVal = evalSurfaceZ(v.re, v.im) + lift;
               const vzSurf = strictClip ? clampToBoxZ(vzVal) : vzVal;
               if (Math.abs(vzSurf - zBase) > 1e-3) {
-                pushSeg({ x: v.re, y: v.im, z: zBase }, { x: v.re, y: v.im, z: vzSurf }, dropCol);
+                pushSeg(
+                  { x: v.re, y: v.im, z: zBase },
+                  { x: v.re, y: v.im, z: vzSurf },
+                  dropCol,
+                );
               }
               screenMarkers.push({
                 world: { x: v.re, y: v.im, z: vzSurf },
@@ -3268,10 +3526,21 @@ export default function Gpu2dPlotApp() {
         }
 
         // 4. Live 3D draft contour preview while drafting polyline/polygon/circle
-        if (contourDraftCircleCenter && inXY(contourDraftCircleCenter.re, contourDraftCircleCenter.im)) {
-          const cz = evalSurfaceZ(contourDraftCircleCenter.re, contourDraftCircleCenter.im) + lift;
+        if (
+          contourDraftCircleCenter &&
+          inXY(contourDraftCircleCenter.re, contourDraftCircleCenter.im)
+        ) {
+          const cz =
+            evalSurfaceZ(
+              contourDraftCircleCenter.re,
+              contourDraftCircleCenter.im,
+            ) + lift;
           screenMarkers.push({
-            world: { x: contourDraftCircleCenter.re, y: contourDraftCircleCenter.im, z: cz },
+            world: {
+              x: contourDraftCircleCenter.re,
+              y: contourDraftCircleCenter.im,
+              z: cz,
+            },
             radius: 5.5,
             fill: [1, 1, 1, 0.95],
             stroke: [0.26, 0.22, 0.79, 1],
@@ -3280,7 +3549,9 @@ export default function Gpu2dPlotApp() {
           });
         }
         if (contourDraftVertices.length > 0) {
-          const draftCol: [number, number, number, number] = [0.26, 0.22, 0.79, 0.95];
+          const draftCol: [number, number, number, number] = [
+            0.26, 0.22, 0.79, 0.95,
+          ];
           for (let i = 0; i < contourDraftVertices.length; i++) {
             const v = contourDraftVertices[i];
             if (inXY(v.re, v.im)) {
@@ -3296,8 +3567,16 @@ export default function Gpu2dPlotApp() {
             }
             if (i > 0) {
               const a = contourDraftVertices[i - 1];
-              const pA = { x: a.re, y: a.im, z: evalSurfaceZ(a.re, a.im) + lift };
-              const pB = { x: v.re, y: v.im, z: evalSurfaceZ(v.re, v.im) + lift };
+              const pA = {
+                x: a.re,
+                y: a.im,
+                z: evalSurfaceZ(a.re, a.im) + lift,
+              };
+              const pB = {
+                x: v.re,
+                y: v.im,
+                z: evalSurfaceZ(v.re, v.im) + lift,
+              };
               pushContourSeg(pA, pB, draftCol, true);
             }
           }
@@ -3305,12 +3584,14 @@ export default function Gpu2dPlotApp() {
       }
     } else {
       // Optional divergence field function for surface coloring
-      let divFieldFn: ((x: number, y: number, z: number) => number) | null = null;
+      let divFieldFn: ((x: number, y: number, z: number) => number) | null =
+        null;
       if (vecCalcConfig.enabled && vecCalcConfig.showDivergenceOnSurface) {
         const vfList = plot3dItems.filter(
           (it): it is VectorField3DItem => it.kind === "quiver",
         );
-        const tf = vfList.find((f) => f.id === vecCalcConfig.targetFieldId) ?? vfList[0];
+        const tf =
+          vfList.find((f) => f.id === vecCalcConfig.targetFieldId) ?? vfList[0];
         const vf = tf ? compiled3d.fieldEvals.get(tf.id) : null;
         if (vf) {
           divFieldFn = (x, y, z) =>
@@ -3343,12 +3624,15 @@ export default function Gpu2dPlotApp() {
           if (built.translucent.length > 0) {
             transParts.push(built.translucent);
             sawTranslucent = true;
-            if (item.renderStyle !== "wireframe") allTranslucentWireframe = false;
+            if (item.renderStyle !== "wireframe")
+              allTranslucentWireframe = false;
           }
           if (built.lines.length > 0) lineParts.push(built.lines);
-          if (built.contourLines.length > 0) contourParts.push(built.contourLines);
+          if (built.contourLines.length > 0)
+            contourParts.push(built.contourLines);
           pickableSurfaces.push(built.pickable);
-          if (item.renderStyle === "wireframe") wireframeWeight = Math.max(wireframeWeight, 0.9);
+          if (item.renderStyle === "wireframe")
+            wireframeWeight = Math.max(wireframeWeight, 0.9);
           if (!legend && item.renderStyle === "colormap") {
             legend = {
               label: useDiv ? "∇·F" : item.name,
@@ -3361,7 +3645,8 @@ export default function Gpu2dPlotApp() {
         } else if (item.kind === "parametricSurface") {
           const ev = compiled3d.paramSurfEvals.get(item.id);
           if (!ev) continue;
-          const useDiv = divFieldFn && vecCalcConfig.targetSurfaceId === item.id;
+          const useDiv =
+            divFieldFn && vecCalcConfig.targetSurfaceId === item.id;
           const built = buildParametricSurfaceGeometry(
             item,
             ev.f1,
@@ -3376,12 +3661,15 @@ export default function Gpu2dPlotApp() {
           if (built.translucent.length > 0) {
             transParts.push(built.translucent);
             sawTranslucent = true;
-            if (item.renderStyle !== "wireframe") allTranslucentWireframe = false;
+            if (item.renderStyle !== "wireframe")
+              allTranslucentWireframe = false;
           }
           if (built.lines.length > 0) lineParts.push(built.lines);
-          if (built.contourLines.length > 0) contourParts.push(built.contourLines);
+          if (built.contourLines.length > 0)
+            contourParts.push(built.contourLines);
           pickableSurfaces.push(built.pickable);
-          if (item.renderStyle === "wireframe") wireframeWeight = Math.max(wireframeWeight, 0.9);
+          if (item.renderStyle === "wireframe")
+            wireframeWeight = Math.max(wireframeWeight, 0.9);
           if (!legend && item.renderStyle === "colormap") {
             legend = {
               label: item.name,
@@ -3394,18 +3682,30 @@ export default function Gpu2dPlotApp() {
         } else if (item.kind === "curve") {
           const ev = compiled3d.curveEvals.get(item.id);
           if (!ev) continue;
-          const built = buildParametricCurveGeometry(item, ev.f1, ev.f2, ev.f3, coordSystem3d);
+          const built = buildParametricCurveGeometry(
+            item,
+            ev.f1,
+            ev.f2,
+            ev.f3,
+            coordSystem3d,
+          );
           lineParts.push(built.lines);
           pickableCurves.push(built.pickable);
         } else if (item.kind === "quiver") {
           const ev = compiled3d.fieldEvals.get(item.id);
           if (!ev) continue;
-          lineParts.push(buildQuiver3DGeometry(item, ev.p, ev.q, ev.r, effectiveBounds));
+          lineParts.push(
+            buildQuiver3DGeometry(item, ev.p, ev.q, ev.r, effectiveBounds),
+          );
         }
       }
 
       // Differential calculus overlays
-      if (diffConfig.enabled && calc3d.diffProbe?.valid && calc3d.diffProbe.world) {
+      if (
+        diffConfig.enabled &&
+        calc3d.diffProbe?.valid &&
+        calc3d.diffProbe.world
+      ) {
         const p = calc3d.diffProbe.world;
         screenMarkers.push({
           world: p,
@@ -3425,11 +3725,18 @@ export default function Gpu2dPlotApp() {
             [0.95, 0.25, 0.15, 0.98],
           );
         }
-        if (diffConfig.showDirectional && calc3d.diffProbe.directionalDerivative !== null) {
+        if (
+          diffConfig.showDirectional &&
+          calc3d.diffProbe.directionalDerivative !== null
+        ) {
           const d = calc3d.diffProbe.unitDir;
           pushArrow3d(
             p,
-            { x: d.ux * 1.15, y: d.uy * 1.15, z: calc3d.diffProbe.directionalDerivative * 0.45 },
+            {
+              x: d.ux * 1.15,
+              y: d.uy * 1.15,
+              z: calc3d.diffProbe.directionalDerivative * 0.45,
+            },
             [0.08, 0.72, 0.45, 0.98],
           );
         }
@@ -3440,7 +3747,9 @@ export default function Gpu2dPlotApp() {
           const c1 = { x: p.x + s, y: p.y - s, z: p.z + g.gx * s - g.gy * s };
           const c2 = { x: p.x + s, y: p.y + s, z: p.z + g.gx * s + g.gy * s };
           const c3 = { x: p.x - s, y: p.y + s, z: p.z - g.gx * s + g.gy * s };
-          const tCol: [number, number, number, number] = [0.95, 0.45, 0.12, 0.85];
+          const tCol: [number, number, number, number] = [
+            0.95, 0.45, 0.12, 0.85,
+          ];
           pushSeg(c0, c1, tCol);
           pushSeg(c1, c2, tCol);
           pushSeg(c2, c3, tCol);
@@ -3471,10 +3780,16 @@ export default function Gpu2dPlotApp() {
 
       // Line integral path overlay
       if (lineIntConfig.enabled) {
-        const pathCol: [number, number, number, number] = [0.92, 0.22, 0.58, 0.98];
+        const pathCol: [number, number, number, number] = [
+          0.92, 0.22, 0.58, 0.98,
+        ];
         if (lineIntConfig.mode === "polyline") {
           for (let i = 0; i < lineIntConfig.vertices.length - 1; i++) {
-            pushSeg(lineIntConfig.vertices[i], lineIntConfig.vertices[i + 1], pathCol);
+            pushSeg(
+              lineIntConfig.vertices[i],
+              lineIntConfig.vertices[i + 1],
+              pathCol,
+            );
           }
           lineIntConfig.vertices.forEach((v, idx) => {
             screenMarkers.push({
@@ -3501,9 +3816,16 @@ export default function Gpu2dPlotApp() {
             const N = 80;
             let prev: Vec3 | null = null;
             for (let i = 0; i <= N; i++) {
-              const t = lineIntConfig.tMin + (i / N) * (lineIntConfig.tMax - lineIntConfig.tMin);
+              const t =
+                lineIntConfig.tMin +
+                (i / N) * (lineIntConfig.tMax - lineIntConfig.tMin);
               const pt = { x: cx.fn(t), y: cy.fn(t), z: cz.fn(t) };
-              if (prev && Number.isFinite(pt.x) && Number.isFinite(pt.y) && Number.isFinite(pt.z)) {
+              if (
+                prev &&
+                Number.isFinite(pt.x) &&
+                Number.isFinite(pt.y) &&
+                Number.isFinite(pt.z)
+              ) {
                 pushSeg(prev, pt, pathCol);
               }
               prev = pt;
@@ -3519,7 +3841,8 @@ export default function Gpu2dPlotApp() {
             it.kind === "surface" || it.kind === "parametricSurface",
         );
         const target =
-          allSurfs.find((s) => s.id === surfIntConfig.targetSurfaceId) ?? allSurfs[0];
+          allSurfs.find((s) => s.id === surfIntConfig.targetSurfaceId) ??
+          allSurfs[0];
         if (target) {
           let evalPt: ((u: number, v: number) => Vec3) | null = null;
           if (target.kind === "surface") {
@@ -3542,11 +3865,18 @@ export default function Gpu2dPlotApp() {
             const ev = compiled3d.paramSurfEvals.get(target.id);
             if (ev) {
               evalPt = (u, v) =>
-                fromNativeCoords3D(ev.f1(u, v), ev.f2(u, v), ev.f3(u, v), coordSystem3d);
+                fromNativeCoords3D(
+                  ev.f1(u, v),
+                  ev.f2(u, v),
+                  ev.f3(u, v),
+                  coordSystem3d,
+                );
             }
           }
           if (evalPt) {
-            const regCol: [number, number, number, number] = [0.06, 0.72, 0.65, 0.96];
+            const regCol: [number, number, number, number] = [
+              0.06, 0.72, 0.65, 0.96,
+            ];
             const steps = 28;
             const { uMin, uMax, vMin, vMax } = surfIntConfig;
             for (let i = 0; i < steps; i++) {
@@ -3572,7 +3902,8 @@ export default function Gpu2dPlotApp() {
             it.kind === "surface" || it.kind === "parametricSurface",
         );
         const target =
-          allSurfs.find((s) => s.id === vecCalcConfig.targetSurfaceId) ?? allSurfs[0];
+          allSurfs.find((s) => s.id === vecCalcConfig.targetSurfaceId) ??
+          allSurfs[0];
         if (target) {
           let evalPt: ((u: number, v: number) => Vec3) | null = null;
           if (target.kind === "surface") {
@@ -3595,26 +3926,36 @@ export default function Gpu2dPlotApp() {
             const ev = compiled3d.paramSurfEvals.get(target.id);
             if (ev) {
               evalPt = (u, v) =>
-                fromNativeCoords3D(ev.f1(u, v), ev.f2(u, v), ev.f3(u, v), coordSystem3d);
+                fromNativeCoords3D(
+                  ev.f1(u, v),
+                  ev.f2(u, v),
+                  ev.f3(u, v),
+                  coordSystem3d,
+                );
             }
           }
           if (evalPt) {
             const nDen = Math.max(2, vecCalcConfig.normalDensity);
             const eps = 1e-3;
             const flip = vecCalcConfig.flipOrientation ? -1 : 1;
-            const nCol: [number, number, number, number] = vecCalcConfig.flipOrientation
-              ? [0.92, 0.36, 0.18, 0.9]
-              : [0.14, 0.56, 0.95, 0.9];
+            const nCol: [number, number, number, number] =
+              vecCalcConfig.flipOrientation
+                ? [0.92, 0.36, 0.18, 0.9]
+                : [0.14, 0.56, 0.95, 0.9];
             for (let iv = 1; iv < nDen; iv++) {
               const v = target.vMin + (iv / nDen) * (target.vMax - target.vMin);
               for (let iu = 1; iu < nDen; iu++) {
-                const u = target.uMin + (iu / nDen) * (target.uMax - target.uMin);
+                const u =
+                  target.uMin + (iu / nDen) * (target.uMax - target.uMin);
                 const p = evalPt(u, v);
                 const pU = evalPt(u + eps, v);
                 const pV = evalPt(u, v + eps);
                 if (
-                  !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z) ||
-                  !Number.isFinite(pU.z) || !Number.isFinite(pV.z)
+                  !Number.isFinite(p.x) ||
+                  !Number.isFinite(p.y) ||
+                  !Number.isFinite(p.z) ||
+                  !Number.isFinite(pU.z) ||
+                  !Number.isFinite(pV.z)
                 ) {
                   continue;
                 }
@@ -3652,7 +3993,7 @@ export default function Gpu2dPlotApp() {
       });
     }
 
-    meshRev3dRef.current += 1
+    meshRev3dRef.current += 1;
     return {
       sceneBase: {
         bounds: effectiveBounds,
@@ -3666,7 +4007,8 @@ export default function Gpu2dPlotApp() {
           lineVertices: concatFloat32(lineParts),
           contourLineVertices: concatFloat32(contourParts),
           meshRevision: meshRev3dRef.current,
-          useTranslucentDepthPrepass: sawTranslucent && !allTranslucentWireframe,
+          useTranslucentDepthPrepass:
+            sawTranslucent && !allTranslucentWireframe,
           wireframeMask: wireframeWeight > 0 ? 1 : 0,
         },
         screenLabels,
@@ -3787,7 +4129,11 @@ export default function Gpu2dPlotApp() {
               contourId: cHit.contourId,
             };
           }
-          if (cHit.kind === "body" && mode === "contour" && contourTool === "select") {
+          if (
+            cHit.kind === "body" &&
+            mode === "contour" &&
+            contourTool === "select"
+          ) {
             const w = screenToWorld(sx, sy, transform);
             return {
               kind: "complexBody",
@@ -3952,7 +4298,12 @@ export default function Gpu2dPlotApp() {
         if (lineIntConfig.enabled && lineIntConfig.mode === "polyline") {
           for (let i = 0; i < lineIntConfig.vertices.length; i++) {
             const v = lineIntConfig.vertices[i];
-            const sc = projectWorldToScreen(v, viewProj, canvasSize.width, canvasSize.height);
+            const sc = projectWorldToScreen(
+              v,
+              viewProj,
+              canvasSize.width,
+              canvasSize.height,
+            );
             if (sc && Math.hypot(sc.x - pos.x, sc.y - pos.y) < 15) {
               drag3dRef.current = {
                 kind: "editVertex",
@@ -3967,7 +4318,12 @@ export default function Gpu2dPlotApp() {
         // Check differential probe handle
         if (diffConfig.enabled && calc3d.diffProbe?.world) {
           const p = calc3d.diffProbe.world;
-          const sc = projectWorldToScreen(p, viewProj, canvasSize.width, canvasSize.height);
+          const sc = projectWorldToScreen(
+            p,
+            viewProj,
+            canvasSize.width,
+            canvasSize.height,
+          );
           if (sc && Math.hypot(sc.x - pos.x, sc.y - pos.y) < 15) {
             drag3dRef.current = {
               kind: "editDiffProbe",
@@ -3979,7 +4335,12 @@ export default function Gpu2dPlotApp() {
         }
       }
 
-      if (workspaceTab === "complex" && complexDim === "3d" && mode3d === "edit" && contourTool === "select") {
+      if (
+        workspaceTab === "complex" &&
+        complexDim === "3d" &&
+        mode3d === "edit" &&
+        contourTool === "select"
+      ) {
         const { viewProj } = getViewProjectionMatrix(
           camera3d,
           canvasSize.width,
@@ -3988,7 +4349,10 @@ export default function Gpu2dPlotApp() {
           effectiveBounds3d,
         );
         const cEval = activeCompiledComplex?.evaluator;
-        const zSpan = Math.max(0.5, effectiveBounds3d.zMax - effectiveBounds3d.zMin);
+        const zSpan = Math.max(
+          0.5,
+          effectiveBounds3d.zMax - effectiveBounds3d.zMin,
+        );
         const lift = Math.max(0.032, zSpan * 0.014);
         const strictClip = domainMode3d === "custom";
         const evalZ = (re: number, im: number) => {
@@ -4001,7 +4365,10 @@ export default function Gpu2dPlotApp() {
           ).height;
           const zv = h + lift;
           return strictClip
-            ? Math.max(effectiveBounds3d.zMin, Math.min(effectiveBounds3d.zMax, zv))
+            ? Math.max(
+                effectiveBounds3d.zMin,
+                Math.min(effectiveBounds3d.zMax, zv),
+              )
             : zv;
         };
         for (const c of complexContours) {
@@ -4010,27 +4377,58 @@ export default function Gpu2dPlotApp() {
             const hRe = c.center.re + c.radius;
             const hIm = c.center.im;
             const hz = evalZ(hRe, hIm);
-            const hSc = projectWorldToScreen({ x: hRe, y: hIm, z: hz }, viewProj, canvasSize.width, canvasSize.height);
+            const hSc = projectWorldToScreen(
+              { x: hRe, y: hIm, z: hz },
+              viewProj,
+              canvasSize.width,
+              canvasSize.height,
+            );
             if (hSc && Math.hypot(hSc.x - pos.x, hSc.y - pos.y) < 15) {
               setSelectedContourId(c.id);
-              drag3dRef.current = { kind: "complexContourRadius", pointerId: e.pointerId, contourId: c.id, zPlane: hz };
+              drag3dRef.current = {
+                kind: "complexContourRadius",
+                pointerId: e.pointerId,
+                contourId: c.id,
+                zPlane: hz,
+              };
               return;
             }
             const cz = evalZ(c.center.re, c.center.im);
-            const cSc = projectWorldToScreen({ x: c.center.re, y: c.center.im, z: cz }, viewProj, canvasSize.width, canvasSize.height);
+            const cSc = projectWorldToScreen(
+              { x: c.center.re, y: c.center.im, z: cz },
+              viewProj,
+              canvasSize.width,
+              canvasSize.height,
+            );
             if (cSc && Math.hypot(cSc.x - pos.x, cSc.y - pos.y) < 15) {
               setSelectedContourId(c.id);
-              drag3dRef.current = { kind: "complexContourCenter", pointerId: e.pointerId, contourId: c.id, zPlane: cz };
+              drag3dRef.current = {
+                kind: "complexContourCenter",
+                pointerId: e.pointerId,
+                contourId: c.id,
+                zPlane: cz,
+              };
               return;
             }
           } else {
             for (let i = 0; i < c.vertices.length; i++) {
               const v = c.vertices[i];
               const vz = evalZ(v.re, v.im);
-              const sc = projectWorldToScreen({ x: v.re, y: v.im, z: vz }, viewProj, canvasSize.width, canvasSize.height);
+              const sc = projectWorldToScreen(
+                { x: v.re, y: v.im, z: vz },
+                viewProj,
+                canvasSize.width,
+                canvasSize.height,
+              );
               if (sc && Math.hypot(sc.x - pos.x, sc.y - pos.y) < 15) {
                 setSelectedContourId(c.id);
-                drag3dRef.current = { kind: "complexContourVertex", pointerId: e.pointerId, contourId: c.id, index: i, zPlane: vz };
+                drag3dRef.current = {
+                  kind: "complexContourVertex",
+                  pointerId: e.pointerId,
+                  contourId: c.id,
+                  index: i,
+                  zPlane: vz,
+                };
                 return;
               }
             }
@@ -4060,7 +4458,13 @@ export default function Gpu2dPlotApp() {
       !contourDraftCircleCenter
     ) {
       if (e.altKey && !e.ctrlKey) {
-        const cHit = hitTestContour(complexContours, pos.x, pos.y, transform, 14);
+        const cHit = hitTestContour(
+          complexContours,
+          pos.x,
+          pos.y,
+          transform,
+          14,
+        );
         if (cHit && cHit.kind === "vertex") {
           e.preventDefault();
           setSelectedContourId(cHit.contourId);
@@ -4151,7 +4555,13 @@ export default function Gpu2dPlotApp() {
           d3.lastY = pos.y;
           setCamera3d((prev) => panCamera3D(prev, dx, dy, canvasSize.height));
         } else if (d3.kind === "editVertex") {
-          const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+          const ray = screenToRay3D(
+            pos.x,
+            pos.y,
+            camera3d,
+            canvasSize.width,
+            canvasSize.height,
+          );
           const hit = intersectRayPlaneZ(ray.origin, ray.dir, d3.zPlane);
           if (hit) {
             setLineIntConfig((prev) => ({
@@ -4162,17 +4572,35 @@ export default function Gpu2dPlotApp() {
             }));
           }
         } else if (d3.kind === "editDiffProbe") {
-          const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+          const ray = screenToRay3D(
+            pos.x,
+            pos.y,
+            camera3d,
+            canvasSize.width,
+            canvasSize.height,
+          );
           const hit = intersectRayPlaneZ(ray.origin, ray.dir, d3.zPlane);
           if (hit) {
             setDiffConfig((prev) => ({
               ...prev,
-              probeX: Math.max(activeBounds3d.xMin, Math.min(activeBounds3d.xMax, hit.x)),
-              probeY: Math.max(activeBounds3d.yMin, Math.min(activeBounds3d.yMax, hit.y)),
+              probeX: Math.max(
+                activeBounds3d.xMin,
+                Math.min(activeBounds3d.xMax, hit.x),
+              ),
+              probeY: Math.max(
+                activeBounds3d.yMin,
+                Math.min(activeBounds3d.yMax, hit.y),
+              ),
             }));
           }
         } else if (d3.kind === "complexContourVertex") {
-          const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+          const ray = screenToRay3D(
+            pos.x,
+            pos.y,
+            camera3d,
+            canvasSize.width,
+            canvasSize.height,
+          );
           const hit = intersectRayPlaneZ(ray.origin, ray.dir, d3.zPlane);
           if (hit) {
             setComplexContours((prev) =>
@@ -4189,23 +4617,43 @@ export default function Gpu2dPlotApp() {
             );
           }
         } else if (d3.kind === "complexContourCenter") {
-          const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
-          const hit = intersectRayPlaneZ(ray.origin, ray.dir, d3.zPlane);
-          if (hit) {
-            setComplexContours((prev) =>
-              prev.map((c) =>
-                c.id === d3.contourId ? { ...c, center: { re: hit.x, im: hit.y } } : c,
-              ),
-            );
-          }
-        } else if (d3.kind === "complexContourRadius") {
-          const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+          const ray = screenToRay3D(
+            pos.x,
+            pos.y,
+            camera3d,
+            canvasSize.width,
+            canvasSize.height,
+          );
           const hit = intersectRayPlaneZ(ray.origin, ray.dir, d3.zPlane);
           if (hit) {
             setComplexContours((prev) =>
               prev.map((c) =>
                 c.id === d3.contourId
-                  ? { ...c, radius: Math.max(0.08, Math.hypot(hit.x - c.center.re, hit.y - c.center.im)) }
+                  ? { ...c, center: { re: hit.x, im: hit.y } }
+                  : c,
+              ),
+            );
+          }
+        } else if (d3.kind === "complexContourRadius") {
+          const ray = screenToRay3D(
+            pos.x,
+            pos.y,
+            camera3d,
+            canvasSize.width,
+            canvasSize.height,
+          );
+          const hit = intersectRayPlaneZ(ray.origin, ray.dir, d3.zPlane);
+          if (hit) {
+            setComplexContours((prev) =>
+              prev.map((c) =>
+                c.id === d3.contourId
+                  ? {
+                      ...c,
+                      radius: Math.max(
+                        0.08,
+                        Math.hypot(hit.x - c.center.re, hit.y - c.center.im),
+                      ),
+                    }
                   : c,
               ),
             );
@@ -4215,7 +4663,13 @@ export default function Gpu2dPlotApp() {
       }
 
       if (mode3d === "inspect") {
-        const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+        const ray = screenToRay3D(
+          pos.x,
+          pos.y,
+          camera3d,
+          canvasSize.width,
+          canvasSize.height,
+        );
         const hit = pickScene3D(
           ray.origin,
           ray.dir,
@@ -4301,9 +4755,7 @@ export default function Gpu2dPlotApp() {
       const w = screenToWorld(pos.x, pos.y, transform);
       setComplexContours((prev) =>
         prev.map((c) =>
-          c.id === drag.contourId
-            ? { ...c, center: { re: w.x, im: w.y } }
-            : c,
+          c.id === drag.contourId ? { ...c, center: { re: w.x, im: w.y } } : c,
         ),
       );
     } else if (drag.kind === "complexRadius") {
@@ -4367,7 +4819,10 @@ export default function Gpu2dPlotApp() {
                 complex3dConfig.clampMax,
               ).height;
               return strictClip
-                ? Math.max(effectiveBounds3d.zMin, Math.min(effectiveBounds3d.zMax, h))
+                ? Math.max(
+                    effectiveBounds3d.zMin,
+                    Math.min(effectiveBounds3d.zMax, h),
+                  )
                 : h;
             };
 
@@ -4395,14 +4850,21 @@ export default function Gpu2dPlotApp() {
               }
             }
 
-            const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+            const ray = screenToRay3D(
+              pos.x,
+              pos.y,
+              camera3d,
+              canvasSize.width,
+              canvasSize.height,
+            );
             const hit = pickScene3D(
               ray.origin,
               ray.dir,
               scene3dPickRef.current.surfaces,
               scene3dPickRef.current.curves,
             );
-            const planeHit = hit?.world ?? intersectRayPlaneZ(ray.origin, ray.dir, 0);
+            const planeHit =
+              hit?.world ?? intersectRayPlaneZ(ray.origin, ray.dir, 0);
             if (!planeHit) return;
             const zClick: Complex = { re: planeHit.x, im: planeHit.y };
 
@@ -4440,7 +4902,10 @@ export default function Gpu2dPlotApp() {
                       center: contourDraftCircleCenter,
                       radius,
                       orientation: "ccw",
-                      color: DEFAULT_CURVE_COLORS[prev.length % DEFAULT_CURVE_COLORS.length],
+                      color:
+                        DEFAULT_CURVE_COLORS[
+                          prev.length % DEFAULT_CURVE_COLORS.length
+                        ],
                       visible: true,
                     },
                   ]);
@@ -4451,7 +4916,13 @@ export default function Gpu2dPlotApp() {
               }
             }
           } else if (mode3d === "inspect") {
-            const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+            const ray = screenToRay3D(
+              pos.x,
+              pos.y,
+              camera3d,
+              canvasSize.width,
+              canvasSize.height,
+            );
             const hit = pickScene3D(
               ray.origin,
               ray.dir,
@@ -4473,14 +4944,21 @@ export default function Gpu2dPlotApp() {
               ]);
             }
           } else if (workspaceTab === "3d" && mode3d === "edit") {
-            const ray = screenToRay3D(pos.x, pos.y, camera3d, canvasSize.width, canvasSize.height);
+            const ray = screenToRay3D(
+              pos.x,
+              pos.y,
+              camera3d,
+              canvasSize.width,
+              canvasSize.height,
+            );
             const hit = pickScene3D(
               ray.origin,
               ray.dir,
               scene3dPickRef.current.surfaces,
               scene3dPickRef.current.curves,
             );
-            const planeHit = hit?.world ?? intersectRayPlaneZ(ray.origin, ray.dir, 0);
+            const planeHit =
+              hit?.world ?? intersectRayPlaneZ(ray.origin, ray.dir, 0);
             if (planeHit) {
               if (lineIntConfig.enabled && lineIntConfig.mode === "polyline") {
                 setLineIntConfig((prev) => ({
@@ -4490,8 +4968,14 @@ export default function Gpu2dPlotApp() {
               } else if (diffConfig.enabled) {
                 setDiffConfig((prev) => ({
                   ...prev,
-                  probeX: Math.max(activeBounds3d.xMin, Math.min(activeBounds3d.xMax, planeHit.x)),
-                  probeY: Math.max(activeBounds3d.yMin, Math.min(activeBounds3d.yMax, planeHit.y)),
+                  probeX: Math.max(
+                    activeBounds3d.xMin,
+                    Math.min(activeBounds3d.xMax, planeHit.x),
+                  ),
+                  probeY: Math.max(
+                    activeBounds3d.yMin,
+                    Math.min(activeBounds3d.yMax, planeHit.y),
+                  ),
                 }));
               } else {
                 setLineIntConfig((prev) => ({
@@ -4584,7 +5068,9 @@ export default function Gpu2dPlotApp() {
                 radius,
                 orientation: "ccw",
                 color:
-                  DEFAULT_CURVE_COLORS[prev.length % DEFAULT_CURVE_COLORS.length],
+                  DEFAULT_CURVE_COLORS[
+                    prev.length % DEFAULT_CURVE_COLORS.length
+                  ],
                 visible: true,
               },
             ]);
@@ -4595,7 +5081,13 @@ export default function Gpu2dPlotApp() {
           return;
         }
         // Select contour body if clicked
-        const hit = hitTestContour(complexContours, pos.x, pos.y, transform, 14);
+        const hit = hitTestContour(
+          complexContours,
+          pos.x,
+          pos.y,
+          transform,
+          14,
+        );
         if (hit) setSelectedContourId(hit.contourId);
       }
       return;
@@ -5029,7 +5521,11 @@ export default function Gpu2dPlotApp() {
           x: 0.5 * (effectiveBounds3d.xMin + effectiveBounds3d.xMax),
           y: 0.5 * (effectiveBounds3d.yMin + effectiveBounds3d.yMax),
         }
-      : screenToWorld(canvasSize.width * 0.5, canvasSize.height * 0.5, transform);
+      : screenToWorld(
+          canvasSize.width * 0.5,
+          canvasSize.height * 0.5,
+          transform,
+        );
     const cx = Number(centerW.x.toFixed(2));
     const cy = Number(centerW.y.toFixed(2));
     const scaleSpan = in3d
@@ -5042,7 +5538,8 @@ export default function Gpu2dPlotApp() {
         )
       : 1;
     setComplexContours((prev) => {
-      const color = DEFAULT_CURVE_COLORS[prev.length % DEFAULT_CURVE_COLORS.length];
+      const color =
+        DEFAULT_CURVE_COLORS[prev.length % DEFAULT_CURVE_COLORS.length];
       const name = `γ${prev.length + 1}`;
       if (kind === "circle") {
         return [
@@ -5110,7 +5607,17 @@ export default function Gpu2dPlotApp() {
   };
 
   // Add visualization helpers (compute color & name inside updater so rapid adds stay distinct)
-  const addVisualization = (kind: VisualizationItem["kind"]) => {
+  const toggleExpanded = (id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const addVisualization = (kind: Plot2dAddKind) => {
+    if (kind === "polar") return;
     const id = nextId(kind.slice(0, 3), idCounterRef);
     setVisualizations((prev) => {
       const color =
@@ -5190,6 +5697,9 @@ export default function Gpu2dPlotApp() {
       };
       return [...prev, item];
     });
+    if (kind !== "function") {
+      setExpandedIds((prev) => new Set(prev).add(id));
+    }
   };
 
   const updateVis = (id: string, patch: Partial<VisualizationItem>) => {
@@ -5416,432 +5926,806 @@ export default function Gpu2dPlotApp() {
     ? realFunctions.find((f) => f.id === pendingIntersectFnId)
     : null;
 
+  const toolbarModes: ToolbarModeOption[] = is3DViewport
+    ? [
+        {
+          id: "orbit",
+          label: "Orbit",
+          title:
+            "Drag to orbit, Shift+drag or right-drag to pan, scroll to zoom",
+        },
+        {
+          id: "inspect",
+          label: "Inspect/Pick",
+          title: "Hover to inspect surface coordinates and click to pin",
+        },
+        {
+          id: "edit",
+          label: workspaceTab === "3d" ? "Edit Path/Region" : "Edit Contour",
+          title:
+            workspaceTab === "3d"
+              ? "Click to add line-integral vertices or drag handles"
+              : "Create, drag, and edit complex integration contours on the 3D surface",
+        },
+      ]
+    : workspaceTab === "complex"
+      ? [
+          {
+            id: "pan",
+            label: "Pan",
+            title: "Pan and zoom complex plane; hover inspects values",
+          },
+          {
+            id: "inspect",
+            label: "Inspect/Pin",
+            title: "Click to pin inspection points on the complex plane",
+          },
+          {
+            id: "contour",
+            label: "Contour Edit",
+            title: "Create, drag, and edit integration contours",
+          },
+        ]
+      : [
+          {
+            id: "pan",
+            label: "Pan",
+            title: "Pan viewport and drag handles",
+          },
+          {
+            id: "tangent",
+            label: "Tangent",
+            title: "Click a curve to add a tangent line",
+          },
+          {
+            id: "integral",
+            label: coordSystem === "polar" ? "Sector" : "Integral",
+            title:
+              coordSystem === "polar"
+                ? "Click two angles on an r(θ) curve to shade a sector area"
+                : "Click two points on a curve for a definite integral",
+          },
+          ...(coordSystem === "cartesian"
+            ? [
+                {
+                  id: "extremum",
+                  label: "Extrema",
+                  title: "Click a curve to mark local minima and maxima",
+                },
+                {
+                  id: "root",
+                  label: "Roots",
+                  title: "Click a curve to mark roots f(x) = 0",
+                },
+                {
+                  id: "intersect",
+                  label: "Intersect",
+                  title: "Click two curves consecutively to mark intersections",
+                },
+              ]
+            : []),
+        ];
+
+  let viewportHint = "";
+  if (is3DViewport && mode3d !== "orbit") {
+    viewportHint =
+      mode3d === "inspect"
+        ? workspaceTab === "complex"
+          ? "Hover to inspect · Click marker to select · Click surface to pin · Drag to orbit."
+          : "Hover to inspect surface coordinates · Click to pin · Drag to orbit."
+        : workspaceTab === "complex"
+          ? contourTool === "circle"
+            ? contourDraftCircleCenter
+              ? "Click surface to set circle radius · Drag to orbit."
+              : "Click surface to place circle center · Drag to orbit."
+            : contourTool === "polyline" || contourTool === "polygon"
+              ? `Click surface to add contour vertices (${contourDraftVertices.length}) · Double-click or Finish path.`
+              : "Drag contour vertices, center, or radius handle on the 3D surface · Shift+drag to pan."
+          : "Click to add line-integral vertex · Drag P-handles or probe · Shift+drag to pan.";
+  } else if (!is3DViewport && mode !== "pan") {
+    if (coordSystem === "complex") {
+      viewportHint =
+        mode === "inspect"
+          ? "Click anywhere to pin an inspection point; drag existing pins to move."
+          : contourTool === "circle"
+            ? contourDraftCircleCenter
+              ? "Click to set the circle radius."
+              : "Click to place the circle center."
+            : contourTool === "polyline" || contourTool === "polygon"
+              ? `Click to add vertices (${contourDraftVertices.length}); double-click or press Finish path.`
+              : "Drag vertices or edges to edit · Ctrl+click edge to add vertex · Alt+click vertex to delete.";
+    } else if (coordSystem === "polar") {
+      viewportHint =
+        mode === "tangent"
+          ? "Click an r(θ) curve to add a polar tangent point."
+          : pendingPolarIntegral
+            ? `Click a second angle on ${pendingPolarFn?.name ?? "curve"} to set θ₂ (θ₁ = ${formatAngle(pendingPolarIntegral.a, angleUnit)}).`
+            : "Click an r(θ) curve to place the first sector angle (θ₁).";
+    } else {
+      viewportHint =
+        mode === "tangent"
+          ? "Click a function curve to add a tangent point."
+          : mode === "extremum"
+            ? "Click a function curve to show its local extrema."
+            : mode === "root"
+              ? "Click a function curve to show its roots."
+              : mode === "intersect"
+                ? pendingIntersectFn
+                  ? `Selected ${pendingIntersectFn.name}. Click a second function curve to find intersections.`
+                  : "Click the first function curve to find intersections."
+                : pendingIntegral
+                  ? `Click a second point on ${pendingFn?.name ?? "curve"} to set b (a = ${formatValue(pendingIntegral.a, 2)}).`
+                  : "Click a function curve to place the first integral bound (a).";
+    }
+  }
+
+  const workspaceSubtitle =
+    workspaceTab === "2d"
+      ? coordSystem === "polar"
+        ? "Polar"
+        : "Cartesian"
+      : workspaceTab === "complex"
+        ? `Complex ${complexDim.toUpperCase()}`
+        : "3D";
+
+  const showAxisToggle =
+    is3DViewport || (workspaceTab === "2d" && coordSystem === "cartesian");
+  const showAngleToggle = workspaceTab !== "2d" || coordSystem === "polar";
+
+  const handleExport = useCallback(
+    async (format: PlotExportFormat) => {
+      const plot = plotRef.current;
+      if (!plot) return;
+      const suffix =
+        workspaceTab === "3d"
+          ? `gpu-3d-${coordSystem3d}`
+          : workspaceTab === "complex"
+            ? `gpu-complex-${complexDim}`
+            : coordSystem === "polar"
+              ? "gpu-polar-plot"
+              : "gpu-2d-plot";
+      await plot.exportPlot(format, suffix);
+    },
+    [complexDim, coordSystem, coordSystem3d, workspaceTab],
+  );
+
   return (
-    <main className="flex flex-1 min-h-0 w-full flex-col overflow-hidden bg-primary text-text">
-      {/* Compact single-row toolbar */}
-      <div className="flex items-center justify-between gap-2 border-b border-text/15 px-3 py-2 overflow-x-auto dark:border-white/15 shrink-0">
-        <div className="flex items-center gap-3 shrink-0">
-          <h1 className="text-sm font-semibold tracking-tight whitespace-nowrap shrink-0">
-            Graphing calculator
-          </h1>
-
-          {/* Top-level workspace tab: 2D | 3D | Complex */}
-          <div
-            role="group"
-            aria-label="Workspace mode"
-            className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
-          >
-            {(
-              [
-                { id: "2d", label: "2D" },
-                { id: "3d", label: "3D" },
-                { id: "complex", label: "Complex" },
-              ] as const
-            ).map((item) => {
-              const active = workspaceTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleWorkspaceTabChange(item.id)}
-                  aria-pressed={active}
-                  className={`px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
-                    active
-                      ? "bg-text text-primary dark:bg-white dark:text-stone-900"
-                      : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Sub-selector: Cartesian|Polar (2D), 2D|3D toggle (Complex), or Cart|Cyl|Sph (3D) */}
-          {workspaceTab === "2d" ? (
-            <div
-              role="group"
-              aria-label="2D coordinate system"
-              className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
-            >
-              {(
-                [
-                  { id: "cartesian", label: "Cartesian" },
-                  { id: "polar", label: "Polar" },
-                ] as const
-              ).map((item) => {
-                const active = coordSystem === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleCoordSystemChange(item.id)}
-                    aria-pressed={active}
-                    className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
-                      active
-                        ? "bg-text text-primary dark:bg-white dark:text-stone-900"
-                        : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
-          ) : workspaceTab === "complex" ? (
-            <div
-              role="group"
-              aria-label="Complex dimension"
-              className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
-            >
-              {(
-                [
-                  { id: "2d", label: "2D Plane" },
-                  { id: "3d", label: "3D Relief" },
-                ] as const
-              ).map((item) => {
-                const active = complexDim === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setComplexDim(item.id);
-                      setHoverHit3d(null);
-                      if (item.id === "3d") setMode3d("orbit");
-                    }}
-                    aria-pressed={active}
-                    className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
-                      active
-                        ? "bg-text text-primary dark:bg-white dark:text-stone-900"
-                        : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div
-              role="group"
-              aria-label="3D coordinate system"
-              className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
-            >
-              {(
-                [
-                  { id: "cartesian", label: "Cartesian" },
-                  { id: "cylindrical", label: "Cylindrical" },
-                  { id: "spherical", label: "Spherical" },
-                ] as const
-              ).map((item) => {
-                const active = coordSystem3d === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setCoordSystem3d(item.id)}
-                    aria-pressed={active}
-                    className={`px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
-                      active
-                        ? "bg-text text-primary dark:bg-white dark:text-stone-900"
-                        : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Interaction mode segmented buttons */}
-          <div
-            role="group"
-            aria-label="Interaction mode"
-            className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
-          >
-            {is3DViewport
-              ? (
-                  [
-                    {
-                      id: "orbit" as const,
-                      label: "Orbit",
-                      title: "Drag to orbit, Shift+drag or right-drag to pan, scroll to zoom",
-                      show: true,
+    <PlotWorkspaceShell
+      title="GPU Plotter"
+      subtitle={workspaceSubtitle}
+      panelOpen={panelOpen}
+      onTogglePanel={() => setPanelOpen((v) => !v)}
+      toolbarOpen={toolbarOpen}
+      onToggleToolbar={() => setToolbarOpen((v) => !v)}
+      viewportHint={viewportHint}
+      toolbar={
+        <PlotTopToolbar
+          panelOpen={panelOpen}
+          onTogglePanel={() => setPanelOpen((v) => !v)}
+          onToggleToolbar={() => setToolbarOpen(false)}
+          leadingSlot={
+            <PlotSegmented<WorkspaceTab>
+              ariaLabel="Workspace mode"
+              value={workspaceTab}
+              onChange={handleWorkspaceTabChange}
+              size="xs"
+              variant="solid"
+              fullWidth={false}
+              options={[
+                { value: "2d", label: "2D" },
+                { value: "3d", label: "3D" },
+                { value: "complex", label: "Complex" },
+              ]}
+            />
+          }
+          subSelectorSlot={
+            workspaceTab === "2d" ? (
+              <PlotSegmented<"cartesian" | "polar">
+                ariaLabel="2D coordinate system"
+                value={coordSystem === "polar" ? "polar" : "cartesian"}
+                onChange={(next) => handleCoordSystemChange(next)}
+                size="xs"
+                variant="subtle"
+                fullWidth={false}
+                options={[
+                  { value: "cartesian", label: "Cartesian" },
+                  { value: "polar", label: "Polar" },
+                ]}
+              />
+            ) : workspaceTab === "complex" ? (
+              <PlotSegmented<ComplexDimension>
+                ariaLabel="Complex dimension"
+                value={complexDim}
+                onChange={(next) => {
+                  setComplexDim(next);
+                  setHoverHit3d(null);
+                  if (next === "3d") setMode3d("orbit");
+                }}
+                size="xs"
+                variant="subtle"
+                fullWidth={false}
+                options={[
+                  { value: "2d", label: "2D Plane" },
+                  { value: "3d", label: "3D Relief" },
+                ]}
+              />
+            ) : (
+              <PlotSegmented<CoordSystem3D>
+                ariaLabel="3D coordinate system"
+                value={coordSystem3d}
+                onChange={setCoordSystem3d}
+                size="xs"
+                variant="subtle"
+                fullWidth={false}
+                options={[
+                  { value: "cartesian", label: "Cartesian" },
+                  { value: "cylindrical", label: "Cylindrical" },
+                  { value: "spherical", label: "Spherical" },
+                ]}
+              />
+            )
+          }
+          modeOptions={toolbarModes}
+          activeMode={is3DViewport ? mode3d : mode}
+          onModeChange={(next) =>
+            is3DViewport
+              ? setMode3d(next as InteractionMode3D)
+              : handleModeChange(next as InteractionMode)
+          }
+          axisLayout={
+            showAxisToggle
+              ? is3DViewport
+                ? axisLayout3d
+                : axisLayout
+              : undefined
+          }
+          onAxisLayoutChange={
+            showAxisToggle
+              ? (layout) =>
+                  is3DViewport ? setAxisLayout3d(layout) : setAxisLayout(layout)
+              : undefined
+          }
+          angleUnit={showAngleToggle ? angleUnit : undefined}
+          onAngleUnitChange={
+            showAngleToggle ? handleAngleUnitChange : undefined
+          }
+          showCrosshair={!is3DViewport ? showCrosshair : undefined}
+          onToggleCrosshair={
+            !is3DViewport ? () => setShowCrosshair((v) => !v) : undefined
+          }
+          snappingEnabled={
+            !is3DViewport && workspaceTab === "2d"
+              ? snapping.enabled
+              : undefined
+          }
+          onToggleSnapping={
+            !is3DViewport && workspaceTab === "2d"
+              ? () =>
+                  setSnapping((prev) => ({
+                    ...prev,
+                    enabled: !prev.enabled,
+                  }))
+              : undefined
+          }
+          onResetView={handleResetView}
+          onExport={handleExport}
+        />
+      }
+      sidebar={
+        workspaceTab === "3d" ? (
+          <Plot3dControlsPanel
+            coordSystem3d={coordSystem3d}
+            angleUnit={angleUnit}
+            domainMode={domainMode3d}
+            bounds={bounds3d}
+            activeBounds={activeBounds3d}
+            items={plot3dItems}
+            selectedItemId={selectedPlot3dId}
+            itemErrors={compiled3d.errors}
+            diffConfig={diffConfig}
+            diffProbe={calc3d.diffProbe}
+            criticalPoints={calc3d.criticalPoints}
+            lineIntConfig={lineIntConfig}
+            lineIntResult={calc3d.lineIntResult}
+            surfIntConfig={surfIntConfig}
+            surfIntResult={calc3d.surfIntResult}
+            vecCalcConfig={vecCalcConfig}
+            fluxResult={calc3d.fluxResult}
+            divergenceProbe={calc3d.divergenceProbe}
+            pins={pins3d}
+            onChangeDomainMode={setDomainMode3d}
+            onUpdateBounds={(patch) =>
+              setBounds3d((prev) => ({ ...prev, ...patch }))
+            }
+            onSelectItem={setSelectedPlot3dId}
+            onAddItem={(kind) => {
+              const id = nextId("p3i", idCounterRef);
+              setPlot3dItems((prev) => {
+                const idx = prev.length + 1;
+                const color =
+                  DEFAULT_CURVE_COLORS[idx % DEFAULT_CURVE_COLORS.length];
+                let item: Plot3DItem;
+                if (kind === "surface") {
+                  item = {
+                    id,
+                    kind: "surface",
+                    name: `S${idx}`,
+                    expression:
+                      coordSystem3d === "cylindrical"
+                        ? "0.6 * r"
+                        : coordSystem3d === "spherical"
+                          ? "2.0"
+                          : "0.2 * (x^2 - y^2)",
+                    cylindricalSolveFor: "z",
+                    uMin:
+                      coordSystem3d === "cylindrical"
+                        ? 0
+                        : coordSystem3d === "spherical"
+                          ? 0
+                          : -3.5,
+                    uMax:
+                      coordSystem3d === "cylindrical"
+                        ? 3.5
+                        : coordSystem3d === "spherical"
+                          ? Math.PI * 2
+                          : 3.5,
+                    vMin:
+                      coordSystem3d === "cylindrical"
+                        ? 0
+                        : coordSystem3d === "spherical"
+                          ? 0.05
+                          : -3.5,
+                    vMax:
+                      coordSystem3d === "cylindrical"
+                        ? Math.PI * 2
+                        : coordSystem3d === "spherical"
+                          ? Math.PI - 0.05
+                          : 3.5,
+                    resolution: 48,
+                    renderStyle: "colormap",
+                    colormap: "plasma",
+                    color,
+                    opacity: 0.9,
+                    surfaceContours: {
+                      enabled: false,
+                      interval: 0.5,
+                      color: "#0f172a",
+                      width: 1.2,
                     },
-                    {
-                      id: "inspect" as const,
-                      label: "Inspect/Pick",
-                      title: "Hover to inspect surface coordinates and click to pin",
-                      show: true,
+                    projectedContours: {
+                      xy: false,
+                      xz: false,
+                      yz: false,
+                      interval: 0.5,
+                      color,
+                      width: 1.1,
                     },
-                    {
-                      id: "edit" as const,
-                      label: workspaceTab === "3d" ? "Edit Path/Region" : "Edit Contour",
-                      title:
-                        workspaceTab === "3d"
-                          ? "Click to add line-integral vertices or drag handles"
-                          : "Create, drag, and edit complex integration contours on the 3D surface",
-                      show: true,
+                    visible: true,
+                  };
+                } else if (kind === "parametricSurface") {
+                  item = {
+                    id,
+                    kind: "parametricSurface",
+                    name: `P${idx}`,
+                    comp1Expr: "(2 + 0.65 * cos(v)) * cos(u)",
+                    comp2Expr: "(2 + 0.65 * cos(v)) * sin(u)",
+                    comp3Expr: "0.65 * sin(v)",
+                    uMin: 0,
+                    uMax: Math.PI * 2,
+                    vMin: 0,
+                    vMax: Math.PI * 2,
+                    uSteps: 44,
+                    vSteps: 28,
+                    renderStyle: "colormap",
+                    colormap: "turbo",
+                    color,
+                    opacity: 0.9,
+                    surfaceContours: {
+                      enabled: false,
+                      interval: 0.4,
+                      color: "#0f172a",
+                      width: 1.1,
                     },
-                  ]
-                )
-                  .filter((it) => it.show)
-                  .map((item) => {
-                    const active = mode3d === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        title={item.title}
-                        onClick={() => setMode3d(item.id)}
-                        aria-pressed={active}
-                        className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
-                          active
-                            ? "bg-secondary text-white"
-                            : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    );
-                  })
-              : workspaceTab === "complex"
-                ? (
-                    [
-                      {
-                        id: "pan",
-                        label: "Pan",
-                        title: "Pan and zoom complex plane; hover inspects values",
-                      },
-                      {
-                        id: "inspect",
-                        label: "Inspect/Pin",
-                        title: "Click to pin inspection points on the complex plane",
-                      },
-                      {
-                        id: "contour",
-                        label: "Contour Edit",
-                        title: "Create, drag, and edit integration contours",
-                      },
-                    ] as const
-                  ).map((item) => {
-                    const active = mode === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        title={item.title}
-                        onClick={() => handleModeChange(item.id)}
-                        aria-pressed={active}
-                        className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
-                          active
-                            ? "bg-secondary text-white"
-                            : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    );
-                  })
-                : (
-                    [
-                      {
-                        id: "pan",
-                        label: "Pan",
-                        title: "Pan viewport and drag handles",
-                        polar: true,
-                      },
-                      {
-                        id: "tangent",
-                        label: "Tangent",
-                        title: "Click a curve to add a tangent line",
-                        polar: true,
-                      },
-                      {
-                        id: "integral",
-                        label: coordSystem === "polar" ? "Sector" : "Integral",
-                        title:
-                          coordSystem === "polar"
-                            ? "Click two angles on an r(θ) curve to shade a sector area"
-                            : "Click two points on a curve for a definite integral",
-                        polar: true,
-                      },
-                      {
-                        id: "extremum",
-                        label: "Extrema",
-                        title: "Click a curve to mark local minima and maxima",
-                        polar: false,
-                      },
-                      {
-                        id: "root",
-                        label: "Roots",
-                        title: "Click a curve to mark roots f(x) = 0",
-                        polar: false,
-                      },
-                      {
-                        id: "intersect",
-                        label: "Intersect",
-                        title:
-                          "Click two curves consecutively to mark intersections",
-                        polar: false,
-                      },
-                    ] as const
-                  )
-                    .filter((item) => coordSystem === "cartesian" || item.polar)
-                    .map((item) => {
-                      const active = mode === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          title={item.title}
-                          onClick={() => handleModeChange(item.id)}
-                          aria-pressed={active}
-                          className={`px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
-                            active
-                              ? "bg-secondary text-white"
-                              : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
-                          }`}
-                        >
-                          {item.label}
-                        </button>
-                      );
-                    })}
-          </div>
-
-          {/* Axis layout toggle */}
-          {(is3DViewport || (workspaceTab === "2d" && coordSystem === "cartesian")) && (
-            <div
-              role="group"
-              aria-label="Axis layout"
-              className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
-            >
-              {(
-                [
-                  { id: "cross", label: "Cross-axis" },
-                  { id: "border", label: "Border-axis" },
-                ] as const
-              ).map((item) => {
-                const active = is3DViewport
-                  ? axisLayout3d === item.id
-                  : axisLayout === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() =>
-                      is3DViewport
-                        ? setAxisLayout3d(item.id)
-                        : setAxisLayout(item.id)
-                    }
-                    aria-pressed={active}
-                    className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
-                      active
-                        ? "bg-text text-primary dark:bg-white dark:text-stone-900"
-                        : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
-                    }`}
-                  >
-                    {item.label}
-                  </button>
+                    projectedContours: {
+                      xy: false,
+                      xz: false,
+                      yz: false,
+                      interval: 0.4,
+                      color,
+                      width: 1.0,
+                    },
+                    flipNormal: false,
+                    visible: true,
+                  };
+                } else if (kind === "curve") {
+                  item = {
+                    id,
+                    kind: "curve",
+                    name: `C${idx}`,
+                    comp1Expr: "2.2 * cos(t)",
+                    comp2Expr: "2.2 * sin(t)",
+                    comp3Expr: "0.35 * t - 1.1",
+                    tMin: 0,
+                    tMax: Math.PI * 2,
+                    samples: 220,
+                    color,
+                    lineWidth: 2,
+                    visible: true,
+                  };
+                } else {
+                  item = {
+                    id,
+                    kind: "quiver",
+                    name: `F${idx}`,
+                    pExpr: "-y",
+                    qExpr: "x",
+                    rExpr: "0.4 * z",
+                    density: 5,
+                    scale: 0.85,
+                    colorByMagnitude: true,
+                    showDivergenceColors: false,
+                    color,
+                    visible: true,
+                  };
+                }
+                return [...prev, item];
+              });
+              setSelectedPlot3dId(id);
+            }}
+            onUpdateItem={(id, patch) =>
+              setPlot3dItems((prev) =>
+                prev.map((it) =>
+                  it.id === id ? ({ ...it, ...patch } as Plot3DItem) : it,
+                ),
+              )
+            }
+            onRemoveItem={(id) => {
+              setPlot3dItems((prev) => prev.filter((it) => it.id !== id));
+              if (selectedPlot3dId === id) setSelectedPlot3dId(null);
+            }}
+            onUpdateDiffConfig={(patch) =>
+              setDiffConfig((prev) => ({ ...prev, ...patch }))
+            }
+            onUpdateLineIntConfig={(patch) =>
+              setLineIntConfig((prev) => ({ ...prev, ...patch }))
+            }
+            onAddLineVertex={() =>
+              setLineIntConfig((prev) => {
+                const last = prev.vertices[prev.vertices.length - 1] ?? {
+                  x: 0,
+                  y: 0,
+                  z: 0,
+                };
+                return {
+                  ...prev,
+                  vertices: [
+                    ...prev.vertices,
+                    { x: last.x + 0.6, y: last.y + 0.4, z: last.z },
+                  ],
+                };
+              })
+            }
+            onRemoveLineVertex={(idx) =>
+              setLineIntConfig((prev) => ({
+                ...prev,
+                vertices:
+                  prev.vertices.length > 2
+                    ? prev.vertices.filter((_, i) => i !== idx)
+                    : prev.vertices,
+              }))
+            }
+            onUpdateLineVertex={(idx, axis, val) =>
+              setLineIntConfig((prev) => ({
+                ...prev,
+                vertices: prev.vertices.map((v, i) =>
+                  i === idx ? { ...v, [axis]: val } : v,
+                ),
+              }))
+            }
+            onUpdateSurfIntConfig={(patch) =>
+              setSurfIntConfig((prev) => ({ ...prev, ...patch }))
+            }
+            onUpdateVecCalcConfig={(patch) =>
+              setVecCalcConfig((prev) => ({ ...prev, ...patch }))
+            }
+            onRemovePin={(id) =>
+              setPins3d((prev) => prev.filter((p) => p.id !== id))
+            }
+            onClearPins={() => setPins3d([])}
+          />
+        ) : workspaceTab === "complex" ? (
+          <ComplexControlsPanel
+            complexDim={complexDim}
+            complex3dConfig={complex3dConfig}
+            onUpdateComplex3d={(patch) =>
+              setComplex3dConfig((prev) => ({ ...prev, ...patch }))
+            }
+            domainMode3d={domainMode3d}
+            bounds3d={bounds3d}
+            activeBounds3d={activeBounds3d}
+            onChangeDomainMode3d={setDomainMode3d}
+            onUpdateBounds3d={(patch) =>
+              setBounds3d((prev) => ({ ...prev, ...patch }))
+            }
+            expression={complexExpr}
+            compiled={compiledComplex}
+            activeEvaluator={activeCompiledComplex?.evaluator ?? null}
+            angleUnit={angleUnit}
+            renderConfig={complexRenderConfig}
+            featureConfig={complexFeatureConfig}
+            features={complexFeatures}
+            selectedFeatureId={selectedFeatureId}
+            inspectionConfig={complexInspectionConfig}
+            pins={complexPins}
+            contours={complexContours}
+            selectedContourId={selectedContourId}
+            contourTool={contourTool}
+            hasDraftVertices={contourDraftVertices.length > 0}
+            integrationConfig={complexIntegrationConfig}
+            contourResults={contourResults}
+            onExpressionChange={setComplexExpr}
+            onUpdateRender={(patch) =>
+              setComplexRenderConfig((prev) => ({ ...prev, ...patch }))
+            }
+            onUpdateFeatureConfig={(patch) =>
+              setComplexFeatureConfig((prev) => ({ ...prev, ...patch }))
+            }
+            onSelectFeature={setSelectedFeatureId}
+            onUpdateInspectionConfig={(patch) =>
+              setComplexInspectionConfig((prev) => ({ ...prev, ...patch }))
+            }
+            onRemovePin={(id) =>
+              setComplexPins((prev) => prev.filter((p) => p.id !== id))
+            }
+            onClearPins={() => setComplexPins([])}
+            onSetContourTool={(t) => {
+              setContourTool(t);
+              setContourDraftVertices([]);
+              setContourDraftCircleCenter(null);
+            }}
+            onFinishContourDraft={finishContourDraft}
+            onCancelContourDraft={() => {
+              setContourDraftVertices([]);
+              setContourDraftCircleCenter(null);
+            }}
+            onAddQuickContour={addQuickComplexContour}
+            onSelectContour={setSelectedContourId}
+            onUpdateContour={(id, patch) =>
+              setComplexContours((prev) =>
+                prev.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+              )
+            }
+            onReverseContour={(id) =>
+              setComplexContours((prev) =>
+                prev.map((c) => (c.id === id ? reverseContour(c) : c)),
+              )
+            }
+            onDuplicateContour={(id) => {
+              setComplexContours((prev) => {
+                const src = prev.find((c) => c.id === id);
+                if (!src) return prev;
+                const copy = translateContour(
+                  {
+                    ...src,
+                    id: nextId("cc", idCounterRef),
+                    name: `${src.name} copy`,
+                    color:
+                      DEFAULT_CURVE_COLORS[
+                        prev.length % DEFAULT_CURVE_COLORS.length
+                      ],
+                  },
+                  { re: 0.35, im: 0.35 },
                 );
-              })}
-            </div>
-          )}
-
-          {/* Angle unit toggle (Polar, Complex, 3D) */}
-          {(workspaceTab !== "2d" || coordSystem === "polar") && (
-            <div
-              role="group"
-              aria-label="Angle unit"
-              className="flex items-center border border-text/20 dark:border-white/20 rounded-sm overflow-hidden shrink-0"
-            >
-              {(
-                [
-                  { id: "rad", label: "Rad" },
-                  { id: "deg", label: "Deg" },
-                ] as const
-              ).map((item) => {
-                const active = angleUnit === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleAngleUnitChange(item.id)}
-                    aria-pressed={active}
-                    className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-secondary ${
-                      active
-                        ? "bg-text text-primary dark:bg-white dark:text-stone-900"
-                        : "text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {!is3DViewport && (
-            <button
-              type="button"
-              onClick={() => setShowCrosshair((v) => !v)}
-              aria-pressed={showCrosshair}
-              className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 rounded-sm border transition-colors focus-visible:outline-2 focus-visible:outline-secondary ${
-                showCrosshair
-                  ? "border-secondary text-secondary bg-secondary/10 dark:border-indigo-400/60 dark:text-indigo-200 dark:bg-indigo-500/20"
-                  : "border-text/20 text-text/75 hover:bg-text/5 dark:border-white/20 dark:hover:bg-white/10"
-              }`}
-            >
-              Crosshair
-            </button>
-          )}
-
-          {!is3DViewport && workspaceTab === "2d" && (
-            <button
-              type="button"
-              onClick={() =>
-                setSnapping((prev) => ({ ...prev, enabled: !prev.enabled }))
+                setSelectedContourId(copy.id);
+                return [...prev, copy];
+              });
+            }}
+            onRemoveContour={(id) => {
+              setComplexContours((prev) => prev.filter((c) => c.id !== id));
+              if (selectedContourId === id) setSelectedContourId(null);
+            }}
+            onRemoveContourVertex={(id, index) =>
+              setComplexContours((prev) =>
+                prev.map((c) =>
+                  c.id === id ? removeContourVertex(c, index) : c,
+                ),
+              )
+            }
+            onUpdateIntegrationConfig={(patch) =>
+              setComplexIntegrationConfig((prev) => ({ ...prev, ...patch }))
+            }
+            onEnterContourMode={() => {
+              if (complexDim === "3d") {
+                setMode3d("edit");
+              } else {
+                setMode("contour");
               }
-              aria-pressed={snapping.enabled}
-              className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 rounded-sm border transition-colors focus-visible:outline-2 focus-visible:outline-secondary ${
-                snapping.enabled
-                  ? "border-secondary text-secondary bg-secondary/10 dark:border-indigo-400/60 dark:text-indigo-200 dark:bg-indigo-500/20"
-                  : "border-text/20 text-text/75 hover:bg-text/5 dark:border-white/20 dark:hover:bg-white/10"
-              }`}
-            >
-              Snap
-            </button>
-          )}
-        </div>
+            }}
+          />
+        ) : coordSystem === "polar" ? (
+          <>
+            <PlotDisplaySettingsSection
+              title="Display & Snapping"
+              defaultOpen={true}
+              showCrosshair={showCrosshair}
+              onToggleCrosshair={setShowCrosshair}
+              snapping={snapping}
+              onChangeSnapping={(patch) =>
+                setSnapping((prev) => ({ ...prev, ...patch }))
+              }
+              showSnapCoordsToggle={true}
+              onExport={handleExport}
+            />
+            <PolarControlsPanel
+              angleUnit={angleUnit}
+              visualizations={polarVisualizations}
+              polarFunctions={polarFunctions}
+              tangents={polarTangents}
+              integrals={polarIntegrals}
+              visibleHeatmapIds={visibleHeatmapIds}
+              polarCompiledMap={compiled.polarMap}
+              paramCompiledMap={compiled.paramMap}
+              scalarCompiledMap={compiled.scalarMap}
+              quiverCompiledMap={compiled.quiverMap}
+              tangentResults={polarTangentResults}
+              integralResults={polarIntegralResults}
+              onAddVis={addPolarVis}
+              onUpdateVis={updatePolarVis}
+              onRemoveVis={removePolarVis}
+              onAddTangent={addPolarTangentForFn}
+              onUpdateTangent={(id, patch) =>
+                setPolarTangents((prev) =>
+                  prev.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+                )
+              }
+              onRemoveTangent={(id) =>
+                setPolarTangents((prev) => prev.filter((t) => t.id !== id))
+              }
+              onAddIntegral={addPolarIntegralForFn}
+              onUpdateIntegral={(id, patch) =>
+                setPolarIntegrals((prev) =>
+                  prev.map((i) => (i.id === id ? { ...i, ...patch } : i)),
+                )
+              }
+              onRemoveIntegral={(id) =>
+                setPolarIntegrals((prev) => prev.filter((i) => i.id !== id))
+              }
+            />
+          </>
+        ) : (
+          <>
+            <PlotDisplaySettingsSection
+              title="Display & Snapping"
+              defaultOpen={true}
+              axisLayout={axisLayout}
+              onAxisLayoutChange={setAxisLayout}
+              showCrosshair={showCrosshair}
+              onToggleCrosshair={setShowCrosshair}
+              snapping={snapping}
+              onChangeSnapping={(patch) =>
+                setSnapping((prev) => ({ ...prev, ...patch }))
+              }
+              showSnapCoordsToggle={true}
+              onExport={handleExport}
+            />
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleResetView}
-            className="px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 rounded-sm border border-text/20 text-text/85 hover:bg-text/5 dark:border-white/20 dark:hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-secondary"
-          >
-            Reset view
-          </button>
-          <button
-            type="button"
-            onClick={() => setPanelOpen((v) => !v)}
-            aria-expanded={panelOpen}
-            className="lg:hidden px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 rounded-sm border border-text/20 text-text/85 hover:bg-text/5 dark:border-white/20 focus-visible:outline-2 focus-visible:outline-secondary"
-          >
-            {panelOpen ? "Hide panel" : "Controls"}
-          </button>
-        </div>
-      </div>
+            <PlotExpressionsSection
+              title="Expressions"
+              coordMode="cartesian"
+              angleUnit={angleUnit}
+              items={visualizations}
+              realCompiledMap={compiled.realMap}
+              polarCompiledMap={compiled.polarMap}
+              paramCompiledMap={compiled.paramMap}
+              scalarCompiledMap={compiled.scalarMap}
+              quiverCompiledMap={compiled.quiverMap}
+              expandedIds={expandedIds}
+              onToggleExpanded={toggleExpanded}
+              onAddItem={addVisualization}
+              onUpdateItem={(id, patch) =>
+                updateVis(id, patch as Partial<VisualizationItem>)
+              }
+              onRemoveItem={removeVis}
+              onAddTangent={addTangentForFn}
+              onAddIntegral={addIntegralForFn}
+              visibleHeatmapIds={visibleHeatmapIds}
+              supportsHeatmap={true}
+              supportsColormapRamps={false}
+            />
 
-      {/* Main two-zone sandbox: GPU stage + Control Deck */}
-      <div className="flex flex-1 min-h-0 w-full flex-col lg:flex-row overflow-hidden">
-        {/* Single-canvas GPU plot viewport */}
-        <section
-          aria-label="Interactive graph viewport"
-          className="relative flex-1 min-h-80 min-w-0 bg-primary overflow-hidden"
-        >
+            <PlotTangentsSection
+              coordMode="cartesian"
+              angleUnit={angleUnit}
+              realFunctions={realFunctions}
+              polarFunctions={EMPTY_POLAR_FUNCTIONS}
+              tangents={tangents}
+              polarTangents={EMPTY_POLAR_TANGENTS}
+              tangentResults={tangentResults}
+              polarTangentResults={EMPTY_POLAR_TANGENT_RESULTS}
+              onUpdateTangent={(id, patch) =>
+                setTangents((prev) =>
+                  prev.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+                )
+              }
+              onRemoveTangent={(id) =>
+                setTangents((prev) => prev.filter((t) => t.id !== id))
+              }
+              onUpdatePolarTangent={NOOP}
+              onRemovePolarTangent={NOOP}
+              onQuickAdd={
+                realFunctions[0]
+                  ? () => addTangentForFn(realFunctions[0].id)
+                  : undefined
+              }
+              showOverlayToggles={true}
+            />
+
+            <PlotIntegralsSection
+              coordMode="cartesian"
+              angleUnit={angleUnit}
+              realFunctions={realFunctions}
+              polarFunctions={EMPTY_POLAR_FUNCTIONS}
+              integrals={integrals}
+              polarIntegrals={EMPTY_POLAR_INTEGRALS}
+              integralResults={integralResults}
+              polarIntegralResults={EMPTY_POLAR_INTEGRAL_RESULTS}
+              onUpdateIntegral={(id, patch) =>
+                setIntegrals((prev) =>
+                  prev.map((i) => (i.id === id ? { ...i, ...patch } : i)),
+                )
+              }
+              onRemoveIntegral={(id) =>
+                setIntegrals((prev) => prev.filter((i) => i.id !== id))
+              }
+              onUpdatePolarIntegral={NOOP}
+              onRemovePolarIntegral={NOOP}
+              onQuickAdd={
+                realFunctions[0]
+                  ? () => addIntegralForFn(realFunctions[0].id)
+                  : undefined
+              }
+              showOverlayToggles={true}
+            />
+
+            <PlotCriticalPointsSection
+              mode="tracked"
+              realFunctions={realFunctions}
+              extremaItems={extremaItems}
+              rootItems={rootItems}
+              intersectionItems={intersectionItems}
+              extremaResults={extremaResults}
+              rootResults={rootResults}
+              intersectionResults={intersectionResults}
+              onUpdateExtremum={(id, patch) =>
+                setExtremaItems((prev) =>
+                  prev.map((x) => (x.id === id ? { ...x, ...patch } : x)),
+                )
+              }
+              onRemoveExtremum={(id) =>
+                setExtremaItems((prev) => prev.filter((x) => x.id !== id))
+              }
+              onUpdateRoot={(id, patch) =>
+                setRootItems((prev) =>
+                  prev.map((x) => (x.id === id ? { ...x, ...patch } : x)),
+                )
+              }
+              onRemoveRoot={(id) =>
+                setRootItems((prev) => prev.filter((x) => x.id !== id))
+              }
+              onUpdateIntersection={(id, patch) =>
+                setIntersectionItems((prev) =>
+                  prev.map((x) => (x.id === id ? { ...x, ...patch } : x)),
+                )
+              }
+              onRemoveIntersection={(id) =>
+                setIntersectionItems((prev) => prev.filter((x) => x.id !== id))
+              }
+            />
+          </>
+        )
+      }
+      viewport={
+        <>
           <canvas
             ref={canvasRef}
             onPointerDown={handlePointerDown}
@@ -5869,59 +6753,6 @@ export default function Gpu2dPlotApp() {
             }}
             className={`block h-full w-full touch-none select-none ${cursorClass}`}
           />
-
-          {/* Subtle mode cue at top-left */}
-          {is3DViewport && mode3d !== "orbit" && (
-            <div className="pointer-events-none absolute top-2.5 left-2.5 bg-primary/88 backdrop-blur-sm border border-text/15 dark:border-white/15 px-2.5 py-1 text-xs text-text/90">
-              {mode3d === "inspect"
-                ? workspaceTab === "complex"
-                  ? "Hover to inspect · Click marker to select · Click surface to pin · Drag to orbit."
-                  : "Hover to inspect surface coordinates · Click to pin · Drag to orbit."
-                : workspaceTab === "complex"
-                  ? contourTool === "circle"
-                    ? contourDraftCircleCenter
-                      ? "Click surface to set circle radius · Drag to orbit."
-                      : "Click surface to place circle center · Drag to orbit."
-                    : contourTool === "polyline" || contourTool === "polygon"
-                      ? `Click surface to add contour vertices (${contourDraftVertices.length}) · Double-click or Finish path.`
-                      : "Drag contour vertices, center, or radius handle on the 3D surface · Shift+drag to pan."
-                  : "Click to add line-integral vertex · Drag P-handles or probe · Shift+drag to pan."}
-            </div>
-          )}
-
-          {!is3DViewport && mode !== "pan" && (
-            <div className="pointer-events-none absolute top-2.5 left-2.5 bg-primary/90 border border-text/15 dark:border-white/15 px-2.5 py-1 text-xs text-text/90">
-              {coordSystem === "complex"
-                ? mode === "inspect"
-                  ? "Click anywhere to pin an inspection point; drag existing pins to move."
-                  : contourTool === "circle"
-                    ? contourDraftCircleCenter
-                      ? "Click to set the circle radius."
-                      : "Click to place the circle center."
-                    : contourTool === "polyline" || contourTool === "polygon"
-                      ? `Click to add vertices (${contourDraftVertices.length}); double-click or press Finish path.`
-                      : "Drag vertices or edges to edit · Ctrl+click edge to add vertex · Alt+click vertex to delete."
-                : coordSystem === "polar"
-                  ? mode === "tangent"
-                    ? "Click an r(θ) curve to add a polar tangent point."
-                    : pendingPolarIntegral
-                      ? `Click a second angle on ${pendingPolarFn?.name ?? "curve"} to set θ₂ (θ₁ = ${formatAngle(pendingPolarIntegral.a, angleUnit)}).`
-                      : "Click an r(θ) curve to place the first sector angle (θ₁)."
-                  : mode === "tangent"
-                    ? "Click a function curve to add a tangent point."
-                    : mode === "extremum"
-                      ? "Click a function curve to show its local extrema."
-                      : mode === "root"
-                        ? "Click a function curve to show its roots."
-                        : mode === "intersect"
-                          ? pendingIntersectFn
-                            ? `Selected ${pendingIntersectFn.name}. Click a second function curve to find intersections.`
-                            : "Click the first function curve to find intersections."
-                          : pendingIntegral
-                            ? `Click a second point on ${pendingFn?.name ?? "curve"} to set b (a = ${formatValue(pendingIntegral.a, 2)}).`
-                            : "Click a function curve to place the first integral bound (a)."}
-            </div>
-          )}
 
           {/* 3D Frosted Corner Legend */}
           {is3DViewport && scene3dContent?.legend && (
@@ -5993,72 +6824,113 @@ export default function Gpu2dPlotApp() {
           )}
 
           {/* Optional Complex argument hue legend (2D) */}
-          {!is3DViewport && coordSystem === "complex" && complexRenderConfig.showHueLegend && (
-            <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-48 space-y-1">
-              <div className="flex items-center justify-between text-[10px] text-text/75">
-                <span>arg(f(z))</span>
-                <span className="font-mono">{complexRenderConfig.colorSpace.toUpperCase()}</span>
+          {!is3DViewport &&
+            coordSystem === "complex" &&
+            complexRenderConfig.showHueLegend && (
+              <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-48 space-y-1">
+                <div className="flex items-center justify-between text-[10px] text-text/75">
+                  <span>arg(f(z))</span>
+                  <span className="font-mono">
+                    {complexRenderConfig.colorSpace.toUpperCase()}
+                  </span>
+                </div>
+                <div
+                  className="h-2.5 w-full rounded-[1px] border border-text/15 dark:border-white/15"
+                  style={{ background: complexHueLegendCss }}
+                />
+                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-text/75">
+                  <span>{angleUnit === "deg" ? "−180°" : "−π"}</span>
+                  <span>0</span>
+                  <span>{angleUnit === "deg" ? "+180°" : "+π"}</span>
+                </div>
               </div>
-              <div
-                className="h-2.5 w-full rounded-[1px] border border-text/15 dark:border-white/15"
-                style={{ background: complexHueLegendCss }}
-              />
-              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-text/75">
-                <span>{angleUnit === "deg" ? "−180°" : "−π"}</span>
-                <span>0</span>
-                <span>{angleUnit === "deg" ? "+180°" : "+π"}</span>
-              </div>
-            </div>
-          )}
+            )}
 
           {/* Live Complex pointer inspection HUD (2D) */}
-          {!is3DViewport && coordSystem === "complex" && complexHoverReadout && (
-            <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
-              <div>
-                <span className="text-text/60">z = </span>
-                {formatComplexRect(complexHoverReadout.z, complexInspectionConfig.precision)}
-                <span className="text-text/50 ml-2">
-                  |z|={formatRealFixed(cAbs(complexHoverReadout.z), complexInspectionConfig.precision)}{" "}
-                  arg={formatComplexAngle(cArg(complexHoverReadout.z), angleUnit, complexInspectionConfig.precision)}
-                </span>
-              </div>
-              <div>
-                <span className="text-text/60">f(z) = </span>
-                {complexHoverReadout.fz && cIsFinite(complexHoverReadout.fz) ? (
-                  <>
-                    {formatComplexRect(complexHoverReadout.fz, complexInspectionConfig.precision)}
-                    {complexInspectionConfig.showPolar && (
-                      <span className="text-text/70 ml-2">
-                        ({formatComplexPolar(complexHoverReadout.fz, angleUnit, complexInspectionConfig.precision)})
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <span className="text-amber-700 dark:text-amber-300">
-                    undefined / non-finite
-                  </span>
-                )}
-              </div>
-              {complexInspectionConfig.showDerivative && (
+          {!is3DViewport &&
+            coordSystem === "complex" &&
+            complexHoverReadout && (
+              <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
                 <div>
-                  <span className="text-text/60">f&prime;(z) = </span>
-                  {complexHoverReadout.dfz && cIsFinite(complexHoverReadout.dfz) ? (
+                  <span className="text-text/60">z = </span>
+                  {formatComplexRect(
+                    complexHoverReadout.z,
+                    complexInspectionConfig.precision,
+                  )}
+                  <span className="text-text/50 ml-2">
+                    |z|=
+                    {formatRealFixed(
+                      cAbs(complexHoverReadout.z),
+                      complexInspectionConfig.precision,
+                    )}{" "}
+                    arg=
+                    {formatComplexAngle(
+                      cArg(complexHoverReadout.z),
+                      angleUnit,
+                      complexInspectionConfig.precision,
+                    )}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-text/60">f(z) = </span>
+                  {complexHoverReadout.fz &&
+                  cIsFinite(complexHoverReadout.fz) ? (
                     <>
-                      {formatComplexRect(complexHoverReadout.dfz, complexInspectionConfig.precision)}
-                      <span className="text-text/60 ml-2">
-                        |f&prime;|={formatRealFixed(cAbs(complexHoverReadout.dfz), complexInspectionConfig.precision)}{" "}
-                        arg={formatComplexAngle(cArg(complexHoverReadout.dfz), angleUnit, complexInspectionConfig.precision)}
-                      </span>
+                      {formatComplexRect(
+                        complexHoverReadout.fz,
+                        complexInspectionConfig.precision,
+                      )}
+                      {complexInspectionConfig.showPolar && (
+                        <span className="text-text/70 ml-2">
+                          (
+                          {formatComplexPolar(
+                            complexHoverReadout.fz,
+                            angleUnit,
+                            complexInspectionConfig.precision,
+                          )}
+                          )
+                        </span>
+                      )}
                     </>
                   ) : (
                     <span className="text-amber-700 dark:text-amber-300">
-                      undefined
+                      undefined / non-finite
                     </span>
                   )}
                 </div>
-              )}
-            </div>
-          )}
+                {complexInspectionConfig.showDerivative && (
+                  <div>
+                    <span className="text-text/60">f&prime;(z) = </span>
+                    {complexHoverReadout.dfz &&
+                    cIsFinite(complexHoverReadout.dfz) ? (
+                      <>
+                        {formatComplexRect(
+                          complexHoverReadout.dfz,
+                          complexInspectionConfig.precision,
+                        )}
+                        <span className="text-text/60 ml-2">
+                          |f&prime;|=
+                          {formatRealFixed(
+                            cAbs(complexHoverReadout.dfz),
+                            complexInspectionConfig.precision,
+                          )}{" "}
+                          arg=
+                          {formatComplexAngle(
+                            cArg(complexHoverReadout.dfz),
+                            angleUnit,
+                            complexInspectionConfig.precision,
+                          )}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-amber-700 dark:text-amber-300">
+                        undefined
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
           {backendError && (
             <div
@@ -6068,1513 +6940,8 @@ export default function Gpu2dPlotApp() {
               {backendError}
             </div>
           )}
-        </section>
-
-        {/* Scrollable Control Deck */}
-        {panelOpen && (
-          <aside
-            aria-label="Graph controls"
-            className="w-full lg:w-95 xl:w-05 max-h-[46vh] lg:max-h-none shrink-0 overflow-y-auto border-t lg:border-t-0 lg:border-l border-text/15 dark:border-white/15 bg-black/1.5 dark:bg-white/2"
-          >
-            {workspaceTab === "3d" ? (
-              <Plot3dControlsPanel
-                coordSystem3d={coordSystem3d}
-                angleUnit={angleUnit}
-                domainMode={domainMode3d}
-                bounds={bounds3d}
-                activeBounds={activeBounds3d}
-                items={plot3dItems}
-                selectedItemId={selectedPlot3dId}
-                itemErrors={compiled3d.errors}
-                diffConfig={diffConfig}
-                diffProbe={calc3d.diffProbe}
-                criticalPoints={calc3d.criticalPoints}
-                lineIntConfig={lineIntConfig}
-                lineIntResult={calc3d.lineIntResult}
-                surfIntConfig={surfIntConfig}
-                surfIntResult={calc3d.surfIntResult}
-                vecCalcConfig={vecCalcConfig}
-                fluxResult={calc3d.fluxResult}
-                divergenceProbe={calc3d.divergenceProbe}
-                pins={pins3d}
-                onChangeDomainMode={setDomainMode3d}
-                onUpdateBounds={(patch) =>
-                  setBounds3d((prev) => ({ ...prev, ...patch }))
-                }
-                onSelectItem={setSelectedPlot3dId}
-                onAddItem={(kind) => {
-                  const id = nextId("p3i", idCounterRef);
-                  setPlot3dItems((prev) => {
-                    const idx = prev.length + 1;
-                    const color =
-                      DEFAULT_CURVE_COLORS[idx % DEFAULT_CURVE_COLORS.length];
-                    let item: Plot3DItem;
-                    if (kind === "surface") {
-                      item = {
-                        id,
-                        kind: "surface",
-                        name: `S${idx}`,
-                        expression:
-                          coordSystem3d === "cylindrical"
-                            ? "0.6 * r"
-                            : coordSystem3d === "spherical"
-                              ? "2.0"
-                              : "0.2 * (x^2 - y^2)",
-                        cylindricalSolveFor: "z",
-                        uMin: coordSystem3d === "cylindrical" ? 0 : coordSystem3d === "spherical" ? 0 : -3.5,
-                        uMax: coordSystem3d === "cylindrical" ? 3.5 : coordSystem3d === "spherical" ? Math.PI * 2 : 3.5,
-                        vMin: coordSystem3d === "cylindrical" ? 0 : coordSystem3d === "spherical" ? 0.05 : -3.5,
-                        vMax: coordSystem3d === "cylindrical" ? Math.PI * 2 : coordSystem3d === "spherical" ? Math.PI - 0.05 : 3.5,
-                        resolution: 48,
-                        renderStyle: "colormap",
-                        colormap: "plasma",
-                        color,
-                        opacity: 0.9,
-                        surfaceContours: { enabled: false, interval: 0.5, color: "#0f172a", width: 1.2 },
-                        projectedContours: { xy: false, xz: false, yz: false, interval: 0.5, color, width: 1.1 },
-                        visible: true,
-                      };
-                    } else if (kind === "parametricSurface") {
-                      item = {
-                        id,
-                        kind: "parametricSurface",
-                        name: `P${idx}`,
-                        comp1Expr: "(2 + 0.65 * cos(v)) * cos(u)",
-                        comp2Expr: "(2 + 0.65 * cos(v)) * sin(u)",
-                        comp3Expr: "0.65 * sin(v)",
-                        uMin: 0,
-                        uMax: Math.PI * 2,
-                        vMin: 0,
-                        vMax: Math.PI * 2,
-                        uSteps: 44,
-                        vSteps: 28,
-                        renderStyle: "colormap",
-                        colormap: "turbo",
-                        color,
-                        opacity: 0.9,
-                        surfaceContours: { enabled: false, interval: 0.4, color: "#0f172a", width: 1.1 },
-                        projectedContours: { xy: false, xz: false, yz: false, interval: 0.4, color, width: 1.0 },
-                        flipNormal: false,
-                        visible: true,
-                      };
-                    } else if (kind === "curve") {
-                      item = {
-                        id,
-                        kind: "curve",
-                        name: `C${idx}`,
-                        comp1Expr: "2.2 * cos(t)",
-                        comp2Expr: "2.2 * sin(t)",
-                        comp3Expr: "0.35 * t - 1.1",
-                        tMin: 0,
-                        tMax: Math.PI * 2,
-                        samples: 220,
-                        color,
-                        lineWidth: 2,
-                        visible: true,
-                      };
-                    } else {
-                      item = {
-                        id,
-                        kind: "quiver",
-                        name: `F${idx}`,
-                        pExpr: "-y",
-                        qExpr: "x",
-                        rExpr: "0.4 * z",
-                        density: 5,
-                        scale: 0.85,
-                        colorByMagnitude: true,
-                        showDivergenceColors: false,
-                        color,
-                        visible: true,
-                      };
-                    }
-                    return [...prev, item];
-                  });
-                  setSelectedPlot3dId(id);
-                }}
-                onUpdateItem={(id, patch) =>
-                  setPlot3dItems((prev) =>
-                    prev.map((it) =>
-                      it.id === id ? ({ ...it, ...patch } as Plot3DItem) : it,
-                    ),
-                  )
-                }
-                onRemoveItem={(id) => {
-                  setPlot3dItems((prev) => prev.filter((it) => it.id !== id));
-                  if (selectedPlot3dId === id) setSelectedPlot3dId(null);
-                }}
-                onUpdateDiffConfig={(patch) =>
-                  setDiffConfig((prev) => ({ ...prev, ...patch }))
-                }
-                onUpdateLineIntConfig={(patch) =>
-                  setLineIntConfig((prev) => ({ ...prev, ...patch }))
-                }
-                onAddLineVertex={() =>
-                  setLineIntConfig((prev) => {
-                    const last = prev.vertices[prev.vertices.length - 1] ?? { x: 0, y: 0, z: 0 };
-                    return {
-                      ...prev,
-                      vertices: [...prev.vertices, { x: last.x + 0.6, y: last.y + 0.4, z: last.z }],
-                    };
-                  })
-                }
-                onRemoveLineVertex={(idx) =>
-                  setLineIntConfig((prev) => ({
-                    ...prev,
-                    vertices:
-                      prev.vertices.length > 2
-                        ? prev.vertices.filter((_, i) => i !== idx)
-                        : prev.vertices,
-                  }))
-                }
-                onUpdateLineVertex={(idx, axis, val) =>
-                  setLineIntConfig((prev) => ({
-                    ...prev,
-                    vertices: prev.vertices.map((v, i) =>
-                      i === idx ? { ...v, [axis]: val } : v,
-                    ),
-                  }))
-                }
-                onUpdateSurfIntConfig={(patch) =>
-                  setSurfIntConfig((prev) => ({ ...prev, ...patch }))
-                }
-                onUpdateVecCalcConfig={(patch) =>
-                  setVecCalcConfig((prev) => ({ ...prev, ...patch }))
-                }
-                onRemovePin={(id) =>
-                  setPins3d((prev) => prev.filter((p) => p.id !== id))
-                }
-                onClearPins={() => setPins3d([])}
-              />
-            ) : workspaceTab === "complex" ? (
-              <ComplexControlsPanel
-                complexDim={complexDim}
-                complex3dConfig={complex3dConfig}
-                onUpdateComplex3d={(patch) =>
-                  setComplex3dConfig((prev) => ({ ...prev, ...patch }))
-                }
-                domainMode3d={domainMode3d}
-                bounds3d={bounds3d}
-                activeBounds3d={activeBounds3d}
-                onChangeDomainMode3d={setDomainMode3d}
-                onUpdateBounds3d={(patch) =>
-                  setBounds3d((prev) => ({ ...prev, ...patch }))
-                }
-                expression={complexExpr}
-                compiled={compiledComplex}
-                activeEvaluator={activeCompiledComplex?.evaluator ?? null}
-                angleUnit={angleUnit}
-                renderConfig={complexRenderConfig}
-                featureConfig={complexFeatureConfig}
-                features={complexFeatures}
-                selectedFeatureId={selectedFeatureId}
-                inspectionConfig={complexInspectionConfig}
-                pins={complexPins}
-                contours={complexContours}
-                selectedContourId={selectedContourId}
-                contourTool={contourTool}
-                hasDraftVertices={contourDraftVertices.length > 0}
-                integrationConfig={complexIntegrationConfig}
-                contourResults={contourResults}
-                onExpressionChange={setComplexExpr}
-                onUpdateRender={(patch) =>
-                  setComplexRenderConfig((prev) => ({ ...prev, ...patch }))
-                }
-                onUpdateFeatureConfig={(patch) =>
-                  setComplexFeatureConfig((prev) => ({ ...prev, ...patch }))
-                }
-                onSelectFeature={setSelectedFeatureId}
-                onUpdateInspectionConfig={(patch) =>
-                  setComplexInspectionConfig((prev) => ({ ...prev, ...patch }))
-                }
-                onRemovePin={(id) =>
-                  setComplexPins((prev) => prev.filter((p) => p.id !== id))
-                }
-                onClearPins={() => setComplexPins([])}
-                onSetContourTool={(t) => {
-                  setContourTool(t);
-                  setContourDraftVertices([]);
-                  setContourDraftCircleCenter(null);
-                }}
-                onFinishContourDraft={finishContourDraft}
-                onCancelContourDraft={() => {
-                  setContourDraftVertices([]);
-                  setContourDraftCircleCenter(null);
-                }}
-                onAddQuickContour={addQuickComplexContour}
-                onSelectContour={setSelectedContourId}
-                onUpdateContour={(id, patch) =>
-                  setComplexContours((prev) =>
-                    prev.map((c) => (c.id === id ? { ...c, ...patch } : c)),
-                  )
-                }
-                onReverseContour={(id) =>
-                  setComplexContours((prev) =>
-                    prev.map((c) => (c.id === id ? reverseContour(c) : c)),
-                  )
-                }
-                onDuplicateContour={(id) => {
-                  setComplexContours((prev) => {
-                    const src = prev.find((c) => c.id === id);
-                    if (!src) return prev;
-                    const copy = translateContour(
-                      {
-                        ...src,
-                        id: nextId("cc", idCounterRef),
-                        name: `${src.name} copy`,
-                        color:
-                          DEFAULT_CURVE_COLORS[
-                            prev.length % DEFAULT_CURVE_COLORS.length
-                          ],
-                      },
-                      { re: 0.35, im: 0.35 },
-                    );
-                    setSelectedContourId(copy.id);
-                    return [...prev, copy];
-                  });
-                }}
-                onRemoveContour={(id) => {
-                  setComplexContours((prev) => prev.filter((c) => c.id !== id));
-                  if (selectedContourId === id) setSelectedContourId(null);
-                }}
-                onRemoveContourVertex={(id, index) =>
-                  setComplexContours((prev) =>
-                    prev.map((c) =>
-                      c.id === id ? removeContourVertex(c, index) : c,
-                    ),
-                  )
-                }
-                onUpdateIntegrationConfig={(patch) =>
-                  setComplexIntegrationConfig((prev) => ({ ...prev, ...patch }))
-                }
-                onEnterContourMode={() => {
-                  if (complexDim === "3d") {
-                    setMode3d("edit");
-                  } else {
-                    setMode("contour");
-                  }
-                }}
-              />
-            ) : coordSystem === "polar" ? (
-              <PolarControlsPanel
-                angleUnit={angleUnit}
-                visualizations={polarVisualizations}
-                polarFunctions={polarFunctions}
-                tangents={polarTangents}
-                integrals={polarIntegrals}
-                visibleHeatmapIds={visibleHeatmapIds}
-                polarCompiledMap={compiled.polarMap}
-                paramCompiledMap={compiled.paramMap}
-                scalarCompiledMap={compiled.scalarMap}
-                quiverCompiledMap={compiled.quiverMap}
-                tangentResults={polarTangentResults}
-                integralResults={polarIntegralResults}
-                onAddVis={addPolarVis}
-                onUpdateVis={updatePolarVis}
-                onRemoveVis={removePolarVis}
-                onAddTangent={addPolarTangentForFn}
-                onUpdateTangent={(id, patch) =>
-                  setPolarTangents((prev) =>
-                    prev.map((t) => (t.id === id ? { ...t, ...patch } : t)),
-                  )
-                }
-                onRemoveTangent={(id) =>
-                  setPolarTangents((prev) => prev.filter((t) => t.id !== id))
-                }
-                onAddIntegral={addPolarIntegralForFn}
-                onUpdateIntegral={(id, patch) =>
-                  setPolarIntegrals((prev) =>
-                    prev.map((i) => (i.id === id ? { ...i, ...patch } : i)),
-                  )
-                }
-                onRemoveIntegral={(id) =>
-                  setPolarIntegrals((prev) => prev.filter((i) => i.id !== id))
-                }
-              />
-            ) : (
-            <>
-            {/* Section: Visualizations */}
-            <div className="border-b border-text/12 dark:border-white/12 p-3.5">
-              <div className="flex items-center justify-between gap-2 mb-2.5">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
-                  Visualizations
-                </h2>
-                <span className="text-[11px] text-text/50 tabular-nums">
-                  {visualizations.length}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-3 gap-1.5 mb-3">
-                {(
-                  [
-                    "function",
-                    "parametric",
-                    "contour",
-                    "quiver",
-                    "heatmap",
-                  ] as const
-                ).map((kind) => (
-                  <button
-                    key={kind}
-                    type="button"
-                    onClick={() => addVisualization(kind)}
-                    className="px-2 py-1 text-[11px] font-medium border border-text/20 dark:border-white/20 rounded-sm hover:bg-text/5 dark:hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-secondary whitespace-nowrap text-center"
-                  >
-                    + {KIND_LABELS[kind]}
-                  </button>
-                ))}
-              </div>
-
-              {visualizations.length === 0 && (
-                <p className="text-xs text-text/55">
-                  No visualizations yet. Add a function, curve, or field above.
-                </p>
-              )}
-
-              <div className="divide-y divide-text/10 dark:divide-white/10">
-                {visualizations.map((item) => {
-                  const isHiddenHeatmap =
-                    item.kind === "heatmap" &&
-                    item.visible &&
-                    visibleHeatmapIds[0] !== item.id;
-
-                  return (
-                    <div
-                      key={item.id}
-                      className="py-3 first:pt-1 last:pb-0 space-y-2"
-                    >
-                      {/* Header row: color picker, name, kind, visibility, delete */}
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <label className="relative flex items-center cursor-pointer shrink-0">
-                            <span className="sr-only">
-                              Color for {item.name}
-                            </span>
-                            <input
-                              type="color"
-                              value={item.color}
-                              onChange={(e) =>
-                                updateVis(item.id, { color: e.target.value })
-                              }
-                              className="h-5 w-5 cursor-pointer rounded-sm border border-text/20 bg-transparent p-0"
-                            />
-                          </label>
-                          <span className="text-xs font-semibold truncate">
-                            {item.kind === "function"
-                              ? `${item.name}(x)`
-                              : item.kind === "parametric"
-                                ? `${item.name}(t)`
-                                : item.kind === "quiver"
-                                  ? `${item.name}(x, y)`
-                                  : `${item.name}(x, y)`}
-                          </span>
-                          <span className="text-[11px] text-text/55">
-                            {KIND_LABELS[item.kind]}
-                          </span>
-                          {isHiddenHeatmap && (
-                            <span className="text-[10px] text-amber-600 dark:text-amber-400">
-                              obscured
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateVis(item.id, { visible: !item.visible })
-                            }
-                            aria-pressed={item.visible}
-                            className="px-1.5 py-0.5 text-[11px] border border-text/15 dark:border-white/15 rounded-sm text-text/75 hover:bg-text/5 focus-visible:outline-2 focus-visible:outline-secondary"
-                          >
-                            {item.visible ? "Hide" : "Show"}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => removeVis(item.id)}
-                            aria-label={`Remove ${item.name}`}
-                            className="px-1.5 py-0.5 text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400 focus-visible:outline-2 focus-visible:outline-secondary"
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Expression editors by type */}
-                      {item.kind === "function" &&
-                        (() => {
-                          const c = compiled.realMap.get(item.id);
-                          return (
-                            <div className="space-y-1.5">
-                              <input
-                                type="text"
-                                value={item.expression}
-                                onChange={(e) =>
-                                  updateVis(item.id, {
-                                    expression: e.target.value,
-                                  })
-                                }
-                                aria-label={`${item.name}(x) expression`}
-                                placeholder="e.g. sin(x) + 0.5 * x"
-                                className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono focus-visible:outline-2 focus-visible:outline-secondary"
-                              />
-                              {c?.error ? (
-                                <p className="text-[11px] text-red-600 dark:text-red-400">
-                                  {c.error}
-                                </p>
-                              ) : (
-                                c?.tex && (
-                                  <div className="flex items-center justify-between gap-2 text-xs text-text/80">
-                                    <div className="overflow-x-auto min-w-0">
-                                      <Tex
-                                        math={`${item.name}(x) = ${c.tex}`}
-                                        errorColor="#dc2626"
-                                      />
-                                    </div>
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={() => addTangentForFn(item.id)}
-                                        className="text-[11px] text-secondary dark:text-indigo-300 hover:underline whitespace-nowrap"
-                                      >
-                                        + Tangent
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          addIntegralForFn(item.id)
-                                        }
-                                        className="text-[11px] text-secondary dark:text-indigo-300 hover:underline whitespace-nowrap"
-                                      >
-                                        + Integral
-                                      </button>
-                                    </div>
-                                  </div>
-                                )
-                              )}
-                            </div>
-                          );
-                        })()}
-
-                      {item.kind === "parametric" &&
-                        (() => {
-                          const c = compiled.paramMap.get(item.id);
-                          return (
-                            <div className="space-y-1.5">
-                              <div className="grid grid-cols-2 gap-1.5">
-                                <label className="text-[11px] text-text/70 space-y-0.5">
-                                  <span>x(t)</span>
-                                  <input
-                                    type="text"
-                                    value={item.xExpr}
-                                    onChange={(e) =>
-                                      updateVis(item.id, {
-                                        xExpr: e.target.value,
-                                      })
-                                    }
-                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
-                                  />
-                                </label>
-                                <label className="text-[11px] text-text/70 space-y-0.5">
-                                  <span>y(t)</span>
-                                  <input
-                                    type="text"
-                                    value={item.yExpr}
-                                    onChange={(e) =>
-                                      updateVis(item.id, {
-                                        yExpr: e.target.value,
-                                      })
-                                    }
-                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
-                                  />
-                                </label>
-                              </div>
-                              <div className="grid grid-cols-3 gap-1.5">
-                                <label className="text-[11px] text-text/70 space-y-0.5">
-                                  <span>t min</span>
-                                  <input
-                                    type="number"
-                                    step="0.5"
-                                    value={item.tMin}
-                                    onChange={(e) =>
-                                      updateVis(item.id, {
-                                        tMin: Number(e.target.value),
-                                      })
-                                    }
-                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
-                                  />
-                                </label>
-                                <label className="text-[11px] text-text/70 space-y-0.5">
-                                  <span>t max</span>
-                                  <input
-                                    type="number"
-                                    step="0.5"
-                                    value={item.tMax}
-                                    onChange={(e) =>
-                                      updateVis(item.id, {
-                                        tMax: Number(e.target.value),
-                                      })
-                                    }
-                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
-                                  />
-                                </label>
-                                <label className="text-[11px] text-text/70 space-y-0.5">
-                                  <span>samples</span>
-                                  <input
-                                    type="number"
-                                    min={32}
-                                    max={2000}
-                                    step={50}
-                                    value={item.samples}
-                                    onChange={(e) =>
-                                      updateVis(item.id, {
-                                        samples: Number(e.target.value),
-                                      })
-                                    }
-                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
-                                  />
-                                </label>
-                              </div>
-                              {c?.error && (
-                                <p className="text-[11px] text-red-600 dark:text-red-400">
-                                  {c.error}
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })()}
-
-                      {item.kind === "contour" &&
-                        (() => {
-                          const c = compiled.scalarMap.get(item.id);
-                          return (
-                            <div className="space-y-1.5">
-                              <input
-                                type="text"
-                                value={item.expression}
-                                onChange={(e) =>
-                                  updateVis(item.id, {
-                                    expression: e.target.value,
-                                  })
-                                }
-                                aria-label="Contour scalar field f(x, y)"
-                                className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono focus-visible:outline-2 focus-visible:outline-secondary"
-                              />
-                              <div className="grid grid-cols-2 gap-2 text-[11px] text-text/70">
-                                <label className="space-y-0.5">
-                                  <span className="flex justify-between">
-                                    <span>Levels</span>
-                                    <span className="tabular-nums">
-                                      {item.levels}
-                                    </span>
-                                  </span>
-                                  <Slider
-                                    min={3}
-                                    max={24}
-                                    value={item.levels}
-                                    defaultValue={10}
-                                    onValueChange={(levels) =>
-                                      updateVis(item.id, { levels })
-                                    }
-                                  />
-                                </label>
-                                <label className="space-y-0.5">
-                                  <span className="flex justify-between">
-                                    <span>Width</span>
-                                    <span className="tabular-nums">
-                                      {item.lineWidth}
-                                    </span>
-                                  </span>
-                                  <Slider
-                                    min={1}
-                                    max={5}
-                                    step={0.5}
-                                    value={item.lineWidth}
-                                    defaultValue={2}
-                                    onValueChange={(lineWidth) =>
-                                      updateVis(item.id, { lineWidth })
-                                    }
-                                  />
-                                </label>
-                              </div>
-                              {c?.error && (
-                                <p className="text-[11px] text-red-600 dark:text-red-400">
-                                  {c.error}
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })()}
-
-                      {item.kind === "quiver" &&
-                        (() => {
-                          const c = compiled.quiverMap.get(item.id);
-                          return (
-                            <div className="space-y-1.5">
-                              <div className="grid grid-cols-2 gap-1.5">
-                                <label className="text-[11px] text-text/70 space-y-0.5">
-                                  <span>P(x, y)</span>
-                                  <input
-                                    type="text"
-                                    value={item.pExpr}
-                                    onChange={(e) =>
-                                      updateVis(item.id, {
-                                        pExpr: e.target.value,
-                                      })
-                                    }
-                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
-                                  />
-                                </label>
-                                <label className="text-[11px] text-text/70 space-y-0.5">
-                                  <span>Q(x, y)</span>
-                                  <input
-                                    type="text"
-                                    value={item.qExpr}
-                                    onChange={(e) =>
-                                      updateVis(item.id, {
-                                        qExpr: e.target.value,
-                                      })
-                                    }
-                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text focus-visible:outline-2 focus-visible:outline-secondary"
-                                  />
-                                </label>
-                              </div>
-                              <div className="grid grid-cols-2 gap-2 text-[11px] text-text/70">
-                                <label className="space-y-0.5">
-                                  <span className="flex justify-between">
-                                    <span>Density</span>
-                                    <span className="tabular-nums">
-                                      {item.density}
-                                    </span>
-                                  </span>
-                                  <Slider
-                                    min={6}
-                                    max={26}
-                                    value={item.density}
-                                    defaultValue={14}
-                                    onValueChange={(density) =>
-                                      updateVis(item.id, { density })
-                                    }
-                                  />
-                                </label>
-                                <label className="space-y-0.5">
-                                  <span className="flex justify-between">
-                                    <span>Scale</span>
-                                    <span className="tabular-nums">
-                                      {item.scale.toFixed(1)}
-                                    </span>
-                                  </span>
-                                  <Slider
-                                    min={0.3}
-                                    max={1.6}
-                                    step={0.1}
-                                    value={item.scale}
-                                    defaultValue={0.9}
-                                    onValueChange={(scale) =>
-                                      updateVis(item.id, { scale })
-                                    }
-                                  />
-                                </label>
-                              </div>
-                              <label className="flex items-center gap-1.5 text-[11px] text-text/80 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={item.colorByMagnitude}
-                                  onChange={(e) =>
-                                    updateVis(item.id, {
-                                      colorByMagnitude: e.target.checked,
-                                    })
-                                  }
-                                  className="accent-secondary"
-                                />
-                                <span>Color arrows by magnitude</span>
-                              </label>
-                              {c?.error && (
-                                <p className="text-[11px] text-red-600 dark:text-red-400">
-                                  {c.error}
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })()}
-
-                      {item.kind === "heatmap" &&
-                        (() => {
-                          const c = compiled.scalarMap.get(item.id);
-                          return (
-                            <div className="space-y-1.5">
-                              <input
-                                type="text"
-                                value={item.expression}
-                                onChange={(e) =>
-                                  updateVis(item.id, {
-                                    expression: e.target.value,
-                                  })
-                                }
-                                aria-label="Heatmap scalar field f(x, y)"
-                                className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono focus-visible:outline-2 focus-visible:outline-secondary"
-                              />
-                              <div className="grid grid-cols-2 gap-2 text-[11px] text-text/70">
-                                <label className="space-y-0.5">
-                                  <span>Colormap</span>
-                                  <select
-                                    value={item.colormap}
-                                    onChange={(e) =>
-                                      updateVis(item.id, {
-                                        colormap: e.target
-                                          .value as HeatmapColormap,
-                                      })
-                                    }
-                                    className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs text-text"
-                                  >
-                                    <option value="viridis">Viridis</option>
-                                    <option value="plasma">Plasma</option>
-                                    <option value="coolwarm">Coolwarm</option>
-                                    <option value="grayscale">Grayscale</option>
-                                  </select>
-                                </label>
-                                <label className="space-y-0.5">
-                                  <span className="flex justify-between">
-                                    <span>Opacity</span>
-                                    <span className="tabular-nums">
-                                      {Math.round(item.opacity * 100)}%
-                                    </span>
-                                  </span>
-                                  <Slider
-                                    min={0.1}
-                                    max={1}
-                                    step={0.05}
-                                    value={item.opacity}
-                                    defaultValue={0.55}
-                                    onValueChange={(opacity) =>
-                                      updateVis(item.id, { opacity })
-                                    }
-                                  />
-                                </label>
-                              </div>
-                              {c?.error && (
-                                <p className="text-[11px] text-red-600 dark:text-red-400">
-                                  {c.error}
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })()}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Section: Tangents & Derivatives */}
-            <div className="border-b border-text/12 dark:border-white/12 p-3.5">
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
-                  Tangents &amp; Derivatives
-                </h2>
-                <span className="text-[11px] text-text/50 tabular-nums">
-                  {tangents.length}
-                </span>
-              </div>
-
-              {tangents.length === 0 ? (
-                <p className="text-xs text-text/55">
-                  Switch to Tangent mode and click a curve, or use + Tangent
-                  above.
-                </p>
-              ) : (
-                <div className="divide-y divide-text/10 dark:divide-white/10">
-                  {tangents.map((tan) => {
-                    const fnItem = realFunctions.find(
-                      (f) => f.id === tan.functionId,
-                    );
-                    const deriv = tangentResults.get(tan.id);
-                    return (
-                      <div
-                        key={tan.id}
-                        className="py-2.5 first:pt-0 last:pb-0 space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={tan.enabled}
-                              onChange={(e) =>
-                                setTangents((prev) =>
-                                  prev.map((t) =>
-                                    t.id === tan.id
-                                      ? { ...t, enabled: e.target.checked }
-                                      : t,
-                                  ),
-                                )
-                              }
-                              className="accent-secondary"
-                            />
-                            <span
-                              className="h-2.5 w-2.5 rounded-full shrink-0"
-                              style={{
-                                backgroundColor: fnItem?.color ?? "#666",
-                              }}
-                            />
-                            <span>{fnItem?.name ?? "f"} tangent</span>
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setTangents((prev) =>
-                                prev.filter((t) => t.id !== tan.id),
-                              )
-                            }
-                            className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
-                          >
-                            Remove
-                          </button>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <label className="flex items-center gap-1.5 text-text/75">
-                            <span>x =</span>
-                            <input
-                              type="number"
-                              step="0.1"
-                              value={Number(tan.x.toFixed(3))}
-                              onChange={(e) => {
-                                const v = Number(e.target.value);
-                                if (!Number.isFinite(v)) return;
-                                setTangents((prev) =>
-                                  prev.map((t) =>
-                                    t.id === tan.id ? { ...t, x: v } : t,
-                                  ),
-                                );
-                              }}
-                              className="w-20 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
-                            />
-                          </label>
-                          <div className="text-right tabular-nums text-[11px]">
-                            {deriv?.y !== null && deriv?.y !== undefined ? (
-                              <span>y = {formatValue(deriv.y, 3)}</span>
-                            ) : (
-                              <span className="text-amber-600 dark:text-amber-400">
-                                y undef
-                              </span>
-                            )}
-                            <span className="mx-1.5 text-text/30">·</span>
-                            {deriv?.differentiable && deriv.slope !== null ? (
-                              <span className="font-semibold">
-                                {fnItem?.name ?? "f"}&apos; ={" "}
-                                {formatValue(deriv.slope, 4)}
-                              </span>
-                            ) : (
-                              <span className="text-amber-600 dark:text-amber-400">
-                                {deriv?.reason ?? "Derivative undefined"}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text/75">
-                          <label className="flex items-center gap-1 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={tan.showLine}
-                              onChange={(e) =>
-                                setTangents((prev) =>
-                                  prev.map((t) =>
-                                    t.id === tan.id
-                                      ? { ...t, showLine: e.target.checked }
-                                      : t,
-                                  ),
-                                )
-                              }
-                              className="accent-secondary"
-                            />
-                            <span>Line</span>
-                          </label>
-                          <label className="flex items-center gap-1 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={tan.showCoords}
-                              onChange={(e) =>
-                                setTangents((prev) =>
-                                  prev.map((t) =>
-                                    t.id === tan.id
-                                      ? { ...t, showCoords: e.target.checked }
-                                      : t,
-                                  ),
-                                )
-                              }
-                              className="accent-secondary"
-                            />
-                            <span>Coords</span>
-                          </label>
-                          <label className="flex items-center gap-1 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={tan.showDerivative}
-                              onChange={(e) =>
-                                setTangents((prev) =>
-                                  prev.map((t) =>
-                                    t.id === tan.id
-                                      ? {
-                                          ...t,
-                                          showDerivative: e.target.checked,
-                                        }
-                                      : t,
-                                  ),
-                                )
-                              }
-                              className="accent-secondary"
-                            />
-                            <span>f&apos;(x)</span>
-                          </label>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Section: Definite Integrals */}
-            <div className="border-b border-text/12 dark:border-white/12 p-3.5">
-              <div className="flex items-center justify-between gap-2 mb-1.5">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
-                  Definite Integrals
-                </h2>
-                <span className="text-[11px] text-text/50 tabular-nums">
-                  {integrals.length}
-                </span>
-              </div>
-
-              <p className="text-[11px] text-text/60 mb-2.5 flex items-center gap-3">
-                <span className="inline-flex items-center gap-1">
-                  <span className="inline-block h-2.5 w-2.5 bg-emerald-600/45 border border-emerald-700/50" />
-                  Positive
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <span
-                    className="inline-block h-2.5 w-2.5 bg-red-600/35 border border-red-700/50"
-                    style={{
-                      backgroundImage:
-                        "repeating-linear-gradient(-45deg, transparent, transparent 2px, rgba(185,28,28,0.45) 2px, rgba(185,28,28,0.45) 3.5px)",
-                    }}
-                  />
-                  Negative (hatched)
-                </span>
-              </p>
-
-              {integrals.length === 0 ? (
-                <p className="text-xs text-text/55">
-                  Switch to Integral mode and click two points on a curve, or
-                  use + Integral above.
-                </p>
-              ) : (
-                <div className="divide-y divide-text/10 dark:divide-white/10">
-                  {integrals.map((item) => {
-                    const fnItem = realFunctions.find(
-                      (f) => f.id === item.functionId,
-                    );
-                    const res = integralResults.get(item.id);
-                    return (
-                      <div
-                        key={item.id}
-                        className="py-2.5 first:pt-0 last:pb-0 space-y-2"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={item.enabled}
-                              onChange={(e) =>
-                                setIntegrals((prev) =>
-                                  prev.map((x) =>
-                                    x.id === item.id
-                                      ? { ...x, enabled: e.target.checked }
-                                      : x,
-                                  ),
-                                )
-                              }
-                              className="accent-secondary"
-                            />
-                            <span
-                              className="h-2.5 w-2.5 rounded-full shrink-0"
-                              style={{
-                                backgroundColor: fnItem?.color ?? "#666",
-                              }}
-                            />
-                            <Tex
-                              math={`I = \\int_{${formatValue(item.a, 2)}}^{${formatValue(item.b, 2)}} ${fnItem?.name ?? "f"}(x)\\,dx`}
-                              errorColor="#dc2626"
-                              className="text-xs"
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setIntegrals((prev) =>
-                                prev.filter((x) => x.id !== item.id),
-                              )
-                            }
-                            className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
-                          >
-                            Remove
-                          </button>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2 text-[11px] text-text/75">
-                          <label className="flex items-center gap-1.5">
-                            <span className="whitespace-nowrap shrink-0">
-                              a =
-                            </span>
-                            <input
-                              type="number"
-                              step="0.1"
-                              value={Number(item.a.toFixed(3))}
-                              onChange={(e) => {
-                                const v = Number(e.target.value);
-                                if (!Number.isFinite(v)) return;
-                                setIntegrals((prev) =>
-                                  prev.map((x) =>
-                                    x.id === item.id ? { ...x, a: v } : x,
-                                  ),
-                                );
-                              }}
-                              className="w-full min-w-0 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
-                            />
-                          </label>
-                          <label className="flex items-center gap-1.5">
-                            <span className="whitespace-nowrap shrink-0">
-                              b =
-                            </span>
-                            <input
-                              type="number"
-                              step="0.1"
-                              value={Number(item.b.toFixed(3))}
-                              onChange={(e) => {
-                                const v = Number(e.target.value);
-                                if (!Number.isFinite(v)) return;
-                                setIntegrals((prev) =>
-                                  prev.map((x) =>
-                                    x.id === item.id ? { ...x, b: v } : x,
-                                  ),
-                                );
-                              }}
-                              className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-xs tabular-nums text-text"
-                            />
-                          </label>
-                        </div>
-
-                        {res?.valid ? (
-                          <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
-                            <div>
-                              <span className="text-[11px] text-text/60 block">
-                                Signed integral
-                              </span>
-                              <span className="font-semibold">
-                                {formatValue(res.signed ?? 0, 5)}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-[11px] text-text/60 block">
-                                Geometric area
-                              </span>
-                              <span className="font-semibold">
-                                {formatValue(res.area ?? 0, 5)}
-                              </span>
-                            </div>
-                          </div>
-                        ) : (
-                          <p className="text-[11px] text-amber-600 dark:text-amber-400">
-                            {res?.warning ?? "Interval cannot be integrated"}
-                          </p>
-                        )}
-
-                        <div className="flex gap-3 text-[11px] text-text/75">
-                          <label className="flex items-center gap-1 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={item.showSigned}
-                              onChange={(e) =>
-                                setIntegrals((prev) =>
-                                  prev.map((x) =>
-                                    x.id === item.id
-                                      ? { ...x, showSigned: e.target.checked }
-                                      : x,
-                                  ),
-                                )
-                              }
-                              className="accent-secondary"
-                            />
-                            <span>Label I</span>
-                          </label>
-                          <label className="flex items-center gap-1 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={item.showArea}
-                              onChange={(e) =>
-                                setIntegrals((prev) =>
-                                  prev.map((x) =>
-                                    x.id === item.id
-                                      ? { ...x, showArea: e.target.checked }
-                                      : x,
-                                  ),
-                                )
-                              }
-                              className="accent-secondary"
-                            />
-                            <span>Label area</span>
-                          </label>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Section: Extrema, Roots & Intersections */}
-            <div className="border-b border-text/12 dark:border-white/12 p-3.5">
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
-                  Critical Points
-                </h2>
-                <span className="text-[11px] text-text/50 tabular-nums">
-                  {extremaItems.length +
-                    rootItems.length +
-                    intersectionItems.length}
-                </span>
-              </div>
-
-              {extremaItems.length === 0 &&
-              rootItems.length === 0 &&
-              intersectionItems.length === 0 ? (
-                <p className="text-xs text-text/55">
-                  Use Extrema, Roots, or Intersect in the toolbar and click a
-                  curve.
-                </p>
-              ) : (
-                <div className="divide-y divide-text/10 dark:divide-white/10">
-                  {extremaItems.map((item) => {
-                    const fnItem = realFunctions.find(
-                      (f) => f.id === item.functionId,
-                    );
-                    const pts = extremaResults.get(item.id) ?? [];
-                    return (
-                      <div
-                        key={item.id}
-                        className="py-2 first:pt-0 last:pb-0 space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={item.enabled}
-                              onChange={(e) =>
-                                setExtremaItems((prev) =>
-                                  prev.map((x) =>
-                                    x.id === item.id
-                                      ? { ...x, enabled: e.target.checked }
-                                      : x,
-                                  ),
-                                )
-                              }
-                              className="accent-secondary"
-                            />
-                            <span
-                              className="inline-block h-2.5 w-2.5 shrink-0"
-                              style={{
-                                backgroundColor: fnItem?.color ?? "#666",
-                                clipPath: "polygon(50% 0%, 100% 100%, 0% 100%)",
-                              }}
-                            />
-                            <span>{fnItem?.name ?? "f"} extrema</span>
-                          </label>
-                          <div className="flex items-center gap-2">
-                            <label className="flex items-center gap-1 text-[11px] text-text/70 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={item.showCoords}
-                                onChange={(e) =>
-                                  setExtremaItems((prev) =>
-                                    prev.map((x) =>
-                                      x.id === item.id
-                                        ? { ...x, showCoords: e.target.checked }
-                                        : x,
-                                    ),
-                                  )
-                                }
-                                className="accent-secondary"
-                              />
-                              <span>Labels</span>
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExtremaItems((prev) =>
-                                  prev.filter((x) => x.id !== item.id),
-                                )
-                              }
-                              className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
-                            >
-                              Remove
-                            </button>
-                          </div>
-                        </div>
-                        {pts.length === 0 ? (
-                          <p className="text-[11px] text-text/55">
-                            None in visible range.
-                          </p>
-                        ) : (
-                          <ul className="space-y-0.5 text-[11px] tabular-nums text-text/80 pl-5">
-                            {pts.map((pt, idx) => (
-                              <li key={`${item.id}-${idx}`}>
-                                {pt.kind === "max" ? "Max ▲" : "Min ▼"} (
-                                {formatValue(pt.x, 3)}, {formatValue(pt.y, 3)})
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    );
-                  })}
-
-                  {rootItems.map((item) => {
-                    const fnItem = realFunctions.find(
-                      (f) => f.id === item.functionId,
-                    );
-                    const pts = rootResults.get(item.id) ?? [];
-                    return (
-                      <div
-                        key={item.id}
-                        className="py-2 first:pt-0 last:pb-0 space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={item.enabled}
-                              onChange={(e) =>
-                                setRootItems((prev) =>
-                                  prev.map((x) =>
-                                    x.id === item.id
-                                      ? { ...x, enabled: e.target.checked }
-                                      : x,
-                                  ),
-                                )
-                              }
-                              className="accent-secondary"
-                            />
-                            <span
-                              className="inline-block h-2.5 w-2.5 shrink-0"
-                              style={{
-                                backgroundColor: fnItem?.color ?? "#666",
-                              }}
-                            />
-                            <span>{fnItem?.name ?? "f"} roots</span>
-                          </label>
-                          <div className="flex items-center gap-2">
-                            <label className="flex items-center gap-1 text-[11px] text-text/70 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={item.showCoords}
-                                onChange={(e) =>
-                                  setRootItems((prev) =>
-                                    prev.map((x) =>
-                                      x.id === item.id
-                                        ? { ...x, showCoords: e.target.checked }
-                                        : x,
-                                    ),
-                                  )
-                                }
-                                className="accent-secondary"
-                              />
-                              <span>Labels</span>
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setRootItems((prev) =>
-                                  prev.filter((x) => x.id !== item.id),
-                                )
-                              }
-                              className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
-                            >
-                              Remove
-                            </button>
-                          </div>
-                        </div>
-                        {pts.length === 0 ? (
-                          <p className="text-[11px] text-text/55">
-                            None in visible range.
-                          </p>
-                        ) : (
-                          <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-text/80 pl-5">
-                            {pts.map((pt, idx) => (
-                              <li key={`${item.id}-${idx}`}>
-                                ({formatValue(pt.x, 3)}, 0)
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    );
-                  })}
-
-                  {intersectionItems.map((item) => {
-                    const fnA = realFunctions.find(
-                      (f) => f.id === item.functionIdA,
-                    );
-                    const fnB = realFunctions.find(
-                      (f) => f.id === item.functionIdB,
-                    );
-                    const pts = intersectionResults.get(item.id) ?? [];
-                    return (
-                      <div
-                        key={item.id}
-                        className="py-2 first:pt-0 last:pb-0 space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={item.enabled}
-                              onChange={(e) =>
-                                setIntersectionItems((prev) =>
-                                  prev.map((x) =>
-                                    x.id === item.id
-                                      ? { ...x, enabled: e.target.checked }
-                                      : x,
-                                  ),
-                                )
-                              }
-                              className="accent-secondary"
-                            />
-                            <span className="inline-flex items-center gap-0.5 shrink-0">
-                              <span
-                                className="inline-block h-2 w-2 rotate-45"
-                                style={{
-                                  backgroundColor: fnA?.color ?? "#666",
-                                }}
-                              />
-                              <span
-                                className="inline-block h-2 w-2 rotate-45"
-                                style={{
-                                  backgroundColor: fnB?.color ?? "#666",
-                                }}
-                              />
-                            </span>
-                            <span>
-                              {fnA?.name ?? "f"} ∩ {fnB?.name ?? "g"}
-                            </span>
-                          </label>
-                          <div className="flex items-center gap-2">
-                            <label className="flex items-center gap-1 text-[11px] text-text/70 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={item.showCoords}
-                                onChange={(e) =>
-                                  setIntersectionItems((prev) =>
-                                    prev.map((x) =>
-                                      x.id === item.id
-                                        ? { ...x, showCoords: e.target.checked }
-                                        : x,
-                                    ),
-                                  )
-                                }
-                                className="accent-secondary"
-                              />
-                              <span>Labels</span>
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setIntersectionItems((prev) =>
-                                  prev.filter((x) => x.id !== item.id),
-                                )
-                              }
-                              className="text-[11px] text-text/60 hover:text-red-600 dark:hover:text-red-400"
-                            >
-                              Remove
-                            </button>
-                          </div>
-                        </div>
-                        {pts.length === 0 ? (
-                          <p className="text-[11px] text-text/55">
-                            None in visible range.
-                          </p>
-                        ) : (
-                          <ul className="space-y-0.5 text-[11px] tabular-nums text-text/80 pl-5">
-                            {pts.map((pt, idx) => (
-                              <li key={`${item.id}-${idx}`}>
-                                ({formatValue(pt.x, 3)}, {formatValue(pt.y, 3)})
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-            </>
-            )}
-
-            {/* Section: Display & Snapping */}
-            <div className="p-3.5 space-y-2.5">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-text/70">
-                Display &amp; Snapping
-              </h2>
-
-              <label className="block space-y-1 text-xs text-text/80">
-                <span className="flex items-center justify-between">
-                  <span>Snap threshold</span>
-                  <span className="tabular-nums text-text/65">
-                    {snapping.thresholdPx} px
-                  </span>
-                </span>
-                <Slider
-                  min={6}
-                  max={60}
-                  step={2}
-                  value={snapping.thresholdPx}
-                  defaultValue={24}
-                  onValueChange={(thresholdPx) =>
-                    setSnapping((prev) => ({
-                      ...prev,
-                      thresholdPx,
-                    }))
-                  }
-                />
-              </label>
-
-              <label className="flex items-center gap-2 text-xs text-text/80 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={snapping.showCoords}
-                  onChange={(e) =>
-                    setSnapping((prev) => ({
-                      ...prev,
-                      showCoords: e.target.checked,
-                    }))
-                  }
-                  className="accent-secondary"
-                />
-                <span>Show snapped coordinates</span>
-              </label>
-
-              <div className="pt-1 text-[11px] text-text/50">
-                Renderer:{" "}
-                {backend === "webgpu"
-                  ? "WebGPU"
-                  : backend === "webgl2"
-                    ? "WebGL2"
-                    : "Initializing…"}
-              </div>
-            </div>
-          </aside>
-        )}
-      </div>
-    </main>
+        </>
+      }
+    />
   );
 }
