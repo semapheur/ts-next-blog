@@ -53,6 +53,9 @@ export interface SurfaceContourConfig {
   interval: number
   color: string
   width: number
+  useColormap?: boolean
+  colormap?: SurfaceColormap3D
+  reverseColormap?: boolean
 }
 
 export interface ProjectedContourConfig {
@@ -62,6 +65,9 @@ export interface ProjectedContourConfig {
   interval: number
   color: string
   width: number
+  useColormap?: boolean
+  colormap?: SurfaceColormap3D
+  reverseColormap?: boolean
 }
 
 export interface ExplicitSurface3DItem {
@@ -138,6 +144,8 @@ export interface VectorField3DItem {
   scale: number
   colorByMagnitude: boolean
   showDivergenceColors: boolean
+  colormap?: SurfaceColormap3D
+  reverseColormap?: boolean
   color: string
   visible: boolean
 }
@@ -389,6 +397,9 @@ export const INITIAL_PLOT3D_ITEMS: Plot3DItem[] = [
       interval: 0.4,
       color: "#0f172a",
       width: 1.2,
+      useColormap: false,
+      colormap: "viridis",
+      reverseColormap: false,
     },
     projectedContours: {
       xy: true,
@@ -397,6 +408,9 @@ export const INITIAL_PLOT3D_ITEMS: Plot3DItem[] = [
       interval: 0.4,
       color: "#2563eb",
       width: 1.2,
+      useColormap: false,
+      colormap: "viridis",
+      reverseColormap: false,
     },
     visible: true,
   },

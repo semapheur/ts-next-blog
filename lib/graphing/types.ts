@@ -1,4 +1,5 @@
 import type { ComplexDomainScenePayload } from "./complexTypes"
+import type { RampId } from "./ramp"
 
 export type GpuBackendKind = "webgpu" | "webgl2"
 
@@ -20,7 +21,18 @@ export type InteractionMode =
 
 export type ThemeMode = "light" | "dark"
 
-export type HeatmapColormap = "viridis" | "plasma" | "coolwarm" | "grayscale"
+export type HeatmapColormap = RampId | "grayscale"
+
+export interface ColormapLegendEntry {
+  id: string
+  name: string
+  kind: "contour" | "quiver" | "heatmap" | "surface"
+  codomainLabel: string
+  rampId: RampId
+  min: number
+  max: number
+  reverse?: boolean
+}
 
 export type RGBA = [number, number, number, number]
 
@@ -126,6 +138,8 @@ export interface ContourPlotItem {
   levels: number
   lineWidth: number
   color: string
+  useColormap?: boolean
+  rampId?: RampId
   visible: boolean
 }
 
@@ -138,6 +152,7 @@ export interface QuiverFieldItem {
   density: number
   scale: number
   colorByMagnitude: boolean
+  rampId?: RampId
   color: string
   visible: boolean
 }

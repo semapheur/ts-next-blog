@@ -1,8 +1,8 @@
 "use client";
 
-import type { SvgColormapLegendEntry } from "lib/controller/svg2dPlotController";
 import { formatValue } from "lib/graphing/mathEngine";
 import { getRampDef, rampCss } from "lib/graphing/ramp";
+import type { ColormapLegendEntry } from "lib/graphing/types";
 
 export function PlotModeHintBanner({ hint }: { hint: string }) {
   return (
@@ -15,7 +15,7 @@ export function PlotModeHintBanner({ hint }: { hint: string }) {
 export function PlotColormapLegendOverlay({
   legends,
 }: {
-  legends: SvgColormapLegendEntry[];
+  legends: ColormapLegendEntry[];
 }) {
   if (legends.length === 0) return null;
 
@@ -44,12 +44,13 @@ export function PlotColormapLegendOverlay({
                 </span>
                 <span className="shrink-0 text-[10px] text-text/55">
                   {rampDef.name}
+                  {leg.reverse ? " (rev)" : ""}
                 </span>
               </div>
               <div
                 aria-hidden="true"
                 className="h-2 w-full rounded-[0.15rem] border border-text/15 dark:border-white/15"
-                style={{ background: rampCss(rampDef) }}
+                style={{ background: rampCss(rampDef, Boolean(leg.reverse)) }}
               />
               <div className="flex justify-between font-mono text-[10px] tabular-nums text-text/75">
                 <span>{formatValue(leg.min, 3)}</span>

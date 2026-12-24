@@ -14,6 +14,10 @@ import {
   buildAxesAndGrid3D,
   buildComplex3DSurfaceGeometry,
   buildExplicitSurfaceGeometry,
+  buildParametricCurveGeometry,
+  buildParametricSurfaceGeometry,
+  buildQuiver3DGeometryWithRange,
+  clipSegmentToBounds3D,
   evaluateComplexHeight,
   extractGridIsolines,
   intersectRayPlaneZ,
@@ -29,11 +33,19 @@ import {
   compileExplicitSurfaceExpr,
   computeDynamicBounds3D,
   cylindricalToCartesian,
+  detectNearestAxis3D,
+  detectShiftPanAxis,
   fromNativeCoords3D,
+  getAxisSegments3D,
   getViewProjectionMatrix,
   orbitCamera3D,
   panCamera3D,
+  panCamera3DXY,
+  panCamera3DZ,
+  projectWorldToScreen,
   sampleColormap3D,
+  scaleBoundsAlongAxis,
+  screenToRay3D,
   sphericalToCartesian,
   toNativeCoords3D,
   zoomCamera3D,
@@ -118,17 +130,43 @@ describe("3D surface mesh & contour generation", () => {
     const item: ExplicitSurface3DItem = {
       ...(INITIAL_PLOT3D_ITEMS[0] as ExplicitSurface3DItem),
       resolution: 12,
-      surfaceContours: { enabled: true, interval: 0.5, color: "#000000", width: 1.2 },
-      projectedContours: { xy: true, xz: true, yz: true, interval: 0.5, color: "#2563eb", width: 1.1 },
+      surfaceContours: {
+        enabled: true,
+        interval: 0.5,
+        color: "#000000",
+        width: 1.2,
+      },
+      projectedContours: {
+        xy: true,
+        xz: true,
+        yz: true,
+        interval: 0.5,
+        color: "#2563eb",
+        width: 1.1,
+      },
     };
-    const fn = (x: number, y: number) => (Math.abs(x) < 0.1 && Math.abs(y) < 0.1 ? Number.NaN : Math.sin(x) * Math.cos(y));
-    const built = buildExplicitSurfaceGeometry(item, fn, "cartesian", DEFAULT_BOUNDS_3D);
+    const fn = (x: number, y: number) =>
+      Math.abs(x) < 0.1 && Math.abs(y) < 0.1
+        ? Number.NaN
+        : Math.sin(x) * Math.cos(y);
+    const built = buildExplicitSurfaceGeometry(
+      item,
+      fn,
+      "cartesian",
+      DEFAULT_BOUNDS_3D,
+    );
     assert.ok(built.opaque.length + built.translucent.length > 0);
-    assert.equal((built.opaque.length + built.translucent.length) % SURFACE_VERTEX_FLOATS, 0);
+    assert.equal(
+      (built.opaque.length + built.translucent.length) % SURFACE_VERTEX_FLOATS,
+      0,
+    );
     assert.ok(built.lines.length > 0);
     assert.equal(built.lines.length % LINE_VERTEX_FLOATS, 0);
     for (let i = 0; i < built.opaque.length; i++) {
-      assert.ok(Number.isFinite(built.opaque[i]), `non-finite opaque float at ${i}`);
+      assert.ok(
+        Number.isFinite(built.opaque[i]),
+        `non-finite opaque float at ${i}`,
+      );
     }
   });
 
@@ -148,7 +186,11 @@ describe("3D surface mesh & contour generation", () => {
     const segs = extractGridIsolines(positions, scalars, nu, nv, 0);
     assert.ok(segs.length > 0);
     for (const s of segs) {
-      assert.ok(Number.isFinite(s.a.x) && Number.isFinite(s.a.y) && Number.isFinite(s.a.z));
+      assert.ok(
+        Number.isFinite(s.a.x) &&
+          Number.isFinite(s.a.y) &&
+          Number.isFinite(s.a.z),
+      );
       approx(s.a.x + s.a.y, 0, 1e-6);
       approx(s.b.x + s.b.y, 0, 1e-6);
     }
@@ -157,7 +199,13 @@ describe("3D surface mesh & contour generation", () => {
   it("builds axes and grids for cartesian, cylindrical, and spherical modes", () => {
     for (const sys of ["cartesian", "cylindrical", "spherical"] as const) {
       for (const layout of ["cross", "border"] as const) {
-        const res = buildAxesAndGrid3D(DEFAULT_BOUNDS_3D, sys, layout, "rad", LIGHT_THEME_PALETTE);
+        const res = buildAxesAndGrid3D(
+          DEFAULT_BOUNDS_3D,
+          sys,
+          layout,
+          "rad",
+          LIGHT_THEME_PALETTE,
+        );
         assert.ok(res.lines.length > 0);
         assert.equal(res.lines.length % LINE_VERTEX_FLOATS, 0);
         assert.ok(res.labels.length > 0);
@@ -166,12 +214,20 @@ describe("3D surface mesh & contour generation", () => {
   });
 
   it("compiles native cylindrical and spherical expressions", () => {
-    const cyl = compileExplicitSurfaceExpr("2 * r + cos(θ)", "cylindrical", "z");
+    const cyl = compileExplicitSurfaceExpr(
+      "2 * r + cos(θ)",
+      "cylindrical",
+      "z",
+    );
     assert.equal(cyl.error, null);
     assert.ok(cyl.fn);
     approx(cyl.fn!(1.5, 0), 4, 1e-6);
 
-    const sph = compileExplicitSurfaceExpr("1 + 0.5 * cos(φ)", "spherical", "z");
+    const sph = compileExplicitSurfaceExpr(
+      "1 + 0.5 * cos(φ)",
+      "spherical",
+      "z",
+    );
     assert.equal(sph.error, null);
     assert.ok(sph.fn);
     approx(sph.fn!(0, 0), 1.5, 1e-6);
@@ -342,7 +398,11 @@ describe("3D complex relief, picking, camera, and uniforms", () => {
   });
 
   it("intersects planes and picks explicit surfaces accurately", () => {
-    const hitZ = intersectRayPlaneZ({ x: 0, y: 0, z: 5 }, { x: 0, y: 0, z: -1 }, 1.5);
+    const hitZ = intersectRayPlaneZ(
+      { x: 0, y: 0, z: 5 },
+      { x: 0, y: 0, z: -1 },
+      1.5,
+    );
     assert.ok(hitZ);
     approx(hitZ!.z, 1.5, 1e-6);
 
@@ -350,8 +410,18 @@ describe("3D complex relief, picking, camera, and uniforms", () => {
       ...(INITIAL_PLOT3D_ITEMS[0] as ExplicitSurface3DItem),
       resolution: 16,
     };
-    const built = buildExplicitSurfaceGeometry(item, () => 0, "cartesian", DEFAULT_BOUNDS_3D);
-    const pick = pickScene3D({ x: 0, y: 0, z: 6 }, { x: 0, y: 0, z: -1 }, [built.pickable], []);
+    const built = buildExplicitSurfaceGeometry(
+      item,
+      () => 0,
+      "cartesian",
+      DEFAULT_BOUNDS_3D,
+    );
+    const pick = pickScene3D(
+      { x: 0, y: 0, z: 6 },
+      { x: 0, y: 0, z: -1 },
+      [built.pickable],
+      [],
+    );
     assert.ok(pick);
     approx(pick!.world.z, 0, 1e-3);
   });
@@ -390,15 +460,29 @@ describe("3D complex relief, picking, camera, and uniforms", () => {
 
 describe("3D dynamic bounds, back-wall grids, depth sorting, and color ramps", () => {
   it("computes dynamic bounds tracking zoom/pan with fixed aspect ratio", () => {
-    const closeBounds = computeDynamicBounds3D({ ...DEFAULT_CAMERA_3D, distance: 8 });
-    const farBounds = computeDynamicBounds3D({ ...DEFAULT_CAMERA_3D, distance: 24 });
+    const closeBounds = computeDynamicBounds3D({
+      ...DEFAULT_CAMERA_3D,
+      distance: 8,
+    });
+    const farBounds = computeDynamicBounds3D({
+      ...DEFAULT_CAMERA_3D,
+      distance: 24,
+    });
     const closeSpanX = closeBounds.xMax - closeBounds.xMin;
     const farSpanX = farBounds.xMax - farBounds.xMin;
-    assert.ok(farSpanX > closeSpanX * 2, `expected far span ${farSpanX} > 2 * close span ${closeSpanX}`);
+    assert.ok(
+      farSpanX > closeSpanX * 2,
+      `expected far span ${farSpanX} > 2 * close span ${closeSpanX}`,
+    );
 
     // Preserves X:Y equality and approximate Z:XY ratio
-    approx(farBounds.xMax - farBounds.xMin, farBounds.yMax - farBounds.yMin, 1e-6);
-    const zRatio = (farBounds.zMax - farBounds.zMin) / (farBounds.xMax - farBounds.xMin);
+    approx(
+      farBounds.xMax - farBounds.xMin,
+      farBounds.yMax - farBounds.yMin,
+      1e-6,
+    );
+    const zRatio =
+      (farBounds.zMax - farBounds.zMin) / (farBounds.xMax - farBounds.xMin);
     assert.ok(zRatio > 0.45 && zRatio < 0.65, `unexpected zRatio ${zRatio}`);
 
     // Pan shifts center cleanly
@@ -432,7 +516,14 @@ describe("3D dynamic bounds, back-wall grids, depth sorting, and color ramps", (
     assert.equal(wMix.yWall, b.yMax);
     assert.equal(wMix.zWall, b.zMin);
 
-    const cross = buildAxesAndGrid3D(b, "cartesian", "cross", "rad", LIGHT_THEME_PALETTE, { x: 10, y: 10, z: 10 });
+    const cross = buildAxesAndGrid3D(
+      b,
+      "cartesian",
+      "cross",
+      "rad",
+      LIGHT_THEME_PALETTE,
+      { x: 10, y: 10, z: 10 },
+    );
     assert.ok(cross.lines.length > 0);
     assert.equal(cross.lines.length % LINE_VERTEX_FLOATS, 0);
     // Verify back-wall grid lines actually sit on xMin, yMin, and zMin walls
@@ -448,7 +539,10 @@ describe("3D dynamic bounds, back-wall grids, depth sorting, and color ramps", (
       if (Math.abs(y - b.yMin) < 1e-4) hasYWall = true;
       if (Math.abs(z - b.zMin) < 1e-4) hasZWall = true;
     }
-    assert.ok(hasXWall && hasYWall && hasZWall, "cross mode must emit all 3 back-wall grid planes");
+    assert.ok(
+      hasXWall && hasYWall && hasZWall,
+      "cross mode must emit all 3 back-wall grid planes",
+    );
   });
 
   it("sorts translucent triangles strictly back-to-front from opposing camera eyes", () => {
@@ -456,9 +550,15 @@ describe("3D dynamic bounds, back-wall grids, depth sorting, and color ramps", (
     const writeTri = (idx: number, x: number) => {
       const o = idx * SURFACE_VERTEX_FLOATS * 3;
       // 3 vertices centered at (x, 0, 0)
-      verts[o] = x; verts[o + 1] = 0; verts[o + 2] = 0;
-      verts[o + SURFACE_VERTEX_FLOATS] = x; verts[o + SURFACE_VERTEX_FLOATS + 1] = 1; verts[o + SURFACE_VERTEX_FLOATS + 2] = 0;
-      verts[o + SURFACE_VERTEX_FLOATS * 2] = x; verts[o + SURFACE_VERTEX_FLOATS * 2 + 1] = 0; verts[o + SURFACE_VERTEX_FLOATS * 2 + 2] = 1;
+      verts[o] = x;
+      verts[o + 1] = 0;
+      verts[o + 2] = 0;
+      verts[o + SURFACE_VERTEX_FLOATS] = x;
+      verts[o + SURFACE_VERTEX_FLOATS + 1] = 1;
+      verts[o + SURFACE_VERTEX_FLOATS + 2] = 0;
+      verts[o + SURFACE_VERTEX_FLOATS * 2] = x;
+      verts[o + SURFACE_VERTEX_FLOATS * 2 + 1] = 0;
+      verts[o + SURFACE_VERTEX_FLOATS * 2 + 2] = 1;
     };
     writeTri(0, 0);
     writeTri(1, 5);
@@ -476,21 +576,39 @@ describe("3D dynamic bounds, back-wall grids, depth sorting, and color ramps", (
   });
 
   it("produces tight bounds-aware near/far depth planes", () => {
-    const tight = getViewProjectionMatrix(DEFAULT_CAMERA_3D, 800, 600, true, DEFAULT_BOUNDS_3D);
+    const tight = getViewProjectionMatrix(
+      DEFAULT_CAMERA_3D,
+      800,
+      600,
+      true,
+      DEFAULT_BOUNDS_3D,
+    );
     assert.ok(tight.near > 0 && tight.far > tight.near);
     const ratio = tight.far / tight.near;
     assert.ok(ratio < 200, `expected tight far/near ratio < 200, got ${ratio}`);
   });
 
   it("syncs explicit surfaces to bounds, clips strictly on Z, separates contourLines, and reverses colormap", () => {
-    const customBounds = { xMin: -2, xMax: 2, yMin: -2, yMax: 2, zMin: -0.5, zMax: 0.5 };
+    const customBounds = {
+      xMin: -2,
+      xMax: 2,
+      yMin: -2,
+      yMax: 2,
+      zMin: -0.5,
+      zMax: 0.5,
+    };
     const item: ExplicitSurface3DItem = {
       ...(INITIAL_PLOT3D_ITEMS[0] as ExplicitSurface3DItem),
       resolution: 14,
       opacity: 1,
       colormap: "viridis",
       reverseColormap: false,
-      surfaceContours: { enabled: true, interval: 0.25, color: "#111111", width: 1.2 },
+      surfaceContours: {
+        enabled: true,
+        interval: 0.25,
+        color: "#111111",
+        width: 1.2,
+      },
     };
     const normal = buildExplicitSurfaceGeometry(
       item,
@@ -507,10 +625,16 @@ describe("3D dynamic bounds, back-wall grids, depth sorting, and color ramps", (
     let sawClipped = false;
     for (let i = 0; i < normal.opaque.length; i += SURFACE_VERTEX_FLOATS) {
       const z = normal.opaque[i + 2];
-      assert.ok(z >= customBounds.zMin - 1e-4 && z <= customBounds.zMax + 1e-4, `z=${z} out of clipped bounds`);
+      assert.ok(
+        z >= customBounds.zMin - 1e-4 && z <= customBounds.zMax + 1e-4,
+        `z=${z} out of clipped bounds`,
+      );
       if (Math.abs(Math.abs(z) - 0.5) < 1e-4) sawClipped = true;
     }
-    assert.ok(sawClipped, "expected overflowing Z values to be clamped onto zMin/zMax");
+    assert.ok(
+      sawClipped,
+      "expected overflowing Z values to be clamped onto zMin/zMax",
+    );
 
     const reversed = buildExplicitSurfaceGeometry(
       { ...item, reverseColormap: true },
@@ -530,7 +654,10 @@ describe("3D dynamic bounds, back-wall grids, depth sorting, and color ramps", (
         Math.abs(normal.opaque[i + 8] - reversed.opaque[i + 8]);
       if (diff > maxColorDiff) maxColorDiff = diff;
     }
-    assert.ok(maxColorDiff > 0.2, `expected reversed colormap to change vertex colors (max diff ${maxColorDiff})`);
+    assert.ok(
+      maxColorDiff > 0.2,
+      `expected reversed colormap to change vertex colors (max diff ${maxColorDiff})`,
+    );
   });
 
   it("supports all 9 color ramps, LUT generation, CSS gradients, and reverse mapping", () => {
@@ -545,7 +672,10 @@ describe("3D dynamic bounds, back-wall grids, depth sorting, and color ramps", (
       "coolwarm",
       "greys",
     ];
-    assert.deepEqual(RAMPS.map((r) => r.id), expectedIds);
+    assert.deepEqual(
+      RAMPS.map((r) => r.id),
+      expectedIds,
+    );
 
     for (const def of RAMPS) {
       const lut = buildLut(def, false);
@@ -570,7 +700,112 @@ describe("3D dynamic bounds, back-wall grids, depth sorting, and color ramps", (
     approx(c0[0], c1Rev[0], 1e-4);
     approx(c0[1], c1Rev[1], 1e-4);
     approx(c0[2], c1Rev[2], 1e-4);
-    assert.equal(buildColormapLegendCss("geoid", true), rampCss(getRampDef("geoid"), true));
+    assert.equal(
+      buildColormapLegendCss("geoid", true),
+      rampCss(getRampDef("geoid"), true),
+    );
+  });
+
+  it("colors 3D surface contours, projected contours, and vector fields with chosen color ramps", () => {
+    const bounds = { xMin: -2, xMax: 2, yMin: -2, yMax: 2, zMin: -2, zMax: 2 };
+    const built = buildExplicitSurfaceGeometry(
+      {
+        id: "sc-ramp",
+        kind: "surface",
+        name: "S",
+        expression: "x * y",
+        uMin: -2,
+        uMax: 2,
+        vMin: -2,
+        vMax: 2,
+        resolution: 20,
+        renderStyle: "solid",
+        colormap: "viridis",
+        color: "#2563eb",
+        opacity: 0.9,
+        surfaceContours: {
+          enabled: true,
+          interval: 0.5,
+          color: "#000000",
+          width: 1.2,
+          useColormap: true,
+          colormap: "turbo",
+        },
+        projectedContours: {
+          xy: true,
+          xz: false,
+          yz: false,
+          interval: 0.5,
+          color: "#000000",
+          width: 1.0,
+          useColormap: true,
+          colormap: "inferno",
+        },
+        visible: true,
+      },
+      (x, y) => 0.4 * x * y,
+      "cartesian",
+      bounds,
+    );
+    assert.ok(built.contourLines.length > 0);
+    const contourColors = new Set<string>();
+    for (let i = 0; i < built.contourLines.length; i += 7) {
+      contourColors.add(
+        `${built.contourLines[i + 3].toFixed(2)},${built.contourLines[i + 4].toFixed(2)},${built.contourLines[i + 5].toFixed(2)}`,
+      );
+    }
+    assert.ok(
+      contourColors.size >= 3,
+      `Expected multiple ramped 3D contour colors, got ${contourColors.size}`,
+    );
+
+    const qTurbo = buildQuiver3DGeometryWithRange(
+      {
+        id: "vf-1",
+        kind: "quiver",
+        name: "F",
+        pExpr: "-y",
+        qExpr: "x",
+        rExpr: "0.3*z",
+        density: 4,
+        scale: 0.85,
+        colorByMagnitude: true,
+        showDivergenceColors: false,
+        colormap: "turbo",
+        color: "#2563eb",
+        visible: true,
+      },
+      (_x, y) => -y,
+      (x) => x,
+      (_x, _y, z) => 0.3 * z,
+      bounds,
+    );
+    const qMagma = buildQuiver3DGeometryWithRange(
+      {
+        id: "vf-2",
+        kind: "quiver",
+        name: "F",
+        pExpr: "-y",
+        qExpr: "x",
+        rExpr: "0.3*z",
+        density: 4,
+        scale: 0.85,
+        colorByMagnitude: true,
+        showDivergenceColors: false,
+        colormap: "magma",
+        color: "#2563eb",
+        visible: true,
+      },
+      (_x, y) => -y,
+      (x) => x,
+      (_x, _y, z) => 0.3 * z,
+      bounds,
+    );
+    assert.ok(qTurbo.lines.length > 0 && qTurbo.maxMag > qTurbo.minMag);
+    assert.notDeepEqual(
+      [qTurbo.lines[3], qTurbo.lines[4], qTurbo.lines[5]],
+      [qMagma.lines[3], qMagma.lines[4], qMagma.lines[5]],
+    );
   });
 });
 
@@ -600,18 +835,33 @@ describe("3D complex domain coloring AA shaders, uniform packing, and strict cli
     assert.ok(glsl2d.includes("float bandSawAA("));
     assert.ok(glsl2d.includes("bandSawAA(log2R * freq, fwBand)"));
 
-    const wgsl3d = buildComplex3DWgslShader("c_div(c_sub(c_pow_real(z, 2.0), vec2f(1.0, 0.0)), c_add(c_pow_real(z, 2.0), vec2f(1.0, 0.0)))");
-    const glsl3d = buildComplex3DGlslFragment("c_div(c_sub(c_pow_real(z, 2.0), vec2(1.0, 0.0)), c_add(c_pow_real(z, 2.0), vec2(1.0, 0.0)))");
+    const wgsl3d = buildComplex3DWgslShader(
+      "c_div(c_sub(c_pow_real(z, 2.0), vec2f(1.0, 0.0)), c_add(c_pow_real(z, 2.0), vec2f(1.0, 0.0)))",
+    );
+    const glsl3d = buildComplex3DGlslFragment(
+      "c_div(c_sub(c_pow_real(z, 2.0), vec2(1.0, 0.0)), c_add(c_pow_real(z, 2.0), vec2(1.0, 0.0)))",
+    );
     for (const token of ["bandSawAA", "eval_f", "oklchToSrgb"]) {
       assert.ok(wgsl3d.includes(token), `WGSL 3D shader missing ${token}`);
       assert.ok(glsl3d.includes(token), `GLSL 3D shader missing ${token}`);
     }
-    assert.equal(wgsl3d.includes("u.view0.x"), false, "WGSL 3D shader must rewrite u.view0.x to c.view0.x");
+    assert.equal(
+      wgsl3d.includes("u.view0.x"),
+      false,
+      "WGSL 3D shader must rewrite u.view0.x to c.view0.x",
+    );
     assert.ok(wgsl3d.includes("c.view0.x"));
   });
 
   it("strictly clamps complex 3D relief heights inside custom z bounds when strictClipZ is true", () => {
-    const customBounds = { xMin: -2, xMax: 2, yMin: -2, yMax: 2, zMin: -0.4, zMax: 0.9 };
+    const customBounds = {
+      xMin: -2,
+      xMax: 2,
+      yMin: -2,
+      yMax: 2,
+      zMin: -0.4,
+      zMax: 0.9,
+    };
     const built = buildComplex3DSurfaceGeometry(
       (z) => ({ re: z.re * z.re - z.im * z.im, im: 2 * z.re * z.im }),
       DEFAULT_COMPLEX_RENDER_CONFIG,
@@ -642,8 +892,375 @@ describe("3D complex domain coloring AA shaders, uniform packing, and strict cli
       if (Math.abs(z - customBounds.zMin) < 1e-4) hitMin = true;
       if (Math.abs(z - customBounds.zMax) < 1e-4) hitMax = true;
     }
-    assert.ok(hitMin && hitMax, "expected Re(z^2) to clip cleanly at both zMin and zMax");
+    assert.ok(
+      hitMin && hitMax,
+      "expected Re(z^2) to clip cleanly at both zMin and zMax",
+    );
   });
 });
 
+describe("3D AABB clipping, persistent XY contours, Shift XY/Z pan, and Ctrl axis scaling", () => {
+  it("clips parametric surfaces and curves strictly inside bounds (including wholly outside meshes)", () => {
+    const bounds = { xMin: -2, xMax: 2, yMin: -2, yMax: 2, zMin: -2, zMax: 2 };
+    // Torus shifted far right (center x=10) must be completely culled
+    const torusOutside = buildParametricSurfaceGeometry(
+      {
+        id: "p-out",
+        kind: "parametricSurface",
+        name: "P",
+        comp1Expr: "10 + (2 + 0.65*cos(v))*cos(u)",
+        comp2Expr: "(2 + 0.65*cos(v))*sin(u)",
+        comp3Expr: "0.65*sin(v)",
+        uMin: 0,
+        uMax: Math.PI * 2,
+        vMin: 0,
+        vMax: Math.PI * 2,
+        uSteps: 16,
+        vSteps: 12,
+        renderStyle: "colormap",
+        colormap: "turbo",
+        color: "#2563eb",
+        opacity: 1,
+        flipNormal: false,
+        surfaceContours: {
+          enabled: false,
+          interval: 0.5,
+          color: "#000000",
+          width: 1,
+        },
+        projectedContours: {
+          xy: false,
+          xz: false,
+          yz: false,
+          interval: 0.5,
+          color: "#000000",
+          width: 1,
+        },
+        visible: true,
+      },
+      (u, v) => 10 + (2 + 0.65 * Math.cos(v)) * Math.cos(u),
+      (u, v) => (2 + 0.65 * Math.cos(v)) * Math.sin(u),
+      (_u, v) => 0.65 * Math.sin(v),
+      "cartesian",
+      bounds,
+    );
+    assert.equal(torusOutside.opaque.length, 0);
+    assert.equal(torusOutside.translucent.length, 0);
 
+    // Torus centered at origin with radius 2.65 must clip strictly to [-2, 2]^3
+    const torusStraddle = buildParametricSurfaceGeometry(
+      {
+        id: "p-in",
+        kind: "parametricSurface",
+        name: "P",
+        comp1Expr: "(2 + 0.65*cos(v))*cos(u)",
+        comp2Expr: "(2 + 0.65*cos(v))*sin(u)",
+        comp3Expr: "0.65*sin(v)",
+        uMin: 0,
+        uMax: Math.PI * 2,
+        vMin: 0,
+        vMax: Math.PI * 2,
+        uSteps: 20,
+        vSteps: 12,
+        renderStyle: "colormap",
+        colormap: "turbo",
+        color: "#2563eb",
+        opacity: 1,
+        flipNormal: false,
+        surfaceContours: {
+          enabled: false,
+          interval: 0.5,
+          color: "#000000",
+          width: 1,
+        },
+        projectedContours: {
+          xy: false,
+          xz: false,
+          yz: false,
+          interval: 0.5,
+          color: "#000000",
+          width: 1,
+        },
+        visible: true,
+      },
+      (u, v) => (2 + 0.65 * Math.cos(v)) * Math.cos(u),
+      (u, v) => (2 + 0.65 * Math.cos(v)) * Math.sin(u),
+      (_u, v) => 0.65 * Math.sin(v),
+      "cartesian",
+      bounds,
+    );
+    assert.ok(torusStraddle.opaque.length > 0);
+    for (
+      let i = 0;
+      i < torusStraddle.opaque.length;
+      i += SURFACE_VERTEX_FLOATS
+    ) {
+      const x = torusStraddle.opaque[i];
+      const y = torusStraddle.opaque[i + 1];
+      const z = torusStraddle.opaque[i + 2];
+      assert.ok(
+        x >= bounds.xMin - 1e-4 && x <= bounds.xMax + 1e-4,
+        `x=${x} outside bounds`,
+      );
+      assert.ok(
+        y >= bounds.yMin - 1e-4 && y <= bounds.yMax + 1e-4,
+        `y=${y} outside bounds`,
+      );
+      assert.ok(
+        z >= bounds.zMin - 1e-4 && z <= bounds.zMax + 1e-4,
+        `z=${z} outside bounds`,
+      );
+    }
+
+    // Parametric curve & segment clipper stay strictly inside bounds
+    const seg = clipSegmentToBounds3D(
+      { x: -5, y: 0, z: 0 },
+      { x: 5, y: 0, z: 0 },
+      bounds,
+    );
+    assert.ok(seg);
+    approx(seg![0].x, -2, 1e-5);
+    approx(seg![1].x, 2, 1e-5);
+
+    const curve = buildParametricCurveGeometry(
+      {
+        id: "c-1",
+        kind: "curve",
+        name: "C",
+        comp1Expr: "t",
+        comp2Expr: "0",
+        comp3Expr: "0",
+        tMin: -6,
+        tMax: 6,
+        samples: 40,
+        color: "#ef4444",
+        lineWidth: 2,
+        visible: true,
+      },
+      (t) => t,
+      () => 0,
+      () => 0,
+      "cartesian",
+      bounds,
+    );
+    assert.ok(curve.lines.length > 0);
+    for (let i = 0; i < curve.lines.length; i += LINE_VERTEX_FLOATS) {
+      assert.ok(curve.lines[i] >= -2 - 1e-4 && curve.lines[i] <= 2 + 1e-4);
+    }
+  });
+
+  it("keeps XY-plane projected contours visible when Z bounds shift far above or below surface", () => {
+    const item: ExplicitSurface3DItem = {
+      ...(INITIAL_PLOT3D_ITEMS[0] as ExplicitSurface3DItem),
+      resolution: 20,
+      surfaceContours: {
+        enabled: false,
+        interval: 0.4,
+        color: "#000000",
+        width: 1,
+      },
+      projectedContours: {
+        xy: true,
+        xz: false,
+        yz: false,
+        interval: 0.4,
+        color: "#2563eb",
+        width: 1,
+      },
+    };
+    const fn = (x: number, y: number) => Math.sin(x) * Math.cos(y);
+
+    for (const [zMin, zMax] of [
+      [-30, -20],
+      [20, 30],
+    ] as const) {
+      const shiftedBounds = {
+        xMin: -4,
+        xMax: 4,
+        yMin: -4,
+        yMax: 4,
+        zMin,
+        zMax,
+      };
+      const built = buildExplicitSurfaceGeometry(
+        item,
+        fn,
+        "cartesian",
+        shiftedBounds,
+        null,
+        {
+          syncToDomain: true,
+          strictClipZ: true,
+          eye: { x: 10, y: 10, z: zMax + 8 },
+        },
+      );
+      // Surface itself lies entirely outside [zMin, zMax], so mesh must be culled
+      assert.equal(built.opaque.length, 0);
+      assert.equal(built.translucent.length, 0);
+      // Projected XY contours MUST still render on the XY back wall
+      assert.ok(
+        built.lines.length > 0,
+        `expected XY contours for z=[${zMin}, ${zMax}]`,
+      );
+      for (let i = 0; i < built.lines.length; i += LINE_VERTEX_FLOATS) {
+        const z = built.lines[i + 2];
+        assert.ok(
+          z >= zMin - 1e-4 && z <= zMax + 1e-4,
+          `projected contour z=${z} out of [${zMin}, ${zMax}]`,
+        );
+      }
+    }
+
+    // Complex 3D surface also keeps XY contours when Z bounds shift far below [0, 3]
+    const shiftedComplex = buildComplex3DSurfaceGeometry(
+      (z) => ({ re: z.re, im: z.im }),
+      DEFAULT_COMPLEX_RENDER_CONFIG,
+      {
+        ...DEFAULT_COMPLEX_3D_CONFIG,
+        resolution: 18,
+        surfaceContours: false,
+        projectedContoursXY: true,
+        contourInterval: 0.5,
+      },
+      { xMin: -3, xMax: 3, yMin: -3, yMax: 3, zMin: -25, zMax: -15 },
+      { x: 10, y: 10, z: -10 },
+      { strictClipZ: true },
+    );
+    assert.equal(shiftedComplex.opaque.length, 0);
+    assert.ok(
+      shiftedComplex.lines.length > 0,
+      "expected complex 3D XY contours when Z shifted down",
+    );
+  });
+
+  it("supports smooth dynamic bounds, per-axis scaling, constrained Shift XY/Z pan, and axis hit-testing", () => {
+    const camA = { ...DEFAULT_CAMERA_3D, target: { x: 0.01, y: 0, z: 0 } };
+    const camB = { ...DEFAULT_CAMERA_3D, target: { x: 0.08, y: 0, z: 0 } };
+    const bA = computeDynamicBounds3D(camA);
+    const bB = computeDynamicBounds3D(camB);
+    // Smooth continuous tracking (no quantized 0.25 jump)
+    approx(0.5 * (bB.xMin + bB.xMax) - 0.5 * (bA.xMin + bA.xMax), 0.07, 1e-5);
+
+    const scaledZ = computeDynamicBounds3D(DEFAULT_CAMERA_3D, {
+      axisScale: { x: 1, y: 1, z: 2 },
+    });
+    const base = computeDynamicBounds3D(DEFAULT_CAMERA_3D);
+    approx(scaledZ.xMax - scaledZ.xMin, base.xMax - base.xMin, 1e-5);
+    approx(scaledZ.zMax - scaledZ.zMin, (base.zMax - base.zMin) * 2, 1e-5);
+
+    const sb = scaleBoundsAlongAxis(DEFAULT_BOUNDS_3D, "y", 2);
+    approx(
+      sb.yMax - sb.yMin,
+      (DEFAULT_BOUNDS_3D.yMax - DEFAULT_BOUNDS_3D.yMin) * 2,
+      1e-5,
+    );
+    approx(
+      sb.xMax - sb.xMin,
+      DEFAULT_BOUNDS_3D.xMax - DEFAULT_BOUNDS_3D.xMin,
+      1e-5,
+    );
+
+    const { viewProj, eye } = getViewProjectionMatrix(
+      DEFAULT_CAMERA_3D,
+      800,
+      600,
+      false,
+      DEFAULT_BOUNDS_3D,
+    );
+    const segs = getAxisSegments3D(DEFAULT_BOUNDS_3D, "cross", eye);
+    const zMid = projectWorldToScreen(
+      { x: 0, y: 0, z: 0.5 * (segs.z[0].z + segs.z[1].z) },
+      viewProj,
+      800,
+      600,
+    )!;
+    assert.equal(
+      detectShiftPanAxis(
+        zMid,
+        DEFAULT_BOUNDS_3D,
+        "cross",
+        eye,
+        viewProj,
+        800,
+        600,
+        28,
+      ),
+      "z",
+    );
+    assert.equal(
+      detectShiftPanAxis(
+        { x: 60, y: 550 },
+        DEFAULT_BOUNDS_3D,
+        "cross",
+        eye,
+        viewProj,
+        800,
+        600,
+        28,
+      ),
+      "xy",
+    );
+
+    const xEnd = projectWorldToScreen(segs.x[1], viewProj, 800, 600)!;
+    const yEnd = projectWorldToScreen(segs.y[1], viewProj, 800, 600)!;
+    const zEnd = projectWorldToScreen(segs.z[1], viewProj, 800, 600)!;
+    assert.equal(
+      detectNearestAxis3D(
+        xEnd,
+        DEFAULT_BOUNDS_3D,
+        "cross",
+        eye,
+        viewProj,
+        800,
+        600,
+      ),
+      "x",
+    );
+    assert.equal(
+      detectNearestAxis3D(
+        yEnd,
+        DEFAULT_BOUNDS_3D,
+        "cross",
+        eye,
+        viewProj,
+        800,
+        600,
+      ),
+      "y",
+    );
+    assert.equal(
+      detectNearestAxis3D(
+        zEnd,
+        DEFAULT_BOUNDS_3D,
+        "cross",
+        eye,
+        viewProj,
+        800,
+        600,
+      ),
+      "z",
+    );
+
+    const ray = screenToRay3D(450, 320, DEFAULT_CAMERA_3D, 800, 600);
+    const startHit = intersectRayPlaneZ(
+      screenToRay3D(400, 300, DEFAULT_CAMERA_3D, 800, 600).origin,
+      screenToRay3D(400, 300, DEFAULT_CAMERA_3D, 800, 600).dir,
+      DEFAULT_CAMERA_3D.target.z,
+    );
+    const panXY = panCamera3DXY(
+      DEFAULT_CAMERA_3D,
+      startHit,
+      ray,
+      DEFAULT_CAMERA_3D.target.z,
+      50,
+      20,
+      600,
+    );
+    approx(panXY.target.z, DEFAULT_CAMERA_3D.target.z, 1e-6);
+
+    const panZ = panCamera3DZ(DEFAULT_CAMERA_3D, 0, -40, { x: 0, y: -50 }, 600);
+    approx(panZ.target.x, DEFAULT_CAMERA_3D.target.x, 1e-6);
+    approx(panZ.target.y, DEFAULT_CAMERA_3D.target.y, 1e-6);
+    assert.notEqual(panZ.target.z, DEFAULT_CAMERA_3D.target.z);
+  });
+});

@@ -191,7 +191,9 @@ export default function PlotWorkspaceShell({
                 }
               }}
               className={`hidden md:flex relative z-20 w-1.5 -ml-[3px] shrink-0 cursor-col-resize items-center justify-center border-l border-text/15 dark:border-white/15 select-none touch-none transition-colors focus-visible:outline-2 focus-visible:outline-secondary ${
-                isDragging ? "bg-secondary/30" : "hover:bg-secondary/20"
+                isDragging
+                  ? "bg-secondary/30"
+                  : "hover:bg-secondary/20"
               }`}
             >
               <span

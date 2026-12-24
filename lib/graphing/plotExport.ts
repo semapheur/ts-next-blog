@@ -3,7 +3,11 @@ import {
   niceGridUnit,
   worldToScreen,
 } from "lib/graphing/mathEngine";
-import type { HeatmapGpuData, PlotSceneData, RGBA } from "lib/graphing/types";
+import type {
+  HeatmapGpuData,
+  PlotSceneData,
+  RGBA,
+} from "lib/graphing/types";
 
 export type PlotExportFormat = "svg" | "png" | "jpg" | "webp";
 
@@ -187,9 +191,7 @@ function heatmapToPngDataUrl(heatmap: HeatmapGpuData): string | null {
   const ctx = c.getContext("2d");
   if (!ctx) return null;
   const imgData = ctx.createImageData(heatmap.width, heatmap.height);
-  imgData.data.set(
-    heatmap.data.subarray(0, heatmap.width * heatmap.height * 4),
-  );
+  imgData.data.set(heatmap.data.subarray(0, heatmap.width * heatmap.height * 4));
   ctx.putImageData(imgData, 0, 0);
   return c.toDataURL("image/png");
 }
@@ -434,7 +436,9 @@ export function serializePlotSceneToSvg(
       }
     }
     for (const [fill, dList] of posBatches) {
-      parts.push(`<path d="${dList.join("")}" fill="${fill}" stroke="none" />`);
+      parts.push(
+        `<path d="${dList.join("")}" fill="${fill}" stroke="none" />`,
+      );
     }
     if (negParts.length > 0) {
       parts.push(
@@ -545,7 +549,11 @@ export function serializePlotSceneToSvg(
           ? lb.y - boxH
           : lb.y - boxH * 0.5;
     const anchor =
-      lb.alignX === "left" ? "start" : lb.alignX === "right" ? "end" : "middle";
+      lb.alignX === "left"
+        ? "start"
+        : lb.alignX === "right"
+          ? "end"
+          : "middle";
     const textX =
       lb.alignX === "left"
         ? bx + padX

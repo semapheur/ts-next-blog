@@ -1,4 +1,5 @@
 import { compile, parse, type EvalFunction, type MathNode } from "mathjs"
+import { getRampDef, makeRamp, type RampId } from "./ramp"
 import type {
   AxisLayout,
   DerivativeResult,
@@ -768,50 +769,26 @@ export function sampleParametricCurve(
   return segments
 }
 
+const RAMP_SAMPLER_CACHE = new Map<string, (t: number) => [number, number, number]>()
+
+export function normalizeRampId(colormap: HeatmapColormap | string): RampId {
+  if (colormap === "grayscale") return "greys"
+  return getRampDef(colormap).id as RampId
+}
+
 export function sampleColormap(
   t: number,
   colormap: HeatmapColormap,
+  reverse = false,
 ): [number, number, number] {
-  const v = Math.max(0, Math.min(1, t))
-  const stops: Record<HeatmapColormap, Array<[number, number, number]>> = {
-    viridis: [
-      [68, 1, 84],
-      [59, 82, 139],
-      [33, 145, 140],
-      [94, 201, 98],
-      [253, 231, 37],
-    ],
-    plasma: [
-      [13, 8, 135],
-      [126, 3, 168],
-      [204, 71, 120],
-      [248, 149, 64],
-      [240, 249, 33],
-    ],
-    coolwarm: [
-      [59, 76, 192],
-      [141, 176, 254],
-      [221, 221, 221],
-      [244, 154, 123],
-      [180, 4, 38],
-    ],
-    grayscale: [
-      [18, 18, 22],
-      [242, 242, 246],
-    ],
+  const id = normalizeRampId(colormap)
+  const key = `${id}:${reverse ? 1 : 0}`
+  let sampler = RAMP_SAMPLER_CACHE.get(key)
+  if (!sampler) {
+    sampler = makeRamp(getRampDef(id), reverse)
+    RAMP_SAMPLER_CACHE.set(key, sampler)
   }
-  const palette = stops[colormap]
-  const scaled = v * (palette.length - 1)
-  const idx = Math.floor(scaled)
-  const next = Math.min(palette.length - 1, idx + 1)
-  const f = scaled - idx
-  const a = palette[idx]
-  const b = palette[next]
-  return [
-    Math.round(a[0] + (b[0] - a[0]) * f),
-    Math.round(a[1] + (b[1] - a[1]) * f),
-    Math.round(a[2] + (b[2] - a[2]) * f),
-  ]
+  return sampler(t)
 }
 
 export function buildHeatmapTexture(
@@ -867,7 +844,13 @@ export function buildHeatmapTexture(
  * Produces crisp, anti-aliased stroke segments at evenly spaced levels using
  * viewport-adaptive resolution and the bilinear asymptotic decider for saddles.
  */
-export function buildContourSegments(
+export interface ContourBuildResult {
+  segments: StrokeSegmentInstance[]
+  min: number
+  max: number
+}
+
+export function buildContourSegmentsWithRange(
   fn: Scalar2DEvaluator,
   transform: ViewTransform,
   width: number,
@@ -877,8 +860,9 @@ export function buildContourSegments(
   halfWidth = 1.0,
   cols?: number,
   rows?: number,
-): StrokeSegmentInstance[] {
-  if (width <= 0 || height <= 0) return []
+  ramp?: { rampId: RampId; reverse?: boolean },
+): ContourBuildResult | null {
+  if (width <= 0 || height <= 0) return null
   const gridCols =
     cols ?? Math.max(120, Math.min(260, Math.round(width / 4.5)))
   const gridRows =
@@ -903,7 +887,7 @@ export function buildContourSegments(
   }
 
   if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
-    return []
+    return null
   }
 
   const numLevels = Math.max(2, Math.min(28, Math.round(levels)))
@@ -913,12 +897,23 @@ export function buildContourSegments(
   const levelHws = new Float64Array(numLevels)
 
   for (let l = 0; l < numLevels; l++) {
-    const level = min + (span * (l + 1)) / (numLevels + 1)
+    const frac = (l + 1) / (numLevels + 1)
+    const level = min + span * frac
     const isZero = Math.abs(level) < span / (numLevels * 4)
     levelVals[l] = level
-    levelColors[l] = isZero
-      ? [color[0], color[1], color[2], Math.min(1, color[3] * 1.15)]
-      : color
+    if (ramp) {
+      const [r, g, b] = sampleColormap(frac, ramp.rampId, ramp.reverse)
+      levelColors[l] = [
+        r / 255,
+        g / 255,
+        b / 255,
+        isZero ? Math.min(1, color[3] * 1.12) : color[3],
+      ]
+    } else {
+      levelColors[l] = isZero
+        ? [color[0], color[1], color[2], Math.min(1, color[3] * 1.15)]
+        : color
+    }
     levelHws[l] = isZero ? halfWidth * 1.4 : halfWidth
   }
 
@@ -1049,10 +1044,44 @@ export function buildContourSegments(
     }
   }
 
-  return segments
+  return { segments, min, max }
 }
 
-export function buildQuiverSegments(
+export function buildContourSegments(
+  fn: Scalar2DEvaluator,
+  transform: ViewTransform,
+  width: number,
+  height: number,
+  levels: number,
+  color: RGBA,
+  halfWidth = 1.0,
+  cols?: number,
+  rows?: number,
+  ramp?: { rampId: RampId; reverse?: boolean },
+): StrokeSegmentInstance[] {
+  return (
+    buildContourSegmentsWithRange(
+      fn,
+      transform,
+      width,
+      height,
+      levels,
+      color,
+      halfWidth,
+      cols,
+      rows,
+      ramp,
+    )?.segments ?? []
+  )
+}
+
+export interface QuiverBuildResult {
+  segments: StrokeSegmentInstance[]
+  minMag: number
+  maxMag: number
+}
+
+export function buildQuiverSegmentsWithRange(
   pFn: Scalar2DEvaluator,
   qFn: Scalar2DEvaluator,
   transform: ViewTransform,
@@ -1062,7 +1091,8 @@ export function buildQuiverSegments(
   scaleFactor: number,
   color: RGBA,
   colorByMagnitude: boolean,
-): StrokeSegmentInstance[] {
+  rampId: RampId = "viridis",
+): QuiverBuildResult | null {
   const bounds = getWorldBounds(transform, width, height)
   const cols = Math.max(4, Math.min(36, Math.round(density)))
   const aspect = width > 0 ? height / width : 0.7
@@ -1070,6 +1100,7 @@ export function buildQuiverSegments(
 
   const vectors: Array<{ sx: number; sy: number; vx: number; vy: number; mag: number }> = []
   let maxMag = 0
+  let minMag = Number.POSITIVE_INFINITY
 
   for (let r = 0; r < rows; r++) {
     const wy = bounds.yMax - ((bounds.yMax - bounds.yMin) * (r + 0.5)) / rows
@@ -1083,10 +1114,11 @@ export function buildQuiverSegments(
       const p = worldToScreen(wx, wy, transform)
       vectors.push({ sx: p.x, sy: p.y, vx, vy, mag })
       if (mag > maxMag) maxMag = mag
+      if (mag < minMag) minMag = mag
     }
   }
 
-  if (maxMag === 0) return []
+  if (maxMag === 0) return null
   const cellSpacingPx = Math.min(width / cols, height / rows)
   const maxLenPx = cellSpacingPx * 0.78 * Math.max(0.2, scaleFactor)
   const segments: StrokeSegmentInstance[] = []
@@ -1105,7 +1137,7 @@ export function buildQuiverSegments(
 
     let arrowColor = color
     if (colorByMagnitude) {
-      const [r, g, b] = sampleColormap(normMag, "viridis")
+      const [r, g, b] = sampleColormap(normMag, rampId)
       arrowColor = [r / 255, g / 255, b / 255, color[3]]
     }
 
@@ -1134,7 +1166,39 @@ export function buildQuiverSegments(
     })
   }
 
-  return segments
+  return {
+    segments,
+    minMag: Number.isFinite(minMag) ? minMag : 0,
+    maxMag,
+  }
+}
+
+export function buildQuiverSegments(
+  pFn: Scalar2DEvaluator,
+  qFn: Scalar2DEvaluator,
+  transform: ViewTransform,
+  width: number,
+  height: number,
+  density: number,
+  scaleFactor: number,
+  color: RGBA,
+  colorByMagnitude: boolean,
+  rampId: RampId = "viridis",
+): StrokeSegmentInstance[] {
+  return (
+    buildQuiverSegmentsWithRange(
+      pFn,
+      qFn,
+      transform,
+      width,
+      height,
+      density,
+      scaleFactor,
+      color,
+      colorByMagnitude,
+      rampId,
+    )?.segments ?? []
+  )
 }
 
 export function findClosestSnapPoint(

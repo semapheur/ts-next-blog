@@ -2,7 +2,9 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import {
   buildContourSegments,
+  buildContourSegmentsWithRange,
   buildIntegralFillTriangles,
+  buildQuiverSegmentsWithRange,
   compileParametricFunction,
   compileRealFunction,
   compileScalarField,
@@ -14,6 +16,7 @@ import {
   findIntersections,
   findRoots,
   niceGridUnit,
+  sampleColormap,
   sampleRealFunction,
 } from "./mathEngine"
 import {
@@ -618,6 +621,60 @@ test("buildColoredContourBatches and colormap legend preserve range and continuo
   for (const b of locBatches) {
     assert.ok(b.d.includes("Z"), "Expected closed contour ring after localized sub-grid refinement")
   }
+})
+
+test("sampleColormap, buildContourSegmentsWithRange, and buildQuiverSegmentsWithRange support RampId", () => {
+  assert.deepEqual(sampleColormap(0, "grayscale"), sampleColormap(0, "greys"))
+  assert.deepEqual(sampleColormap(1, "grayscale"), sampleColormap(1, "greys"))
+  assert.notDeepEqual(sampleColormap(0.5, "turbo"), sampleColormap(0.5, "viridis"))
+
+  const scalar = (x: number, y: number) => Math.sin(x) * Math.cos(y)
+  const contourRes = buildContourSegmentsWithRange(
+    scalar,
+    defaultTransform,
+    600,
+    400,
+    8,
+    [0.1, 0.2, 0.3, 0.9],
+    1.0,
+    40,
+    28,
+    { rampId: "plasma" },
+  )
+  assert.ok(contourRes && contourRes.segments.length > 0)
+  assert.ok(contourRes.min < -0.5 && contourRes.max > 0.5)
+  const uniqueColors = new Set(
+    contourRes.segments.map((s) => `${s.color[0].toFixed(2)},${s.color[1].toFixed(2)},${s.color[2].toFixed(2)}`),
+  )
+  assert.ok(uniqueColors.size >= 3, `Expected multiple ramp colors on contour segments, got ${uniqueColors.size}`)
+
+  const quiverPlasma = buildQuiverSegmentsWithRange(
+    (_x, y) => -y,
+    (x) => x,
+    defaultTransform,
+    600,
+    400,
+    10,
+    0.9,
+    [0, 0, 0, 0.9],
+    true,
+    "plasma",
+  )
+  const quiverTurbo = buildQuiverSegmentsWithRange(
+    (_x, y) => -y,
+    (x) => x,
+    defaultTransform,
+    600,
+    400,
+    10,
+    0.9,
+    [0, 0, 0, 0.9],
+    true,
+    "turbo",
+  )
+  assert.ok(quiverPlasma && quiverTurbo)
+  assert.ok(quiverPlasma.maxMag > quiverPlasma.minMag)
+  assert.notDeepEqual(quiverPlasma.segments[0].color, quiverTurbo.segments[0].color)
 })
 
 

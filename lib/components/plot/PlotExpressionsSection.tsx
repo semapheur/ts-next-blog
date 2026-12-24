@@ -11,7 +11,6 @@ import { formatValue } from "lib/graphing/mathEngine";
 import { getRampDef, rampCss, type RampId } from "lib/graphing/ramp";
 import type {
   AngleUnit,
-  HeatmapColormap,
   PolarVisualizationItem,
   VisualizationItem,
 } from "lib/graphing/types";
@@ -456,8 +455,9 @@ export default function PlotExpressionsSection({
 
         if (item.kind === "contour") {
           const compiled = scalarCompiledMap.get(item.id);
-          const hasRamp = "useColormap" in item && "rampId" in item;
-          const rampDef = hasRamp ? getRampDef(item.rampId) : null;
+          const useColormap = Boolean(item.useColormap);
+          const rampId: RampId = item.rampId ?? "viridis";
+          const rampDef = getRampDef(rampId);
           const legend = legendById?.get(item.id);
 
           return (
@@ -507,10 +507,7 @@ export default function PlotExpressionsSection({
                 )
               )}
 
-              {supportsColormapRamps &&
-                hasRamp &&
-                item.useColormap &&
-                rampDef && (
+              {supportsColormapRamps && useColormap && (
                   <div className="pl-6 flex flex-col gap-0.5">
                     <div
                       aria-hidden="true"
@@ -585,27 +582,28 @@ export default function PlotExpressionsSection({
                     </label>
                   </div>
 
-                  {supportsColormapRamps && hasRamp && (
+                  {supportsColormapRamps && (
                     <>
                       <label className="flex cursor-pointer items-center gap-2 text-[11px] text-text/80">
                         <input
                           type="checkbox"
-                          checked={item.useColormap}
+                          checked={useColormap}
                           onChange={(e) =>
                             onUpdateItem(item.id, {
                               useColormap: e.target.checked,
+                              rampId,
                             })
                           }
                           className="accent-secondary"
                         />
                         <span>Use colormap ramp</span>
                       </label>
-                      {item.useColormap && (
+                      {useColormap && (
                         <RampSelect
                           label="Contour ramp"
-                          value={item.rampId}
-                          onChange={(rampId: RampId) =>
-                            onUpdateItem(item.id, { rampId })
+                          value={rampId}
+                          onChange={(nextRampId: RampId) =>
+                            onUpdateItem(item.id, { rampId: nextRampId })
                           }
                         />
                       )}
@@ -619,8 +617,8 @@ export default function PlotExpressionsSection({
 
         if (item.kind === "quiver") {
           const compiled = quiverCompiledMap.get(item.id);
-          const hasRamp = "rampId" in item;
-          const rampDef = hasRamp ? getRampDef(item.rampId) : null;
+          const rampId: RampId = item.rampId ?? "plasma";
+          const rampDef = getRampDef(rampId);
           const legend = legendById?.get(item.id);
 
           return (
@@ -674,10 +672,7 @@ export default function PlotExpressionsSection({
                 )
               )}
 
-              {supportsColormapRamps &&
-                hasRamp &&
-                item.colorByMagnitude &&
-                rampDef && (
+              {supportsColormapRamps && item.colorByMagnitude && (
                   <div className="pl-6 flex flex-col gap-0.5">
                     <div
                       aria-hidden="true"
@@ -778,12 +773,12 @@ export default function PlotExpressionsSection({
                     <span>Color arrows by magnitude</span>
                   </label>
 
-                  {supportsColormapRamps && hasRamp && item.colorByMagnitude && (
+                  {supportsColormapRamps && item.colorByMagnitude && (
                     <RampSelect
                       label="Magnitude ramp"
-                      value={item.rampId}
-                      onChange={(rampId: RampId) =>
-                        onUpdateItem(item.id, { rampId })
+                      value={rampId}
+                      onChange={(nextRampId: RampId) =>
+                        onUpdateItem(item.id, { rampId: nextRampId })
                       }
                     />
                   )}
@@ -795,6 +790,12 @@ export default function PlotExpressionsSection({
 
         // Heatmap item (GPU plotter)
         const compiled = scalarCompiledMap.get(item.id);
+        const heatmapRampId: RampId =
+          item.colormap === "grayscale"
+            ? "greys"
+            : (getRampDef(item.colormap).id as RampId);
+        const heatmapRampDef = getRampDef(heatmapRampId);
+        const heatmapLegend = legendById?.get(item.id);
         return (
           <div
             key={item.id}
@@ -847,6 +848,25 @@ export default function PlotExpressionsSection({
               )
             )}
 
+            {supportsColormapRamps && (
+              <div className="pl-6 flex flex-col gap-0.5">
+                <div
+                  aria-hidden="true"
+                  className="h-1.5 rounded-[0.15rem] opacity-90"
+                  style={{ background: rampCss(heatmapRampDef) }}
+                />
+                {heatmapLegend && (
+                  <div className="flex justify-between font-mono text-[10px] tabular-nums text-text/60">
+                    <span>
+                      [{formatValue(heatmapLegend.min, 3)},{" "}
+                      {formatValue(heatmapLegend.max, 3)}]
+                    </span>
+                    <span>{heatmapRampDef.name}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
             {open && (
               <div className="flex flex-col gap-2 pl-6">
                 <div className="flex items-center gap-1.5">
@@ -863,43 +883,31 @@ export default function PlotExpressionsSection({
                     className="min-w-0 flex-1 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 font-mono text-xs text-text focus-visible:border-secondary focus-visible:outline-none"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-2 text-[10.5px] text-text/70">
-                  <label className="flex flex-col gap-0.5">
-                    <span>Colormap</span>
-                    <select
-                      value={item.colormap}
-                      onChange={(e) =>
-                        onUpdateItem(item.id, {
-                          colormap: e.target.value as HeatmapColormap,
-                        })
-                      }
-                      className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-1 text-xs text-text focus-visible:border-secondary focus-visible:outline-none"
-                    >
-                      <option value="viridis">Viridis</option>
-                      <option value="plasma">Plasma</option>
-                      <option value="coolwarm">Coolwarm</option>
-                      <option value="grayscale">Grayscale</option>
-                    </select>
-                  </label>
-                  <label className="flex flex-col gap-0.5">
-                    <span className="flex justify-between">
-                      <span>Opacity</span>
-                      <span className="font-mono tabular-nums">
-                        {Math.round(item.opacity * 100)}%
-                      </span>
+                <RampSelect
+                  label="Colormap"
+                  value={heatmapRampId}
+                  onChange={(colormap: RampId) =>
+                    onUpdateItem(item.id, { colormap })
+                  }
+                />
+                <label className="flex flex-col gap-0.5 text-[10.5px] text-text/70">
+                  <span className="flex justify-between">
+                    <span>Opacity</span>
+                    <span className="font-mono tabular-nums">
+                      {Math.round(item.opacity * 100)}%
                     </span>
-                    <Slider
-                      min={0.1}
-                      max={1}
-                      step={0.05}
-                      value={item.opacity}
-                      defaultValue={0.55}
-                      onValueChange={(opacity) =>
-                        onUpdateItem(item.id, { opacity })
-                      }
-                    />
-                  </label>
-                </div>
+                  </span>
+                  <Slider
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={item.opacity}
+                    defaultValue={0.55}
+                    onValueChange={(opacity) =>
+                      onUpdateItem(item.id, { opacity })
+                    }
+                  />
+                </label>
               </div>
             )}
           </div>

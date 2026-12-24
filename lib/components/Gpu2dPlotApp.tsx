@@ -19,12 +19,14 @@ import {
 } from "lib/components/plot/PlotCalculusSections";
 import PlotDisplaySettingsSection from "lib/components/plot/PlotDisplaySettingsSection";
 import PlotExpressionsSection, {
+  type CodomainLegendMeta,
   type Plot2dAddKind,
 } from "lib/components/plot/PlotExpressionsSection";
 import PlotTopToolbar, {
   type ToolbarModeOption,
 } from "lib/components/plot/PlotTopToolbar";
 import { PlotSegmented } from "lib/components/plot/PlotUiPrimitives";
+import { PlotColormapLegendOverlay } from "lib/components/plot/PlotViewportOverlays";
 import PlotWorkspaceShell from "lib/components/plot/PlotWorkspaceShell";
 import type { PlotExportFormat } from "lib/graphing/plotExport";
 import {
@@ -42,7 +44,7 @@ import {
   buildExplicitSurfaceGeometry,
   buildParametricCurveGeometry,
   buildParametricSurfaceGeometry,
-  buildQuiver3DGeometry,
+  buildQuiver3DGeometryWithRange,
   concatFloat32,
   evaluateComplexHeight,
   intersectRayPlaneZ,
@@ -53,24 +55,30 @@ import {
 } from "lib/graphing/plot3dGeometry";
 import {
   boundsApproxEqual,
-  buildColormapLegendCss,
   compileExplicitSurfaceExpr,
   compileParametricCurveComponent,
   compileParametricSurfaceComponent,
   compileScalarField3D,
   computeDynamicBounds3D,
+  detectNearestAxis3D,
+  detectShiftPanAxis,
   formatCoordReadout3D,
   fromNativeCoords3D,
+  getAxisSegments3D,
   getCameraBasis,
   getViewProjectionMatrix,
   orbitCamera3D,
   panCamera3D,
+  panCamera3DXY,
+  panCamera3DZ,
   projectWorldToScreen,
+  scaleBoundsAlongAxis,
   screenToRay3D,
   v3Add,
   v3Normalize,
   v3Scale,
   zoomCamera3D,
+  type Axis3D,
 } from "lib/graphing/plot3dMath";
 import { getRampDef } from "lib/graphing/ramp";
 import {
@@ -150,13 +158,14 @@ import {
   type ComplexRenderConfig,
 } from "lib/graphing/complexTypes";
 import {
-  buildContourSegments,
+  buildContourSegmentsWithRange,
   buildHeatmapTexture,
   buildIntegralFillTriangles,
-  buildQuiverSegments,
+  buildQuiverSegmentsWithRange,
   compileParametricFunction,
   compileRealFunction,
   compileScalarField,
+  normalizeRampId,
   computeAxisTicks,
   computeDefiniteIntegral,
   computeDerivative,
@@ -201,6 +210,7 @@ import {
   mixRgba,
   type AngleUnit,
   type AxisLayout,
+  type ColormapLegendEntry,
   type ContourPlotItem,
   type CoordinateSystem,
   type ExtremumItem,
@@ -496,6 +506,8 @@ const EMPTY_POLAR_TANGENTS: PolarTangentItem[] = [];
 const EMPTY_POLAR_INTEGRALS: PolarIntegralItem[] = [];
 const EMPTY_POLAR_TANGENT_RESULTS = new Map<string, PolarDerivativeResult>();
 const EMPTY_POLAR_INTEGRAL_RESULTS = new Map<string, PolarIntegralResult>();
+const EMPTY_COMPLEX_FEATURES: ComplexFeature[] = [];
+const EMPTY_CONTOUR_RESULTS = new Map<string, ComplexContourResult>();
 const NOOP = () => {};
 
 export default function Gpu2dPlotApp() {
@@ -519,6 +531,7 @@ export default function Gpu2dPlotApp() {
   const [mode, setMode] = useState<InteractionMode>("pan");
   const [axisLayout, setAxisLayout] = useState<AxisLayout>("cross");
   const [showCrosshair, setShowCrosshair] = useState(true);
+  const [showColormapLegend, setShowColormapLegend] = useState(true);
   const [panelOpen, setPanelOpen] = useState(true);
   const [toolbarOpen, setToolbarOpen] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
@@ -527,6 +540,28 @@ export default function Gpu2dPlotApp() {
   const [camera3d, setCamera3d] = useState<Camera3D>(DEFAULT_CAMERA_3D);
   const [domainMode3d, setDomainMode3d] = useState<DomainMode3D>("dynamic");
   const [bounds3d, setBounds3d] = useState<Bounds3D>(DEFAULT_BOUNDS_3D);
+  const [axisScale3d, setAxisScale3d] = useState<{
+    x: number;
+    y: number;
+    z: number;
+  }>({
+    x: 1,
+    y: 1,
+    z: 1,
+  });
+  const [modifierKeys, setModifierKeys] = useState<{
+    shift: boolean;
+    ctrl: boolean;
+  }>({
+    shift: false,
+    ctrl: false,
+  });
+  const [activeInteraction3d, setActiveInteraction3d] = useState<
+    | null
+    | { kind: "panZ" }
+    | { kind: "panXY" }
+    | { kind: "scaleAxis"; axis: Axis3D }
+  >(null);
   const [coordSystem3d, setCoordSystem3d] =
     useState<CoordSystem3D>("cartesian");
   const [axisLayout3d, setAxisLayout3d] = useState<AxisLayout3D>("cross");
@@ -571,7 +606,27 @@ export default function Gpu2dPlotApp() {
         startY: number;
         allowClickPin: boolean;
       }
-    | { kind: "pan"; pointerId: number; lastX: number; lastY: number }
+    | {
+        kind: "pan";
+        pointerId: number;
+        panMode: "screen" | "xy" | "z";
+        startCamera: Camera3D;
+        startX: number;
+        startY: number;
+        planeZ: number;
+        startHit: Vec3 | null;
+        zScreenVec: { x: number; y: number } | null;
+      }
+    | {
+        kind: "scaleAxis";
+        pointerId: number;
+        axis: Axis3D;
+        startX: number;
+        startY: number;
+        startAxisScale: { x: number; y: number; z: number };
+        startBounds: Bounds3D;
+        startDomainMode: DomainMode3D;
+      }
     | { kind: "editVertex"; pointerId: number; index: number; zPlane: number }
     | { kind: "editDiffProbe"; pointerId: number; zPlane: number }
     | {
@@ -648,7 +703,9 @@ export default function Gpu2dPlotApp() {
   const [complexIntegrationConfig, setComplexIntegrationConfig] =
     useState<ComplexIntegrationConfig>(DEFAULT_COMPLEX_INTEGRATION_CONFIG);
   const [complexPins, setComplexPins] = useState<ComplexPinPoint[]>([]);
-  const [complexFeatures, setComplexFeatures] = useState<ComplexFeature[]>([]);
+  const [complexFeatures, setComplexFeatures] = useState<ComplexFeature[]>(
+    EMPTY_COMPLEX_FEATURES,
+  );
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(
     null,
   );
@@ -666,7 +723,7 @@ export default function Gpu2dPlotApp() {
     useState<Complex | null>(null);
   const [contourResults, setContourResults] = useState<
     Map<string, ComplexContourResult>
-  >(() => new Map());
+  >(EMPTY_CONTOUR_RESULTS);
   const complexValidRef = useRef<CompiledComplexExpression | null>(null);
   const complexAnalysisGenRef = useRef(0);
   const complexContourGenRef = useRef(0);
@@ -675,6 +732,7 @@ export default function Gpu2dPlotApp() {
     x: number;
     y: number;
   } | null>(null);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -715,7 +773,9 @@ export default function Gpu2dPlotApp() {
       const rect = canvas.getBoundingClientRect();
       const w = Math.max(120, Math.round(rect.width));
       const h = Math.max(120, Math.round(rect.height));
-      setCanvasSize({ width: w, height: h });
+      setCanvasSize((prev) =>
+        prev.width === w && prev.height === h ? prev : { width: w, height: h },
+      );
       if (!initializedViewRef.current) {
         initializedViewRef.current = true;
         setTransform(makeDefaultTransform(w, h));
@@ -1155,18 +1215,90 @@ export default function Gpu2dPlotApp() {
     visibleBounds.xMax,
   ]);
 
-  // Resolve active 3D domain bounds (Dynamic follows camera zoom/pan with fixed aspect ratio)
+  // Resolve active 3D domain bounds (Dynamic follows camera zoom/pan smoothly with per-axis scaling)
   const activeBounds3d = useMemo<Bounds3D>(() => {
     if (domainMode3d === "custom") return bounds3d;
-    const next = computeDynamicBounds3D(camera3d);
-    if (boundsApproxEqual(stableDynamicBoundsRef.current, next)) {
+    const next = computeDynamicBounds3D(camera3d, { axisScale: axisScale3d });
+    if (boundsApproxEqual(stableDynamicBoundsRef.current, next, 1e-5)) {
       return stableDynamicBoundsRef.current;
     }
     stableDynamicBoundsRef.current = next;
     return next;
-  }, [domainMode3d, bounds3d, camera3d]);
+  }, [domainMode3d, bounds3d, camera3d, axisScale3d]);
 
   const effectiveBounds3d = activeBounds3d;
+
+  const latest3dRef = useRef({
+    camera3d,
+    bounds3d,
+    effectiveBounds3d,
+    axisLayout3d,
+    domainMode3d,
+    axisScale3d,
+    canvasSize,
+    pointerScreen,
+  });
+  latest3dRef.current = {
+    camera3d,
+    bounds3d,
+    effectiveBounds3d,
+    axisLayout3d,
+    domainMode3d,
+    axisScale3d,
+    canvasSize,
+    pointerScreen,
+  };
+
+  // Track Shift / Ctrl keys immediately so 3D projected indicators respond even before moving the pointer
+  useEffect(() => {
+    const syncModifiers = (e: KeyboardEvent) => {
+      if (e.type === "keydown" && e.repeat) return;
+      const nextShift = e.shiftKey;
+      const nextCtrl = e.ctrlKey;
+      setModifierKeys((prev) =>
+        prev.shift === nextShift && prev.ctrl === nextCtrl
+          ? prev
+          : { shift: nextShift, ctrl: nextCtrl },
+      );
+      if (
+        is3DRef.current &&
+        (nextShift || nextCtrl) &&
+        lastPointerRef.current
+      ) {
+        const pos = lastPointerRef.current;
+        setPointerScreen((prev) =>
+          prev &&
+          Math.abs(prev.x - pos.x) < 0.5 &&
+          Math.abs(prev.y - pos.y) < 0.5
+            ? prev
+            : pos,
+        );
+      }
+    };
+    const clearModifiers = () => {
+      setModifierKeys((prev) =>
+        !prev.shift && !prev.ctrl ? prev : { shift: false, ctrl: false },
+      );
+      if (!drag3dRef.current) setActiveInteraction3d(null);
+    };
+    window.addEventListener("keydown", syncModifiers);
+    window.addEventListener("keyup", syncModifiers);
+    window.addEventListener("blur", clearModifiers);
+    return () => {
+      window.removeEventListener("keydown", syncModifiers);
+      window.removeEventListener("keyup", syncModifiers);
+      window.removeEventListener("blur", clearModifiers);
+    };
+  }, []);
+
+  const complexSearchXMin =
+    complexDim === "3d" ? effectiveBounds3d.xMin : visibleBounds.xMin;
+  const complexSearchXMax =
+    complexDim === "3d" ? effectiveBounds3d.xMax : visibleBounds.xMax;
+  const complexSearchYMin =
+    complexDim === "3d" ? effectiveBounds3d.yMin : visibleBounds.yMin;
+  const complexSearchYMax =
+    complexDim === "3d" ? effectiveBounds3d.yMax : visibleBounds.yMax;
 
   // Debounced, cancellable complex feature detection (opt-in only)
   useEffect(() => {
@@ -1179,18 +1311,17 @@ export default function Gpu2dPlotApp() {
       complexFeatureConfig.showCritical ||
       complexFeatureConfig.showSingularities;
     if (!ev || !meta || !anyEnabled) {
-      setComplexFeatures([]);
+      setComplexFeatures((prev) =>
+        prev.length === 0 ? prev : EMPTY_COMPLEX_FEATURES,
+      );
       return;
     }
-    const searchBounds =
-      complexDim === "3d"
-        ? {
-            xMin: effectiveBounds3d.xMin,
-            xMax: effectiveBounds3d.xMax,
-            yMin: effectiveBounds3d.yMin,
-            yMax: effectiveBounds3d.yMax,
-          }
-        : visibleBounds;
+    const searchBounds = {
+      xMin: complexSearchXMin,
+      xMax: complexSearchXMax,
+      yMin: complexSearchYMin,
+      yMax: complexSearchYMax,
+    };
     const gen = ++complexAnalysisGenRef.current;
     const timer = window.setTimeout(() => {
       if (gen !== complexAnalysisGenRef.current) return;
@@ -1202,7 +1333,9 @@ export default function Gpu2dPlotApp() {
         () => gen !== complexAnalysisGenRef.current,
       );
       if (gen === complexAnalysisGenRef.current) {
-        setComplexFeatures(detected);
+        setComplexFeatures((prev) =>
+          detected.length === 0 && prev.length === 0 ? prev : detected,
+        );
       }
     }, 140);
     return () => {
@@ -1210,23 +1343,28 @@ export default function Gpu2dPlotApp() {
     };
   }, [
     coordSystem,
-    complexDim,
     activeCompiledComplex,
-    visibleBounds,
-    effectiveBounds3d,
+    complexSearchXMin,
+    complexSearchXMax,
+    complexSearchYMin,
+    complexSearchYMax,
     complexFeatureConfig,
   ]);
 
   // Debounced, cancellable adaptive contour integration
   useEffect(() => {
     if (coordSystem !== "complex" || complexContours.length === 0) {
-      setContourResults(new Map());
+      setContourResults((prev) =>
+        prev.size === 0 ? prev : EMPTY_CONTOUR_RESULTS,
+      );
       return;
     }
     const ev = activeCompiledComplex?.evaluator;
     const meta = activeCompiledComplex?.meta;
     if (!ev || !meta) {
-      setContourResults(new Map());
+      setContourResults((prev) =>
+        prev.size === 0 ? prev : EMPTY_CONTOUR_RESULTS,
+      );
       return;
     }
     const gen = ++complexContourGenRef.current;
@@ -1303,12 +1441,17 @@ export default function Gpu2dPlotApp() {
   // Expensive 2D field data (heatmap / contour / quiver) memoized separately from pointer hover
   const fieldSceneData = useMemo(() => {
     if (coordSystem === "complex") {
-      return { heatmap: null, strokes: [] as StrokeSegmentInstance[] };
+      return {
+        heatmap: null,
+        strokes: [] as StrokeSegmentInstance[],
+        colormapLegends: [] as ColormapLegendEntry[],
+      };
     }
     const { width, height } = canvasSize;
     const bounds = getWorldBounds(transform, width, height);
     let heatmap: HeatmapGpuData | null = null;
     const strokes: StrokeSegmentInstance[] = [];
+    const colormapLegends: ColormapLegendEntry[] = [];
 
     for (const item of activeVisualizations) {
       if (!item.visible) continue;
@@ -1330,11 +1473,28 @@ export default function Gpu2dPlotApp() {
             opacity: item.opacity,
             colormap: item.colormap,
           };
+          if (
+            Number.isFinite(hm.min) &&
+            Number.isFinite(hm.max) &&
+            hm.max >= hm.min
+          ) {
+            colormapLegends.push({
+              id: item.id,
+              name: item.name,
+              kind: "heatmap",
+              codomainLabel: "f(x, y)",
+              rampId: normalizeRampId(item.colormap),
+              min: hm.min,
+              max: hm.max,
+            });
+          }
         }
       } else if (item.kind === "contour") {
         const c = compiled.scalarMap.get(item.id);
         if (c?.evaluator) {
-          const segs = buildContourSegments(
+          const useRamp = Boolean(item.useColormap);
+          const rampId = item.rampId ?? "viridis";
+          const built = buildContourSegmentsWithRange(
             c.evaluator,
             transform,
             width,
@@ -1344,13 +1504,28 @@ export default function Gpu2dPlotApp() {
             Math.max(0.6, item.lineWidth * 0.5),
             76,
             52,
+            useRamp ? { rampId } : undefined,
           );
-          for (const s of segs) strokes.push(s);
+          if (built) {
+            for (const s of built.segments) strokes.push(s);
+            if (useRamp) {
+              colormapLegends.push({
+                id: item.id,
+                name: item.name,
+                kind: "contour",
+                codomainLabel: "f(x, y)",
+                rampId,
+                min: built.min,
+                max: built.max,
+              });
+            }
+          }
         }
       } else if (item.kind === "quiver") {
         const c = compiled.quiverMap.get(item.id);
         if (c?.pEval && c?.qEval) {
-          const segs = buildQuiverSegments(
+          const rampId = item.rampId ?? "plasma";
+          const built = buildQuiverSegmentsWithRange(
             c.pEval,
             c.qEval,
             transform,
@@ -1360,20 +1535,49 @@ export default function Gpu2dPlotApp() {
             item.scale,
             hexToRgba(item.color, 0.9),
             item.colorByMagnitude,
+            rampId,
           );
-          for (const s of segs) strokes.push(s);
+          if (built) {
+            for (const s of built.segments) strokes.push(s);
+            if (item.colorByMagnitude) {
+              colormapLegends.push({
+                id: item.id,
+                name: item.name,
+                kind: "quiver",
+                codomainLabel: "‖F‖",
+                rampId,
+                min: 0,
+                max: built.maxMag,
+              });
+            }
+          }
         }
       }
     }
 
-    return { heatmap, strokes };
+    return { heatmap, strokes, colormapLegends };
   }, [
     activeVisualizations,
     compiled.scalarMap,
     compiled.quiverMap,
+    coordSystem,
     transform,
     canvasSize,
   ]);
+
+  const legendById = useMemo(() => {
+    const map = new Map<string, CodomainLegendMeta>();
+    for (const entry of fieldSceneData.colormapLegends) {
+      map.set(entry.id, {
+        id: entry.id,
+        min: entry.min,
+        max: entry.max,
+        codomainLabel: entry.codomainLabel,
+        rampId: entry.rampId,
+      });
+    }
+    return map;
+  }, [fieldSceneData.colormapLegends]);
 
   // Assemble full GPU PlotSceneData and push to ShaderPlot2d (skipped while in 3D viewport)
   useEffect(() => {
@@ -2915,6 +3119,7 @@ export default function Gpu2dPlotApp() {
       min: number;
       max: number;
     } | null;
+    colormapLegends: ColormapLegendEntry[];
   } | null>(() => {
     if (!is3DViewport) return null;
 
@@ -2936,6 +3141,7 @@ export default function Gpu2dPlotApp() {
       min: number;
       max: number;
     } | null = null;
+    const colormapLegends: ColormapLegendEntry[] = [];
 
     const effectiveCoordSys: CoordSystem3D =
       workspaceTab === "complex" ? "cartesian" : coordSystem3d;
@@ -3031,7 +3237,7 @@ export default function Gpu2dPlotApp() {
           complex3dConfig,
           effectiveBounds,
           octantEye,
-          { strictClipZ: domainMode3d === "custom" },
+          { strictClipZ: true },
         );
         if (built.opaque.length > 0) opaqueParts.push(built.opaque);
         if (built.translucent.length > 0) {
@@ -3089,7 +3295,7 @@ export default function Gpu2dPlotApp() {
         );
         const lift = Math.max(0.032, zSpan * 0.014);
         const strandOffset = Math.max(0.008, zSpan * 0.003);
-        const strictClip = domainMode3d === "custom";
+        const strictClip = true;
         const clampToBoxZ = (z: number) =>
           Math.max(effectiveBounds.zMin, Math.min(effectiveBounds.zMax, z));
         const inXY = (re: number, im: number) =>
@@ -3616,7 +3822,7 @@ export default function Gpu2dPlotApp() {
             useDiv ? divFieldFn : null,
             {
               syncToDomain: coordSystem3d === "cartesian",
-              strictClipZ: domainMode3d === "custom",
+              strictClipZ: true,
               eye: octantEye,
             },
           );
@@ -3633,14 +3839,49 @@ export default function Gpu2dPlotApp() {
           pickableSurfaces.push(built.pickable);
           if (item.renderStyle === "wireframe")
             wireframeWeight = Math.max(wireframeWeight, 0.9);
-          if (!legend && item.renderStyle === "colormap") {
-            legend = {
-              label: useDiv ? "∇·F" : item.name,
-              colormap: useDiv ? "coolwarm" : item.colormap,
+          if (item.renderStyle === "colormap") {
+            colormapLegends.push({
+              id: item.id,
+              name: item.name,
+              kind: "surface",
+              codomainLabel: useDiv ? "∇·F" : "z",
+              rampId: useDiv ? "coolwarm" : item.colormap,
               reverse: useDiv ? false : Boolean(item.reverseColormap),
               min: built.scalarMin,
               max: built.scalarMax,
-            };
+            });
+          }
+          if (
+            item.surfaceContours.enabled &&
+            item.surfaceContours.useColormap
+          ) {
+            colormapLegends.push({
+              id: `${item.id}-sc`,
+              name: item.name,
+              kind: "contour",
+              codomainLabel: "contours",
+              rampId: item.surfaceContours.colormap ?? item.colormap,
+              reverse: Boolean(item.surfaceContours.reverseColormap),
+              min: built.scalarMin,
+              max: built.scalarMax,
+            });
+          }
+          if (
+            (item.projectedContours.xy ||
+              item.projectedContours.xz ||
+              item.projectedContours.yz) &&
+            item.projectedContours.useColormap
+          ) {
+            colormapLegends.push({
+              id: `${item.id}-pc`,
+              name: item.name,
+              kind: "contour",
+              codomainLabel: "proj.",
+              rampId: item.projectedContours.colormap ?? item.colormap,
+              reverse: Boolean(item.projectedContours.reverseColormap),
+              min: built.scalarMin,
+              max: built.scalarMax,
+            });
           }
         } else if (item.kind === "parametricSurface") {
           const ev = compiled3d.paramSurfEvals.get(item.id);
@@ -3670,14 +3911,49 @@ export default function Gpu2dPlotApp() {
           pickableSurfaces.push(built.pickable);
           if (item.renderStyle === "wireframe")
             wireframeWeight = Math.max(wireframeWeight, 0.9);
-          if (!legend && item.renderStyle === "colormap") {
-            legend = {
-              label: item.name,
-              colormap: useDiv ? "coolwarm" : item.colormap,
+          if (item.renderStyle === "colormap") {
+            colormapLegends.push({
+              id: item.id,
+              name: item.name,
+              kind: "surface",
+              codomainLabel: useDiv ? "∇·F" : "z",
+              rampId: useDiv ? "coolwarm" : item.colormap,
               reverse: useDiv ? false : Boolean(item.reverseColormap),
               min: built.scalarMin,
               max: built.scalarMax,
-            };
+            });
+          }
+          if (
+            item.surfaceContours.enabled &&
+            item.surfaceContours.useColormap
+          ) {
+            colormapLegends.push({
+              id: `${item.id}-sc`,
+              name: item.name,
+              kind: "contour",
+              codomainLabel: "contours",
+              rampId: item.surfaceContours.colormap ?? item.colormap,
+              reverse: Boolean(item.surfaceContours.reverseColormap),
+              min: built.scalarMin,
+              max: built.scalarMax,
+            });
+          }
+          if (
+            (item.projectedContours.xy ||
+              item.projectedContours.xz ||
+              item.projectedContours.yz) &&
+            item.projectedContours.useColormap
+          ) {
+            colormapLegends.push({
+              id: `${item.id}-pc`,
+              name: item.name,
+              kind: "contour",
+              codomainLabel: "proj.",
+              rampId: item.projectedContours.colormap ?? item.colormap,
+              reverse: Boolean(item.projectedContours.reverseColormap),
+              min: built.scalarMin,
+              max: built.scalarMax,
+            });
           }
         } else if (item.kind === "curve") {
           const ev = compiled3d.curveEvals.get(item.id);
@@ -3688,15 +3964,43 @@ export default function Gpu2dPlotApp() {
             ev.f2,
             ev.f3,
             coordSystem3d,
+            effectiveBounds,
           );
           lineParts.push(built.lines);
           pickableCurves.push(built.pickable);
         } else if (item.kind === "quiver") {
           const ev = compiled3d.fieldEvals.get(item.id);
           if (!ev) continue;
-          lineParts.push(
-            buildQuiver3DGeometry(item, ev.p, ev.q, ev.r, effectiveBounds),
+          const built = buildQuiver3DGeometryWithRange(
+            item,
+            ev.p,
+            ev.q,
+            ev.r,
+            effectiveBounds,
           );
+          lineParts.push(built.lines);
+          if (item.showDivergenceColors && built.maxAbsDiv > 0) {
+            colormapLegends.push({
+              id: item.id,
+              name: item.name,
+              kind: "quiver",
+              codomainLabel: "∇·F",
+              rampId: "coolwarm",
+              min: -built.maxAbsDiv,
+              max: built.maxAbsDiv,
+            });
+          } else if (item.colorByMagnitude && built.maxMag > 0) {
+            colormapLegends.push({
+              id: item.id,
+              name: item.name,
+              kind: "quiver",
+              codomainLabel: "‖F‖",
+              rampId: item.colormap ?? "plasma",
+              reverse: Boolean(item.reverseColormap),
+              min: 0,
+              max: built.maxMag,
+            });
+          }
         }
       }
 
@@ -4019,6 +4323,7 @@ export default function Gpu2dPlotApp() {
       surfaces: pickableSurfaces,
       curves: pickableCurves,
       legend,
+      colormapLegends,
     };
   }, [
     is3DViewport,
@@ -4271,21 +4576,131 @@ export default function Gpu2dPlotApp() {
   const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const pos = getLocalPos(e);
     pointerDownPosRef.current = pos;
-    setPointerScreen(pos);
+    lastPointerRef.current = pos;
+    if (!is3DViewport || e.shiftKey || e.ctrlKey) {
+      setPointerScreen((prev) =>
+        prev && Math.abs(prev.x - pos.x) < 0.5 && Math.abs(prev.y - pos.y) < 0.5
+          ? prev
+          : pos,
+      );
+    }
+    setModifierKeys((prev) =>
+      prev.shift === e.shiftKey && prev.ctrl === e.ctrlKey
+        ? prev
+        : { shift: e.shiftKey, ctrl: e.ctrlKey },
+    );
 
     if (is3DViewport) {
       e.currentTarget.setPointerCapture(e.pointerId);
-      // Right-click or Shift+drag always pans camera
+      // Right-click or Shift+drag always pans camera (Shift locks to Z-axis when close, else XY plane)
       if (e.button === 2 || e.shiftKey) {
-        drag3dRef.current = {
-          kind: "pan",
-          pointerId: e.pointerId,
-          lastX: pos.x,
-          lastY: pos.y,
-        };
+        if (e.shiftKey) {
+          const { viewProj, eye } = getViewProjectionMatrix(
+            camera3d,
+            canvasSize.width,
+            canvasSize.height,
+            false,
+            effectiveBounds3d,
+          );
+          const axisChoice = detectShiftPanAxis(
+            pos,
+            effectiveBounds3d,
+            axisLayout3d,
+            eye,
+            viewProj,
+            canvasSize.width,
+            canvasSize.height,
+            34,
+          );
+          const ray = screenToRay3D(
+            pos.x,
+            pos.y,
+            camera3d,
+            canvasSize.width,
+            canvasSize.height,
+          );
+          const planeZ = camera3d.target.z;
+          const startHit = intersectRayPlaneZ(ray.origin, ray.dir, planeZ);
+          const p0 = projectWorldToScreen(
+            camera3d.target,
+            viewProj,
+            canvasSize.width,
+            canvasSize.height,
+          );
+          const p1 = projectWorldToScreen(
+            {
+              x: camera3d.target.x,
+              y: camera3d.target.y,
+              z: camera3d.target.z + 1,
+            },
+            viewProj,
+            canvasSize.width,
+            canvasSize.height,
+          );
+          const zScreenVec =
+            p0 && p1 ? { x: p1.x - p0.x, y: p1.y - p0.y } : null;
+          drag3dRef.current = {
+            kind: "pan",
+            pointerId: e.pointerId,
+            panMode: axisChoice,
+            startCamera: camera3d,
+            startX: pos.x,
+            startY: pos.y,
+            planeZ,
+            startHit,
+            zScreenVec,
+          };
+          setActiveInteraction3d(
+            axisChoice === "z" ? { kind: "panZ" } : { kind: "panXY" },
+          );
+        } else {
+          drag3dRef.current = {
+            kind: "pan",
+            pointerId: e.pointerId,
+            panMode: "screen",
+            startCamera: camera3d,
+            startX: pos.x,
+            startY: pos.y,
+            planeZ: camera3d.target.z,
+            startHit: null,
+            zScreenVec: null,
+          };
+        }
         return;
       }
       if (e.button !== 0 && e.pointerType === "mouse") return;
+
+      // Ctrl + drag scales along the nearest hovered axis (X, Y, or Z)
+      if (e.ctrlKey && e.button === 0) {
+        const { viewProj, eye } = getViewProjectionMatrix(
+          camera3d,
+          canvasSize.width,
+          canvasSize.height,
+          false,
+          effectiveBounds3d,
+        );
+        const axis = detectNearestAxis3D(
+          pos,
+          effectiveBounds3d,
+          axisLayout3d,
+          eye,
+          viewProj,
+          canvasSize.width,
+          canvasSize.height,
+        );
+        drag3dRef.current = {
+          kind: "scaleAxis",
+          pointerId: e.pointerId,
+          axis,
+          startX: pos.x,
+          startY: pos.y,
+          startAxisScale: { ...axisScale3d },
+          startBounds: { ...bounds3d },
+          startDomainMode: domainMode3d,
+        };
+        setActiveInteraction3d({ kind: "scaleAxis", axis });
+        return;
+      }
 
       if (workspaceTab === "3d" && mode3d === "edit") {
         const { viewProj } = getViewProjectionMatrix(
@@ -4354,7 +4769,7 @@ export default function Gpu2dPlotApp() {
           effectiveBounds3d.zMax - effectiveBounds3d.zMin,
         );
         const lift = Math.max(0.032, zSpan * 0.014);
-        const strictClip = domainMode3d === "custom";
+        const strictClip = true;
         const evalZ = (re: number, im: number) => {
           if (!cEval) return 0;
           const h = evaluateComplexHeight(
@@ -4537,7 +4952,26 @@ export default function Gpu2dPlotApp() {
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const pos = getLocalPos(e);
-    setPointerScreen(pos);
+    lastPointerRef.current = pos;
+    const d3Active = drag3dRef.current;
+    const needsPointerOverlay3d =
+      e.shiftKey ||
+      e.ctrlKey ||
+      Boolean(
+        d3Active && (d3Active.kind === "pan" || d3Active.kind === "scaleAxis"),
+      );
+    if (!is3DViewport || needsPointerOverlay3d) {
+      setPointerScreen((prev) =>
+        prev && Math.abs(prev.x - pos.x) < 0.5 && Math.abs(prev.y - pos.y) < 0.5
+          ? prev
+          : pos,
+      );
+    }
+    setModifierKeys((prev) =>
+      prev.shift === e.shiftKey && prev.ctrl === e.ctrlKey
+        ? prev
+        : { shift: e.shiftKey, ctrl: e.ctrlKey },
+    );
 
     if (is3DViewport) {
       const d3 = drag3dRef.current;
@@ -4545,15 +4979,58 @@ export default function Gpu2dPlotApp() {
         if (d3.kind === "orbit") {
           const dx = pos.x - d3.lastX;
           const dy = pos.y - d3.lastY;
+          if (dx === 0 && dy === 0) return;
           d3.lastX = pos.x;
           d3.lastY = pos.y;
           setCamera3d((prev) => orbitCamera3D(prev, dx, dy));
         } else if (d3.kind === "pan") {
-          const dx = pos.x - d3.lastX;
-          const dy = pos.y - d3.lastY;
-          d3.lastX = pos.x;
-          d3.lastY = pos.y;
-          setCamera3d((prev) => panCamera3D(prev, dx, dy, canvasSize.height));
+          const dx = pos.x - d3.startX;
+          const dy = pos.y - d3.startY;
+          if (d3.panMode === "xy") {
+            const ray = screenToRay3D(
+              pos.x,
+              pos.y,
+              d3.startCamera,
+              canvasSize.width,
+              canvasSize.height,
+            );
+            setCamera3d(
+              panCamera3DXY(
+                d3.startCamera,
+                d3.startHit,
+                ray,
+                d3.planeZ,
+                dx,
+                dy,
+                canvasSize.height,
+              ),
+            );
+          } else if (d3.panMode === "z") {
+            setCamera3d(
+              panCamera3DZ(
+                d3.startCamera,
+                dx,
+                dy,
+                d3.zScreenVec,
+                canvasSize.height,
+              ),
+            );
+          } else {
+            setCamera3d(panCamera3D(d3.startCamera, dx, dy, canvasSize.height));
+          }
+        } else if (d3.kind === "scaleAxis") {
+          const factor = Math.exp((pos.y - d3.startY) * 0.0065);
+          if (d3.startDomainMode === "custom") {
+            setBounds3d(scaleBoundsAlongAxis(d3.startBounds, d3.axis, factor));
+          } else {
+            setAxisScale3d({
+              ...d3.startAxisScale,
+              [d3.axis]: Math.max(
+                0.12,
+                Math.min(12, d3.startAxisScale[d3.axis] * factor),
+              ),
+            });
+          }
         } else if (d3.kind === "editVertex") {
           const ray = screenToRay3D(
             pos.x,
@@ -4793,6 +5270,7 @@ export default function Gpu2dPlotApp() {
     if (is3DViewport) {
       const d3 = drag3dRef.current;
       drag3dRef.current = null;
+      setActiveInteraction3d(null);
       pointerDownPosRef.current = null;
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -4809,7 +5287,7 @@ export default function Gpu2dPlotApp() {
               effectiveBounds3d,
             );
             const cEval = activeCompiledComplex?.evaluator;
-            const strictClip = domainMode3d === "custom";
+            const strictClip = true;
             const evalZ = (re: number, im: number) => {
               if (!cEval) return 0;
               const h = evaluateComplexHeight(
@@ -5333,8 +5811,9 @@ export default function Gpu2dPlotApp() {
   };
 
   const handlePointerLeave = () => {
+    lastPointerRef.current = null;
     if (!dragRef.current) {
-      setPointerScreen(null);
+      setPointerScreen((prev) => (prev === null ? prev : null));
     }
   };
 
@@ -5344,13 +5823,42 @@ export default function Gpu2dPlotApp() {
     if (!canvas) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (is3DRef.current) {
-        setCamera3d((prev) => zoomCamera3D(prev, e.deltaY));
-        return;
-      }
       const rect = canvas.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
+      if (is3DRef.current) {
+        if (e.ctrlKey) {
+          const snap = latest3dRef.current;
+          const { viewProj, eye } = getViewProjectionMatrix(
+            snap.camera3d,
+            Math.max(1, snap.canvasSize.width),
+            Math.max(1, snap.canvasSize.height),
+            false,
+            snap.effectiveBounds3d,
+          );
+          const axis = detectNearestAxis3D(
+            { x, y },
+            snap.effectiveBounds3d,
+            snap.axisLayout3d,
+            eye,
+            viewProj,
+            Math.max(1, snap.canvasSize.width),
+            Math.max(1, snap.canvasSize.height),
+          );
+          const factor = Math.exp(e.deltaY * 0.0014);
+          if (snap.domainMode3d === "custom") {
+            setBounds3d((prev) => scaleBoundsAlongAxis(prev, axis, factor));
+          } else {
+            setAxisScale3d((prev) => ({
+              ...prev,
+              [axis]: Math.max(0.12, Math.min(12, prev[axis] * factor)),
+            }));
+          }
+          return;
+        }
+        setCamera3d((prev) => zoomCamera3D(prev, e.deltaY));
+        return;
+      }
       const zoomFactor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
       setTransform((prev) => zoomAtPoint(prev, x, y, zoomFactor));
     };
@@ -5361,6 +5869,7 @@ export default function Gpu2dPlotApp() {
   const handleResetView = () => {
     if (is3DViewport) {
       setCamera3d(DEFAULT_CAMERA_3D);
+      setAxisScale3d({ x: 1, y: 1, z: 1 });
       return;
     }
     const base = makeDefaultTransform(canvasSize.width, canvasSize.height);
@@ -5666,6 +6175,8 @@ export default function Gpu2dPlotApp() {
           levels: 10,
           lineWidth: 2,
           color,
+          useColormap: true,
+          rampId: "viridis",
           visible: true,
         };
         return [...prev, item];
@@ -5680,6 +6191,7 @@ export default function Gpu2dPlotApp() {
           density: 14,
           scale: 0.9,
           colorByMagnitude: true,
+          rampId: "plasma",
           color,
           visible: true,
         };
@@ -5818,6 +6330,8 @@ export default function Gpu2dPlotApp() {
             levels: 10,
             lineWidth: 2,
             color,
+            useColormap: true,
+            rampId: "viridis",
             visible: true,
           },
         ];
@@ -5834,6 +6348,7 @@ export default function Gpu2dPlotApp() {
             density: 14,
             scale: 0.9,
             colorByMagnitude: true,
+            rampId: "plasma",
             color,
             visible: true,
           },
@@ -6207,6 +6722,8 @@ export default function Gpu2dPlotApp() {
                   }))
               : undefined
           }
+          showLegend={showColormapLegend}
+          onToggleLegend={() => setShowColormapLegend((v) => !v)}
           onResetView={handleResetView}
           onExport={handleExport}
         />
@@ -6291,6 +6808,9 @@ export default function Gpu2dPlotApp() {
                       interval: 0.5,
                       color: "#0f172a",
                       width: 1.2,
+                      useColormap: false,
+                      colormap: "plasma",
+                      reverseColormap: false,
                     },
                     projectedContours: {
                       xy: false,
@@ -6299,6 +6819,9 @@ export default function Gpu2dPlotApp() {
                       interval: 0.5,
                       color,
                       width: 1.1,
+                      useColormap: false,
+                      colormap: "plasma",
+                      reverseColormap: false,
                     },
                     visible: true,
                   };
@@ -6325,6 +6848,9 @@ export default function Gpu2dPlotApp() {
                       interval: 0.4,
                       color: "#0f172a",
                       width: 1.1,
+                      useColormap: false,
+                      colormap: "turbo",
+                      reverseColormap: false,
                     },
                     projectedContours: {
                       xy: false,
@@ -6333,6 +6859,9 @@ export default function Gpu2dPlotApp() {
                       interval: 0.4,
                       color,
                       width: 1.0,
+                      useColormap: false,
+                      colormap: "turbo",
+                      reverseColormap: false,
                     },
                     flipNormal: false,
                     visible: true,
@@ -6364,6 +6893,8 @@ export default function Gpu2dPlotApp() {
                     scale: 0.85,
                     colorByMagnitude: true,
                     showDivergenceColors: false,
+                    colormap: "plasma",
+                    reverseColormap: false,
                     color,
                     visible: true,
                   };
@@ -6547,6 +7078,9 @@ export default function Gpu2dPlotApp() {
             <PlotDisplaySettingsSection
               title="Display & Snapping"
               defaultOpen={true}
+              showColormapLegend={showColormapLegend}
+              onToggleColormapLegend={setShowColormapLegend}
+              colormapLegendCount={fieldSceneData.colormapLegends.length}
               showCrosshair={showCrosshair}
               onToggleCrosshair={setShowCrosshair}
               snapping={snapping}
@@ -6590,6 +7124,8 @@ export default function Gpu2dPlotApp() {
               onRemoveIntegral={(id) =>
                 setPolarIntegrals((prev) => prev.filter((i) => i.id !== id))
               }
+              supportsColormapRamps={true}
+              legendById={legendById}
             />
           </>
         ) : (
@@ -6599,6 +7135,9 @@ export default function Gpu2dPlotApp() {
               defaultOpen={true}
               axisLayout={axisLayout}
               onAxisLayoutChange={setAxisLayout}
+              showColormapLegend={showColormapLegend}
+              onToggleColormapLegend={setShowColormapLegend}
+              colormapLegendCount={fieldSceneData.colormapLegends.length}
               showCrosshair={showCrosshair}
               onToggleCrosshair={setShowCrosshair}
               snapping={snapping}
@@ -6630,7 +7169,8 @@ export default function Gpu2dPlotApp() {
               onAddIntegral={addIntegralForFn}
               visibleHeatmapIds={visibleHeatmapIds}
               supportsHeatmap={true}
-              supportsColormapRamps={false}
+              supportsColormapRamps={true}
+              legendById={legendById}
             />
 
             <PlotTangentsSection
@@ -6754,40 +7294,403 @@ export default function Gpu2dPlotApp() {
             className={`block h-full w-full touch-none select-none ${cursorClass}`}
           />
 
-          {/* 3D Frosted Corner Legend */}
-          {is3DViewport && scene3dContent?.legend && (
-            <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/85 backdrop-blur-sm border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-44 space-y-1">
-              <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-text/80">
-                <span className="shrink-0">{scene3dContent.legend.label}</span>
-                {scene3dContent.legend.colormap && (
-                  <span className="truncate text-text/55">
-                    {getRampDef(scene3dContent.legend.colormap).name}
-                    {scene3dContent.legend.reverse ? " (rev)" : ""}
+          {/* 3D Projected Shift (Pan Z / Pan XY) & Ctrl (Scale Axis) Indicator Overlay */}
+          {is3DViewport &&
+            canvasSize.width > 0 &&
+            canvasSize.height > 0 &&
+            (activeInteraction3d ||
+              (pointerScreen && (modifierKeys.shift || modifierKeys.ctrl))) &&
+            (() => {
+              const { viewProj, eye } = getViewProjectionMatrix(
+                camera3d,
+                canvasSize.width,
+                canvasSize.height,
+                false,
+                effectiveBounds3d,
+              );
+              const segs = getAxisSegments3D(
+                effectiveBounds3d,
+                axisLayout3d,
+                eye,
+              );
+              const proj = (p: Vec3) =>
+                projectWorldToScreen(
+                  p,
+                  viewProj,
+                  canvasSize.width,
+                  canvasSize.height,
+                );
+
+              let mode:
+                | { kind: "panZ" }
+                | { kind: "panXY" }
+                | { kind: "scaleAxis"; axis: Axis3D }
+                | null = activeInteraction3d;
+
+              if (!mode && pointerScreen) {
+                if (modifierKeys.shift) {
+                  const choice = detectShiftPanAxis(
+                    pointerScreen,
+                    effectiveBounds3d,
+                    axisLayout3d,
+                    eye,
+                    viewProj,
+                    canvasSize.width,
+                    canvasSize.height,
+                    34,
+                  );
+                  mode = choice === "z" ? { kind: "panZ" } : { kind: "panXY" };
+                } else if (modifierKeys.ctrl) {
+                  const axis = detectNearestAxis3D(
+                    pointerScreen,
+                    effectiveBounds3d,
+                    axisLayout3d,
+                    eye,
+                    viewProj,
+                    canvasSize.width,
+                    canvasSize.height,
+                  );
+                  mode = { kind: "scaleAxis", axis };
+                }
+              }
+              if (!mode) return null;
+
+              const drawArrow = (
+                ax: number,
+                ay: number,
+                bx: number,
+                by: number,
+                color: string,
+                headLen = 9,
+              ) => {
+                const dx = bx - ax;
+                const dy = by - ay;
+                const len = Math.hypot(dx, dy);
+                if (len < 6) return null;
+                const ux = dx / len;
+                const uy = dy / len;
+                const px = -uy;
+                const py = ux;
+                const w = headLen * 0.52;
+                return (
+                  <g>
+                    <line
+                      x1={ax}
+                      y1={ay}
+                      x2={bx}
+                      y2={by}
+                      stroke={color}
+                      strokeWidth={2.5}
+                      strokeLinecap="round"
+                    />
+                    <polygon
+                      points={`${bx},${by} ${bx - ux * headLen + px * w},${by - uy * headLen + py * w} ${bx - ux * headLen - px * w},${by - uy * headLen - py * w}`}
+                      fill={color}
+                    />
+                  </g>
+                );
+              };
+
+              const badgeX = pointerScreen
+                ? Math.min(
+                    canvasSize.width - 132,
+                    Math.max(12, pointerScreen.x + 16),
+                  )
+                : 16;
+              const badgeY = pointerScreen
+                ? Math.min(
+                    canvasSize.height - 32,
+                    Math.max(16, pointerScreen.y - 26),
+                  )
+                : 16;
+
+              if (mode.kind === "panZ") {
+                const p0 = proj(segs.z[0]);
+                const p1 = proj(segs.z[1]);
+                if (!p0 || !p1) return null;
+                const mx = 0.5 * (p0.x + p1.x);
+                const my = 0.5 * (p0.y + p1.y);
+                return (
+                  <svg
+                    width={canvasSize.width}
+                    height={canvasSize.height}
+                    className="pointer-events-none absolute inset-0"
+                  >
+                    <line
+                      x1={p0.x}
+                      y1={p0.y}
+                      x2={p1.x}
+                      y2={p1.y}
+                      stroke="#3b82f6"
+                      strokeOpacity={0.28}
+                      strokeWidth={10}
+                      strokeLinecap="round"
+                    />
+                    {drawArrow(mx, my, p0.x, p0.y, "#3b82f6", 10)}
+                    {drawArrow(mx, my, p1.x, p1.y, "#3b82f6", 10)}
+                    <circle
+                      cx={mx}
+                      cy={my}
+                      r={4}
+                      fill="#3b82f6"
+                      stroke="#ffffff"
+                      strokeWidth={1.5}
+                    />
+                    <g transform={`translate(${badgeX}, ${badgeY})`}>
+                      <rect
+                        x={0}
+                        y={0}
+                        width={108}
+                        height={22}
+                        rx={3}
+                        fill="rgba(15,23,42,0.88)"
+                        stroke="rgba(59,130,246,0.85)"
+                        strokeWidth={1}
+                      />
+                      <text
+                        x={8}
+                        y={14.5}
+                        fill="#e2e8f0"
+                        fontSize={10.5}
+                        fontFamily="monospace"
+                      >
+                        Shift · Pan Z
+                      </text>
+                    </g>
+                  </svg>
+                );
+              }
+
+              if (mode.kind === "panXY") {
+                const pz = Math.max(
+                  effectiveBounds3d.zMin,
+                  Math.min(effectiveBounds3d.zMax, camera3d.target.z),
+                );
+                const c00 = proj({
+                  x: effectiveBounds3d.xMin,
+                  y: effectiveBounds3d.yMin,
+                  z: pz,
+                });
+                const c10 = proj({
+                  x: effectiveBounds3d.xMax,
+                  y: effectiveBounds3d.yMin,
+                  z: pz,
+                });
+                const c11 = proj({
+                  x: effectiveBounds3d.xMax,
+                  y: effectiveBounds3d.yMax,
+                  z: pz,
+                });
+                const c01 = proj({
+                  x: effectiveBounds3d.xMin,
+                  y: effectiveBounds3d.yMax,
+                  z: pz,
+                });
+                const cx =
+                  0.5 * (effectiveBounds3d.xMin + effectiveBounds3d.xMax);
+                const cy =
+                  0.5 * (effectiveBounds3d.yMin + effectiveBounds3d.yMax);
+                const xSpan = effectiveBounds3d.xMax - effectiveBounds3d.xMin;
+                const ySpan = effectiveBounds3d.yMax - effectiveBounds3d.yMin;
+                const pc = proj({ x: cx, y: cy, z: pz });
+                const pxp = proj({ x: cx + xSpan * 0.28, y: cy, z: pz });
+                const pxn = proj({ x: cx - xSpan * 0.28, y: cy, z: pz });
+                const pyp = proj({ x: cx, y: cy + ySpan * 0.28, z: pz });
+                const pyn = proj({ x: cx, y: cy - ySpan * 0.28, z: pz });
+                return (
+                  <svg
+                    width={canvasSize.width}
+                    height={canvasSize.height}
+                    className="pointer-events-none absolute inset-0"
+                  >
+                    {c00 && c10 && c11 && c01 && (
+                      <polygon
+                        points={`${c00.x},${c00.y} ${c10.x},${c10.y} ${c11.x},${c11.y} ${c01.x},${c01.y}`}
+                        fill="rgba(99,102,241,0.10)"
+                        stroke="rgba(99,102,241,0.72)"
+                        strokeWidth={1.5}
+                        strokeDasharray="6 4"
+                      />
+                    )}
+                    {pc &&
+                      pxp &&
+                      drawArrow(pc.x, pc.y, pxp.x, pxp.y, "#ef4444", 9)}
+                    {pc &&
+                      pxn &&
+                      drawArrow(pc.x, pc.y, pxn.x, pxn.y, "#ef4444", 9)}
+                    {pc &&
+                      pyp &&
+                      drawArrow(pc.x, pc.y, pyp.x, pyp.y, "#10b981", 9)}
+                    {pc &&
+                      pyn &&
+                      drawArrow(pc.x, pc.y, pyn.x, pyn.y, "#10b981", 9)}
+                    {pc && (
+                      <circle
+                        cx={pc.x}
+                        cy={pc.y}
+                        r={3.5}
+                        fill="#818cf8"
+                        stroke="#ffffff"
+                        strokeWidth={1.2}
+                      />
+                    )}
+                    <g transform={`translate(${badgeX}, ${badgeY})`}>
+                      <rect
+                        x={0}
+                        y={0}
+                        width={114}
+                        height={22}
+                        rx={3}
+                        fill="rgba(15,23,42,0.88)"
+                        stroke="rgba(129,140,248,0.85)"
+                        strokeWidth={1}
+                      />
+                      <text
+                        x={8}
+                        y={14.5}
+                        fill="#e2e8f0"
+                        fontSize={10.5}
+                        fontFamily="monospace"
+                      >
+                        Shift · Pan XY
+                      </text>
+                    </g>
+                  </svg>
+                );
+              }
+
+              const axisColor =
+                mode.axis === "x"
+                  ? "#ef4444"
+                  : mode.axis === "y"
+                    ? "#10b981"
+                    : "#3b82f6";
+              const axisLabel = mode.axis.toUpperCase();
+              const [wa, wb] = segs[mode.axis];
+              const p0 = proj(wa);
+              const p1 = proj(wb);
+              if (!p0 || !p1) return null;
+              const mx = 0.5 * (p0.x + p1.x);
+              const my = 0.5 * (p0.y + p1.y);
+              const dx = p1.x - p0.x;
+              const dy = p1.y - p0.y;
+              const len = Math.hypot(dx, dy);
+              const ux = len > 1e-4 ? dx / len : 0;
+              const uy = len > 1e-4 ? dy / len : -1;
+              const tx = -uy * 7;
+              const ty = ux * 7;
+              return (
+                <svg
+                  width={canvasSize.width}
+                  height={canvasSize.height}
+                  className="pointer-events-none absolute inset-0"
+                >
+                  <line
+                    x1={p0.x}
+                    y1={p0.y}
+                    x2={p1.x}
+                    y2={p1.y}
+                    stroke={axisColor}
+                    strokeOpacity={0.28}
+                    strokeWidth={10}
+                    strokeLinecap="round"
+                  />
+                  {drawArrow(mx, my, p0.x, p0.y, axisColor, 10)}
+                  {drawArrow(mx, my, p1.x, p1.y, axisColor, 10)}
+                  <line
+                    x1={p0.x - tx}
+                    y1={p0.y - ty}
+                    x2={p0.x + tx}
+                    y2={p0.y + ty}
+                    stroke={axisColor}
+                    strokeWidth={2}
+                  />
+                  <line
+                    x1={p1.x - tx}
+                    y1={p1.y - ty}
+                    x2={p1.x + tx}
+                    y2={p1.y + ty}
+                    stroke={axisColor}
+                    strokeWidth={2}
+                  />
+                  <circle
+                    cx={mx}
+                    cy={my}
+                    r={4}
+                    fill={axisColor}
+                    stroke="#ffffff"
+                    strokeWidth={1.5}
+                  />
+                  <g transform={`translate(${badgeX}, ${badgeY})`}>
+                    <rect
+                      x={0}
+                      y={0}
+                      width={118}
+                      height={22}
+                      rx={3}
+                      fill="rgba(15,23,42,0.88)"
+                      stroke={axisColor}
+                      strokeWidth={1}
+                    />
+                    <text
+                      x={8}
+                      y={14.5}
+                      fill="#e2e8f0"
+                      fontSize={10.5}
+                      fontFamily="monospace"
+                    >
+                      Ctrl · Scale {axisLabel}
+                    </text>
+                  </g>
+                </svg>
+              );
+            })()}
+
+          {/* 2D Colormap Legend Overlay (Cartesian & Polar) */}
+          {showColormapLegend && !is3DViewport && coordSystem !== "complex" && (
+            <PlotColormapLegendOverlay
+              legends={fieldSceneData.colormapLegends}
+            />
+          )}
+
+          {/* 3D Colormap Legend Overlay */}
+          {showColormapLegend &&
+            is3DViewport &&
+            workspaceTab !== "complex" &&
+            scene3dContent &&
+            scene3dContent.colormapLegends.length > 0 && (
+              <PlotColormapLegendOverlay
+                legends={scene3dContent.colormapLegends}
+              />
+            )}
+
+          {/* 3D Complex Domain Coloring Hue Legend */}
+          {showColormapLegend &&
+            is3DViewport &&
+            workspaceTab === "complex" &&
+            scene3dContent?.legend && (
+              <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/85 backdrop-blur-sm border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-44 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-text/80">
+                  <span className="shrink-0">
+                    {scene3dContent.legend.label}
                   </span>
-                )}
-              </div>
-              {scene3dContent.legend.colormap ? (
-                <div
-                  className="h-2 w-full rounded-[1px] border border-text/12 dark:border-white/12"
-                  style={{
-                    background: buildColormapLegendCss(
-                      scene3dContent.legend.colormap,
-                      scene3dContent.legend.reverse,
-                    ),
-                  }}
-                />
-              ) : (
+                  {scene3dContent.legend.colormap && (
+                    <span className="truncate text-text/55">
+                      {getRampDef(scene3dContent.legend.colormap).name}
+                      {scene3dContent.legend.reverse ? " (rev)" : ""}
+                    </span>
+                  )}
+                </div>
                 <div
                   className="h-2 w-full rounded-[1px] border border-text/12 dark:border-white/12"
                   style={{ background: complexHueLegendCss }}
                 />
-              )}
-              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-text/70">
-                <span>{scene3dContent.legend.min.toFixed(2)}</span>
-                <span>{scene3dContent.legend.max.toFixed(2)}</span>
+                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-text/70">
+                  <span>{scene3dContent.legend.min.toFixed(2)}</span>
+                  <span>{scene3dContent.legend.max.toFixed(2)}</span>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
           {/* 3D Live Ray-Pick Readout HUD */}
           {is3DViewport && hoverHit3d && (
