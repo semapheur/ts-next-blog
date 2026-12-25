@@ -104,8 +104,9 @@ const MODE_OPTIONS: Array<{
   {
     id: "pan",
     label: "Pan",
-    title: "Drag to pan, scroll to zoom, Shift+drag to zoom box",
-    hint: "Drag to pan · Scroll to zoom · Shift+drag to zoom box",
+    title:
+      "Drag to pan, scroll to zoom, Ctrl+scroll to scale axis, Shift+drag to zoom box",
+    hint: "Drag to pan · Scroll to zoom · Ctrl+scroll to scale axis · Shift+drag to zoom box",
   },
   {
     id: "tangent",

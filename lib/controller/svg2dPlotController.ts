@@ -7,13 +7,16 @@ import {
   computeAxisTicks,
   computeDefiniteIntegral,
   computeDerivative,
+  detectNearestAxis2D,
   findClosestSnapPoint,
   findExtrema,
   formatValue,
+  getAxisScreenPositions2D,
   getWorldBounds,
   niceGridUnit,
   sampleParametricCurve,
   sampleRealFunction,
+  scaleTransformAxisAtPoint,
   screenToWorld,
   worldToScreen,
   zoomAtPoint,
@@ -1505,6 +1508,7 @@ export class Svg2dPlot {
   #crosshairGroup: SVGGElement;
   #handleGroup: SVGGElement;
   #overlayGroup: SVGGElement;
+  #axisScaleGroup: SVGGElement;
 
   #instanceId: number;
   #clipId: string;
@@ -1526,6 +1530,7 @@ export class Svg2dPlot {
   #palette: ThemePalette = LIGHT_THEME_PALETTE;
 
   #pointerScreen: { x: number; y: number } | null = null;
+  #ctrlHeld = false;
   #lastSnap: SnapHit | null = null;
   #activeDrag: ActiveDragHandle | null = null;
   #rafPending: number | null = null;
@@ -1534,6 +1539,7 @@ export class Svg2dPlot {
   #zoomRectEl: SVGPathElement | null = null;
 
   #eventListeners = new EventListenerStore();
+  #extraCleanup: Array<() => void> = [];
   #resizeObserver: ResizeObserver | null = null;
   #themeObserver: MutationObserver | null = null;
 
@@ -1643,6 +1649,8 @@ export class Svg2dPlot {
     this.#crosshairGroup = createCleanGroup(this.#svg, "svg-plot-crosshair");
     this.#handleGroup = createCleanGroup(this.#svg, "svg-plot-handles");
     this.#overlayGroup = createCleanGroup(this.#svg, "svg-plot-overlay");
+    this.#axisScaleGroup = createCleanGroup(this.#svg, "svg-plot-axis-scale");
+    setAttributes(this.#axisScaleGroup, { "pointer-events": "none" });
 
     this.#attachEvents();
     this.#observeResize();
@@ -1805,8 +1813,12 @@ export class Svg2dPlot {
     clone.removeAttribute("style");
     clone.style.display = "block";
 
-    // Strip transient pointer crosshair & selection box from static snapshot
-    const transientSelectors = [".svg-plot-crosshair", ".svg-plot-overlay"];
+    // Strip transient pointer crosshair, selection box & axis-scale indicator from static snapshot
+    const transientSelectors = [
+      ".svg-plot-crosshair",
+      ".svg-plot-overlay",
+      ".svg-plot-axis-scale",
+    ];
     for (const sel of transientSelectors) {
       const el = clone.querySelector(sel);
       if (el) {
@@ -1871,6 +1883,8 @@ export class Svg2dPlot {
       this.#contourSettleTimer = null;
     }
     this.#eventListeners.cleanupEventListeners();
+    for (const fn of this.#extraCleanup) fn();
+    this.#extraCleanup = [];
     this.#resizeObserver?.disconnect();
     this.#resizeObserver = null;
     this.#themeObserver?.disconnect();
@@ -1952,12 +1966,29 @@ export class Svg2dPlot {
     }
   }
 
+  #getAxisLayout2D(): AxisLayout {
+    return this.#state?.coordMode === "polar"
+      ? "cross"
+      : (this.#state?.axisLayout ?? "cross");
+  }
+
   #updateCursor() {
     if (this.#activeDrag) {
       if (this.#activeDrag.kind === "pan") this.#svg.style.cursor = "grabbing";
       else if (this.#activeDrag.kind === "zoomBox")
         this.#svg.style.cursor = "crosshair";
       else this.#svg.style.cursor = "ew-resize";
+      return;
+    }
+    if (this.#ctrlHeld && this.#pointerScreen && this.#state) {
+      const axis = detectNearestAxis2D(
+        this.#pointerScreen,
+        this.#transform,
+        this.#width,
+        this.#height,
+        this.#getAxisLayout2D(),
+      );
+      this.#svg.style.cursor = axis === "x" ? "ew-resize" : "ns-resize";
       return;
     }
     const mode = this.#state?.mode ?? "pan";
@@ -2043,6 +2074,16 @@ export class Svg2dPlot {
       const pos = mousePosition(this.#svg, event);
       if (!pos) return;
       this.#pointerScreen = { x: pos.x, y: pos.y };
+      this.#ctrlHeld = event.ctrlKey;
+
+      // While Ctrl is held, reserve interaction strictly for axis scaling
+      if (event.ctrlKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.#updateCursor();
+        this.#renderAxisScaleIndicator();
+        return;
+      }
 
       // Middle mouse always pans
       if (event.button === 1) {
@@ -2232,6 +2273,9 @@ export class Svg2dPlot {
       const pos = mousePosition(this.#svg, event);
       if (!pos) return;
       this.#pointerScreen = { x: pos.x, y: pos.y };
+      if (this.#ctrlHeld !== event.ctrlKey) {
+        this.#ctrlHeld = event.ctrlKey;
+      }
 
       if (this.#activeDrag && this.#activeDrag.pointerId === event.pointerId) {
         const dx = pos.x - this.#activeDrag.startX;
@@ -2328,12 +2372,17 @@ export class Svg2dPlot {
 
       // Hover cursor feedback over draggable handles
       if (!this.#activeDrag) {
-        const handle = this.#hitTestHandle(pos.x, pos.y);
-        if (handle) this.#svg.style.cursor = "ew-resize";
-        else this.#updateCursor();
+        if (this.#ctrlHeld) {
+          this.#updateCursor();
+        } else {
+          const handle = this.#hitTestHandle(pos.x, pos.y);
+          if (handle) this.#svg.style.cursor = "ew-resize";
+          else this.#updateCursor();
+        }
       }
 
       this.#renderCrosshair();
+      this.#renderAxisScaleIndicator();
     };
 
     const endDrag = (event: PointerEvent) => {
@@ -2387,12 +2436,44 @@ export class Svg2dPlot {
       this.#pointerScreen = null;
       this.#lastSnap = null;
       clearGroup(this.#crosshairGroup);
+      clearGroup(this.#axisScaleGroup);
     };
 
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
+      event.stopPropagation();
       const pos = mousePosition(this.#svg, event);
       if (!pos) return;
+      this.#pointerScreen = { x: pos.x, y: pos.y };
+
+      if (event.ctrlKey) {
+        this.#ctrlHeld = true;
+        const axis = detectNearestAxis2D(
+          pos,
+          this.#transform,
+          this.#width,
+          this.#height,
+          this.#getAxisLayout2D(),
+        );
+        const factor = Math.exp(-event.deltaY * 0.0014);
+        this.#transform = scaleTransformAxisAtPoint(
+          this.#transform,
+          axis,
+          pos.x,
+          pos.y,
+          factor,
+        );
+        if (this.#compiled?.contours.some((c) => c.item.visible)) {
+          this.#contourQuality = "interactive";
+          this.#scheduleContourSettle();
+        }
+        this.#updateCursor();
+        this.#renderAxisScaleIndicator();
+        this.#callbacks.onViewChange?.({ ...this.#transform });
+        this.#scheduleRender();
+        return;
+      }
+
       const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
       this.#transform = zoomAtPoint(this.#transform, pos.x, pos.y, factor);
       if (this.#compiled?.contours.some((c) => c.item.visible)) {
@@ -2401,6 +2482,23 @@ export class Svg2dPlot {
       }
       this.#callbacks.onViewChange?.({ ...this.#transform });
       this.#scheduleRender();
+    };
+
+    const syncCtrlKey = (event: KeyboardEvent) => {
+      if (event.repeat && this.#ctrlHeld === event.ctrlKey) return;
+      if (this.#ctrlHeld === event.ctrlKey) return;
+      this.#ctrlHeld = event.ctrlKey;
+      this.#updateCursor();
+      this.#renderCrosshair();
+      this.#renderAxisScaleIndicator();
+    };
+
+    const onWindowBlur = () => {
+      if (!this.#ctrlHeld) return;
+      this.#ctrlHeld = false;
+      this.#updateCursor();
+      this.#renderCrosshair();
+      this.#renderAxisScaleIndicator();
     };
 
     this.#eventListeners.storeEventListener(
@@ -2424,7 +2522,18 @@ export class Svg2dPlot {
       this.#svg,
       onPointerLeave,
     );
-    this.#eventListeners.storeEventListener("wheel", this.#svg, onWheel);
+
+    // Non-passive native wheel listener guarantees preventDefault() blocks browser zoom on Ctrl+Scroll
+    this.#svg.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("keydown", syncCtrlKey);
+    window.addEventListener("keyup", syncCtrlKey);
+    window.addEventListener("blur", onWindowBlur);
+    this.#extraCleanup.push(() => {
+      this.#svg.removeEventListener("wheel", onWheel);
+      window.removeEventListener("keydown", syncCtrlKey);
+      window.removeEventListener("keyup", syncCtrlKey);
+      window.removeEventListener("blur", onWindowBlur);
+    });
   }
 
   #resetContourSettle() {
@@ -2484,6 +2593,7 @@ export class Svg2dPlot {
     this.#renderTangents();
     this.#renderCriticalPoints();
     this.#renderCrosshair();
+    this.#renderAxisScaleIndicator();
   }
 
   #renderCartesianGridAndAxes() {
@@ -3458,7 +3568,7 @@ export class Svg2dPlot {
 
   #renderCrosshair() {
     clearGroup(this.#crosshairGroup);
-    if (!this.#state || !this.#pointerScreen) return;
+    if (!this.#state || !this.#pointerScreen || this.#ctrlHeld) return;
 
     const sx = this.#pointerScreen.x;
     const sy = this.#pointerScreen.y;
@@ -3580,5 +3690,191 @@ export class Svg2dPlot {
         snap ? snap.color : undefined,
       );
     }
+  }
+
+  #renderAxisScaleIndicator() {
+    clearGroup(this.#axisScaleGroup);
+    if (
+      !this.#ctrlHeld ||
+      !this.#pointerScreen ||
+      !this.#state ||
+      this.#activeDrag ||
+      this.#width <= 0 ||
+      this.#height <= 0
+    ) {
+      return;
+    }
+
+    const layout = this.#getAxisLayout2D();
+    const { xAxisY, yAxisX } = getAxisScreenPositions2D(
+      this.#transform,
+      this.#width,
+      this.#height,
+      layout,
+    );
+    const axis = detectNearestAxis2D(
+      this.#pointerScreen,
+      this.#transform,
+      this.#width,
+      this.#height,
+      layout,
+    );
+    const isX = axis === "x";
+    const axisColor = isX ? "#ef4444" : "#10b981";
+    const axisLabel = isX ? "X" : "Y";
+    const badgeW = 118;
+    const badgeX = Math.min(
+      this.#width - badgeW - 10,
+      Math.max(12, this.#pointerScreen.x + 16),
+    );
+    const badgeY = Math.min(
+      this.#height - 32,
+      Math.max(16, this.#pointerScreen.y - 26),
+    );
+
+    const drawArrow = (
+      ax: number,
+      ay: number,
+      bx: number,
+      by: number,
+      headLen = 10,
+    ) => {
+      const dx = bx - ax;
+      const dy = by - ay;
+      const len = Math.hypot(dx, dy);
+      if (len < 1) return;
+      const ux = dx / len;
+      const uy = dy / len;
+      const px = -uy;
+      const py = ux;
+      const hl = Math.min(headLen, len * 0.45);
+      const hw = hl * 0.45;
+      addChildElement(this.#axisScaleGroup, "line", {
+        x1: ax.toFixed(1),
+        y1: ay.toFixed(1),
+        x2: bx.toFixed(1),
+        y2: by.toFixed(1),
+        stroke: axisColor,
+        "stroke-width": "2.2",
+        "stroke-linecap": "round",
+      });
+      const p1x = bx - ux * hl + px * hw;
+      const p1y = by - uy * hl + py * hw;
+      const p2x = bx - ux * hl - px * hw;
+      const p2y = by - uy * hl - py * hw;
+      addChildElement(this.#axisScaleGroup, "polygon", {
+        points: `${bx.toFixed(1)},${by.toFixed(1)} ${p1x.toFixed(1)},${p1y.toFixed(1)} ${p2x.toFixed(1)},${p2y.toFixed(1)}`,
+        fill: axisColor,
+      });
+    };
+
+    if (isX) {
+      const ay = Math.max(8, Math.min(this.#height - 8, xAxisY));
+      const x0 = 16;
+      const x1 = Math.max(x0 + 24, this.#width - 16);
+      const mx = Math.max(x0 + 20, Math.min(x1 - 20, this.#pointerScreen.x));
+      addChildElement(this.#axisScaleGroup, "line", {
+        x1: `${x0}`,
+        y1: ay.toFixed(1),
+        x2: `${x1}`,
+        y2: ay.toFixed(1),
+        stroke: axisColor,
+        "stroke-opacity": "0.28",
+        "stroke-width": "10",
+        "stroke-linecap": "round",
+      });
+      drawArrow(mx, ay, x0, ay);
+      drawArrow(mx, ay, x1, ay);
+      addChildElement(this.#axisScaleGroup, "line", {
+        x1: `${x0}`,
+        y1: (ay - 7).toFixed(1),
+        x2: `${x0}`,
+        y2: (ay + 7).toFixed(1),
+        stroke: axisColor,
+        "stroke-width": "2",
+      });
+      addChildElement(this.#axisScaleGroup, "line", {
+        x1: `${x1}`,
+        y1: (ay - 7).toFixed(1),
+        x2: `${x1}`,
+        y2: (ay + 7).toFixed(1),
+        stroke: axisColor,
+        "stroke-width": "2",
+      });
+      addChildElement(this.#axisScaleGroup, "circle", {
+        cx: mx.toFixed(1),
+        cy: ay.toFixed(1),
+        r: "4",
+        fill: axisColor,
+        stroke: "#ffffff",
+        "stroke-width": "1.5",
+      });
+    } else {
+      const ax = Math.max(8, Math.min(this.#width - 8, yAxisX));
+      const y0 = 16;
+      const y1 = Math.max(y0 + 24, this.#height - 16);
+      const my = Math.max(y0 + 20, Math.min(y1 - 20, this.#pointerScreen.y));
+      addChildElement(this.#axisScaleGroup, "line", {
+        x1: ax.toFixed(1),
+        y1: `${y0}`,
+        x2: ax.toFixed(1),
+        y2: `${y1}`,
+        stroke: axisColor,
+        "stroke-opacity": "0.28",
+        "stroke-width": "10",
+        "stroke-linecap": "round",
+      });
+      drawArrow(ax, my, ax, y0);
+      drawArrow(ax, my, ax, y1);
+      addChildElement(this.#axisScaleGroup, "line", {
+        x1: (ax - 7).toFixed(1),
+        y1: `${y0}`,
+        x2: (ax + 7).toFixed(1),
+        y2: `${y0}`,
+        stroke: axisColor,
+        "stroke-width": "2",
+      });
+      addChildElement(this.#axisScaleGroup, "line", {
+        x1: (ax - 7).toFixed(1),
+        y1: `${y1}`,
+        x2: (ax + 7).toFixed(1),
+        y2: `${y1}`,
+        stroke: axisColor,
+        "stroke-width": "2",
+      });
+      addChildElement(this.#axisScaleGroup, "circle", {
+        cx: ax.toFixed(1),
+        cy: my.toFixed(1),
+        r: "4",
+        fill: axisColor,
+        stroke: "#ffffff",
+        "stroke-width": "1.5",
+      });
+    }
+
+    const badge = createCleanGroup(this.#axisScaleGroup);
+    setAttributes(badge, {
+      transform: `translate(${badgeX.toFixed(1)}, ${badgeY.toFixed(1)})`,
+    });
+    addChildElement(badge, "rect", {
+      x: "0",
+      y: "0",
+      width: `${badgeW}`,
+      height: "22",
+      rx: "3",
+      fill: "rgba(15,23,42,0.88)",
+      stroke: axisColor,
+      "stroke-width": "1",
+    });
+    const label = document.createElementNS(SVG_NS, "text");
+    setAttributes(label, {
+      x: "8",
+      y: "14.5",
+      fill: "#e2e8f0",
+      "font-size": "10.5",
+      "font-family": "monospace",
+    });
+    label.textContent = `Ctrl · Scale ${axisLabel}`;
+    badge.appendChild(label);
   }
 }
