@@ -169,14 +169,17 @@ import {
   computeAxisTicks,
   computeDefiniteIntegral,
   computeDerivative,
+  detectNearestAxis2D,
   findClosestSnapPoint,
   findExtrema,
   findIntersections,
   findRoots,
   formatValue,
+  getAxisScreenPositions2D,
   getWorldBounds,
   sampleParametricCurve,
   sampleRealFunction,
+  scaleTransformAxisAtPoint,
   screenToWorld,
   worldToScreen,
   zoomAtPoint,
@@ -509,6 +512,48 @@ const EMPTY_POLAR_INTEGRAL_RESULTS = new Map<string, PolarIntegralResult>();
 const EMPTY_COMPLEX_FEATURES: ComplexFeature[] = [];
 const EMPTY_CONTOUR_RESULTS = new Map<string, ComplexContourResult>();
 const NOOP = () => {};
+
+function stripAxisScale(cam: Camera3D): Camera3D {
+  if (!cam.axisScale) return cam;
+  const { axisScale: _ignored, ...rest } = cam;
+  return rest;
+}
+
+function drawIndicatorArrow(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  color: string,
+  headLen = 9,
+) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = Math.hypot(dx, dy);
+  if (len < 6) return null;
+  const ux = dx / len;
+  const uy = dy / len;
+  const px = -uy;
+  const py = ux;
+  const w = headLen * 0.52;
+  return (
+    <g>
+      <line
+        x1={ax}
+        y1={ay}
+        x2={bx}
+        y2={by}
+        stroke={color}
+        strokeWidth={2.5}
+        strokeLinecap="round"
+      />
+      <polygon
+        points={`${bx},${by} ${bx - ux * headLen + px * w},${by - uy * headLen + py * w} ${bx - ux * headLen - px * w},${by - uy * headLen - py * w}`}
+        fill={color}
+      />
+    </g>
+  );
+}
 
 export default function Gpu2dPlotApp() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1228,8 +1273,20 @@ export default function Gpu2dPlotApp() {
 
   const effectiveBounds3d = activeBounds3d;
 
+  // In Dynamic 3D mode, attach per-axis scale multipliers so view projection keeps the
+  // viewable plot box aspect ratio fixed while coordinate ranges stretch/contract.
+  // In Custom 3D mode, bounds3d directly expands/contracts the visible box in world units.
+  const displayCamera3d = useMemo<Camera3D>(
+    () =>
+      domainMode3d === "dynamic"
+        ? { ...camera3d, axisScale: axisScale3d }
+        : camera3d,
+    [camera3d, domainMode3d, axisScale3d],
+  );
+
   const latest3dRef = useRef({
     camera3d,
+    displayCamera3d,
     bounds3d,
     effectiveBounds3d,
     axisLayout3d,
@@ -1240,6 +1297,7 @@ export default function Gpu2dPlotApp() {
   });
   latest3dRef.current = {
     camera3d,
+    displayCamera3d,
     bounds3d,
     effectiveBounds3d,
     axisLayout3d,
@@ -1249,7 +1307,20 @@ export default function Gpu2dPlotApp() {
     pointerScreen,
   };
 
-  // Track Shift / Ctrl keys immediately so 3D projected indicators respond even before moving the pointer
+  const latest2dRef = useRef({
+    transform,
+    canvasSize,
+    axisLayout,
+    coordSystem,
+  });
+  latest2dRef.current = {
+    transform,
+    canvasSize,
+    axisLayout,
+    coordSystem,
+  };
+
+  // Track Shift / Ctrl keys immediately so 2D/3D axis indicators respond even before moving the pointer
   useEffect(() => {
     const syncModifiers = (e: KeyboardEvent) => {
       if (e.type === "keydown" && e.repeat) return;
@@ -1260,11 +1331,7 @@ export default function Gpu2dPlotApp() {
           ? prev
           : { shift: nextShift, ctrl: nextCtrl },
       );
-      if (
-        is3DRef.current &&
-        (nextShift || nextCtrl) &&
-        lastPointerRef.current
-      ) {
+      if ((nextShift || nextCtrl) && lastPointerRef.current) {
         const pos = lastPointerRef.current;
         setPointerScreen((prev) =>
           prev &&
@@ -4385,10 +4452,10 @@ export default function Gpu2dPlotApp() {
 
     plot.render3DScene({
       ...scene3dContent.sceneBase,
-      camera: camera3d,
+      camera: displayCamera3d,
       screenMarkers: markers,
     });
-  }, [is3DViewport, scene3dContent, camera3d, hoverHit3d]);
+  }, [is3DViewport, scene3dContent, displayCamera3d, hoverHit3d]);
 
   // Pointer hit-testing for existing draggable handles (works in ANY mode)
   const hitTestHandle = useCallback(
@@ -4596,7 +4663,7 @@ export default function Gpu2dPlotApp() {
       if (e.button === 2 || e.shiftKey) {
         if (e.shiftKey) {
           const { viewProj, eye } = getViewProjectionMatrix(
-            camera3d,
+            displayCamera3d,
             canvasSize.width,
             canvasSize.height,
             false,
@@ -4615,23 +4682,23 @@ export default function Gpu2dPlotApp() {
           const ray = screenToRay3D(
             pos.x,
             pos.y,
-            camera3d,
+            displayCamera3d,
             canvasSize.width,
             canvasSize.height,
           );
-          const planeZ = camera3d.target.z;
+          const planeZ = displayCamera3d.target.z;
           const startHit = intersectRayPlaneZ(ray.origin, ray.dir, planeZ);
           const p0 = projectWorldToScreen(
-            camera3d.target,
+            displayCamera3d.target,
             viewProj,
             canvasSize.width,
             canvasSize.height,
           );
           const p1 = projectWorldToScreen(
             {
-              x: camera3d.target.x,
-              y: camera3d.target.y,
-              z: camera3d.target.z + 1,
+              x: displayCamera3d.target.x,
+              y: displayCamera3d.target.y,
+              z: displayCamera3d.target.z + 1,
             },
             viewProj,
             canvasSize.width,
@@ -4643,7 +4710,7 @@ export default function Gpu2dPlotApp() {
             kind: "pan",
             pointerId: e.pointerId,
             panMode: axisChoice,
-            startCamera: camera3d,
+            startCamera: displayCamera3d,
             startX: pos.x,
             startY: pos.y,
             planeZ,
@@ -4658,10 +4725,10 @@ export default function Gpu2dPlotApp() {
             kind: "pan",
             pointerId: e.pointerId,
             panMode: "screen",
-            startCamera: camera3d,
+            startCamera: displayCamera3d,
             startX: pos.x,
             startY: pos.y,
-            planeZ: camera3d.target.z,
+            planeZ: displayCamera3d.target.z,
             startHit: null,
             zScreenVec: null,
           };
@@ -4673,7 +4740,7 @@ export default function Gpu2dPlotApp() {
       // Ctrl + drag scales along the nearest hovered axis (X, Y, or Z)
       if (e.ctrlKey && e.button === 0) {
         const { viewProj, eye } = getViewProjectionMatrix(
-          camera3d,
+          displayCamera3d,
           canvasSize.width,
           canvasSize.height,
           false,
@@ -4704,10 +4771,11 @@ export default function Gpu2dPlotApp() {
 
       if (workspaceTab === "3d" && mode3d === "edit") {
         const { viewProj } = getViewProjectionMatrix(
-          camera3d,
+          displayCamera3d,
           canvasSize.width,
           canvasSize.height,
           false,
+          effectiveBounds3d,
         );
         // Check line-integral vertex handles first
         if (lineIntConfig.enabled && lineIntConfig.mode === "polyline") {
@@ -4757,7 +4825,7 @@ export default function Gpu2dPlotApp() {
         contourTool === "select"
       ) {
         const { viewProj } = getViewProjectionMatrix(
-          camera3d,
+          displayCamera3d,
           canvasSize.width,
           canvasSize.height,
           false,
@@ -4922,6 +4990,12 @@ export default function Gpu2dPlotApp() {
       }
     }
 
+    // Prevent conflicting pan/handle drags while Ctrl axis-scaling mode is active in 2D
+    if (e.ctrlKey) {
+      pointerDownPosRef.current = null;
+      return;
+    }
+
     // 1. Always allow directly dragging existing tangent/integral/pin/contour handles
     const handleHit = hitTestHandle(pos.x, pos.y);
     if (handleHit) {
@@ -4995,28 +5069,36 @@ export default function Gpu2dPlotApp() {
               canvasSize.height,
             );
             setCamera3d(
-              panCamera3DXY(
-                d3.startCamera,
-                d3.startHit,
-                ray,
-                d3.planeZ,
-                dx,
-                dy,
-                canvasSize.height,
+              stripAxisScale(
+                panCamera3DXY(
+                  d3.startCamera,
+                  d3.startHit,
+                  ray,
+                  d3.planeZ,
+                  dx,
+                  dy,
+                  canvasSize.height,
+                ),
               ),
             );
           } else if (d3.panMode === "z") {
             setCamera3d(
-              panCamera3DZ(
-                d3.startCamera,
-                dx,
-                dy,
-                d3.zScreenVec,
-                canvasSize.height,
+              stripAxisScale(
+                panCamera3DZ(
+                  d3.startCamera,
+                  dx,
+                  dy,
+                  d3.zScreenVec,
+                  canvasSize.height,
+                ),
               ),
             );
           } else {
-            setCamera3d(panCamera3D(d3.startCamera, dx, dy, canvasSize.height));
+            setCamera3d(
+              stripAxisScale(
+                panCamera3D(d3.startCamera, dx, dy, canvasSize.height),
+              ),
+            );
           }
         } else if (d3.kind === "scaleAxis") {
           const factor = Math.exp((pos.y - d3.startY) * 0.0065);
@@ -5035,7 +5117,7 @@ export default function Gpu2dPlotApp() {
           const ray = screenToRay3D(
             pos.x,
             pos.y,
-            camera3d,
+            displayCamera3d,
             canvasSize.width,
             canvasSize.height,
           );
@@ -5052,7 +5134,7 @@ export default function Gpu2dPlotApp() {
           const ray = screenToRay3D(
             pos.x,
             pos.y,
-            camera3d,
+            displayCamera3d,
             canvasSize.width,
             canvasSize.height,
           );
@@ -5074,7 +5156,7 @@ export default function Gpu2dPlotApp() {
           const ray = screenToRay3D(
             pos.x,
             pos.y,
-            camera3d,
+            displayCamera3d,
             canvasSize.width,
             canvasSize.height,
           );
@@ -5097,7 +5179,7 @@ export default function Gpu2dPlotApp() {
           const ray = screenToRay3D(
             pos.x,
             pos.y,
-            camera3d,
+            displayCamera3d,
             canvasSize.width,
             canvasSize.height,
           );
@@ -5115,7 +5197,7 @@ export default function Gpu2dPlotApp() {
           const ray = screenToRay3D(
             pos.x,
             pos.y,
-            camera3d,
+            displayCamera3d,
             canvasSize.width,
             canvasSize.height,
           );
@@ -5143,7 +5225,7 @@ export default function Gpu2dPlotApp() {
         const ray = screenToRay3D(
           pos.x,
           pos.y,
-          camera3d,
+          displayCamera3d,
           canvasSize.width,
           canvasSize.height,
         );
@@ -5280,7 +5362,7 @@ export default function Gpu2dPlotApp() {
         if (moved <= 5) {
           if (workspaceTab === "complex" && complexDim === "3d") {
             const { viewProj } = getViewProjectionMatrix(
-              camera3d,
+              displayCamera3d,
               canvasSize.width,
               canvasSize.height,
               false,
@@ -5331,7 +5413,7 @@ export default function Gpu2dPlotApp() {
             const ray = screenToRay3D(
               pos.x,
               pos.y,
-              camera3d,
+              displayCamera3d,
               canvasSize.width,
               canvasSize.height,
             );
@@ -5397,7 +5479,7 @@ export default function Gpu2dPlotApp() {
             const ray = screenToRay3D(
               pos.x,
               pos.y,
-              camera3d,
+              displayCamera3d,
               canvasSize.width,
               canvasSize.height,
             );
@@ -5425,7 +5507,7 @@ export default function Gpu2dPlotApp() {
             const ray = screenToRay3D(
               pos.x,
               pos.y,
-              camera3d,
+              displayCamera3d,
               canvasSize.width,
               canvasSize.height,
             );
@@ -5478,6 +5560,7 @@ export default function Gpu2dPlotApp() {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
+    if (e.ctrlKey) return;
 
     if (!drag || drag.kind !== "pan" || !downPos) return;
     const movedPx = Math.hypot(pos.x - downPos.x, pos.y - downPos.y);
@@ -5823,14 +5906,26 @@ export default function Gpu2dPlotApp() {
     if (!canvas) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      e.stopPropagation();
       const rect = canvas.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
-      if (is3DRef.current) {
-        if (e.ctrlKey) {
+      lastPointerRef.current = { x, y };
+      if (e.ctrlKey) {
+        setModifierKeys((prev) =>
+          prev.ctrl && prev.shift === e.shiftKey
+            ? prev
+            : { shift: e.shiftKey, ctrl: true },
+        );
+        setPointerScreen((prev) =>
+          prev && Math.abs(prev.x - x) < 0.5 && Math.abs(prev.y - y) < 0.5
+            ? prev
+            : { x, y },
+        );
+        if (is3DRef.current) {
           const snap = latest3dRef.current;
           const { viewProj, eye } = getViewProjectionMatrix(
-            snap.camera3d,
+            snap.displayCamera3d,
             Math.max(1, snap.canvasSize.width),
             Math.max(1, snap.canvasSize.height),
             false,
@@ -5856,6 +5951,23 @@ export default function Gpu2dPlotApp() {
           }
           return;
         }
+        const snap2 = latest2dRef.current;
+        const axisLayout2d =
+          snap2.coordSystem === "polar" ? "cross" : snap2.axisLayout;
+        const axis = detectNearestAxis2D(
+          { x, y },
+          snap2.transform,
+          Math.max(1, snap2.canvasSize.width),
+          Math.max(1, snap2.canvasSize.height),
+          axisLayout2d,
+        );
+        const factor = Math.exp(-e.deltaY * 0.0014);
+        setTransform((prev) =>
+          scaleTransformAxisAtPoint(prev, axis, x, y, factor),
+        );
+        return;
+      }
+      if (is3DRef.current) {
         setCamera3d((prev) => zoomCamera3D(prev, e.deltaY));
         return;
       }
@@ -6423,13 +6535,26 @@ export default function Gpu2dPlotApp() {
     ]);
   };
 
-  const cursorClass = is3DViewport
-    ? mode3d === "orbit"
-      ? "cursor-grab active:cursor-grabbing"
-      : "cursor-crosshair"
-    : mode === "pan"
-      ? "cursor-grab active:cursor-grabbing"
-      : "cursor-crosshair";
+  const cursorClass = modifierKeys.ctrl
+    ? is3DViewport
+      ? "cursor-ns-resize"
+      : pointerScreen &&
+          detectNearestAxis2D(
+            pointerScreen,
+            transform,
+            canvasSize.width,
+            canvasSize.height,
+            coordSystem === "polar" ? "cross" : axisLayout,
+          ) === "x"
+        ? "cursor-ew-resize"
+        : "cursor-ns-resize"
+    : is3DViewport
+      ? mode3d === "orbit"
+        ? "cursor-grab active:cursor-grabbing"
+        : "cursor-crosshair"
+      : mode === "pan"
+        ? "cursor-grab active:cursor-grabbing"
+        : "cursor-crosshair";
 
   const pendingFn = pendingIntegral
     ? realFunctions.find((f) => f.id === pendingIntegral.functionId)
@@ -7294,6 +7419,195 @@ export default function Gpu2dPlotApp() {
             className={`block h-full w-full touch-none select-none ${cursorClass}`}
           />
 
+          {/* 2D Ctrl (Scale X/Y or Re/Im) Axis Scaling Indicator Overlay */}
+          {!is3DViewport &&
+            canvasSize.width > 0 &&
+            canvasSize.height > 0 &&
+            modifierKeys.ctrl &&
+            pointerScreen &&
+            (() => {
+              const axisLayout2d =
+                coordSystem === "polar" ? "cross" : axisLayout;
+              const { xAxisY, yAxisX } = getAxisScreenPositions2D(
+                transform,
+                canvasSize.width,
+                canvasSize.height,
+                axisLayout2d,
+              );
+              const axis = detectNearestAxis2D(
+                pointerScreen,
+                transform,
+                canvasSize.width,
+                canvasSize.height,
+                axisLayout2d,
+              );
+              const isX = axis === "x";
+              const axisColor = isX ? "#ef4444" : "#10b981";
+              const axisLabel =
+                coordSystem === "complex"
+                  ? isX
+                    ? "Re"
+                    : "Im"
+                  : isX
+                    ? "X"
+                    : "Y";
+              const badgeX = Math.min(
+                canvasSize.width - 134,
+                Math.max(12, pointerScreen.x + 16),
+              );
+              const badgeY = Math.min(
+                canvasSize.height - 32,
+                Math.max(16, pointerScreen.y - 26),
+              );
+              const badgeText = `Ctrl · Scale ${axisLabel}`;
+              const badgeW = axisLabel.length > 1 ? 124 : 118;
+
+              if (isX) {
+                const ay = Math.max(8, Math.min(canvasSize.height - 8, xAxisY));
+                const x0 = 16;
+                const x1 = Math.max(x0 + 24, canvasSize.width - 16);
+                const mx = Math.max(
+                  x0 + 20,
+                  Math.min(x1 - 20, pointerScreen.x),
+                );
+                return (
+                  <svg
+                    width={canvasSize.width}
+                    height={canvasSize.height}
+                    className="pointer-events-none absolute inset-0"
+                  >
+                    <line
+                      x1={x0}
+                      y1={ay}
+                      x2={x1}
+                      y2={ay}
+                      stroke={axisColor}
+                      strokeOpacity={0.28}
+                      strokeWidth={10}
+                      strokeLinecap="round"
+                    />
+                    {drawIndicatorArrow(mx, ay, x0, ay, axisColor, 10)}
+                    {drawIndicatorArrow(mx, ay, x1, ay, axisColor, 10)}
+                    <line
+                      x1={x0}
+                      y1={ay - 7}
+                      x2={x0}
+                      y2={ay + 7}
+                      stroke={axisColor}
+                      strokeWidth={2}
+                    />
+                    <line
+                      x1={x1}
+                      y1={ay - 7}
+                      x2={x1}
+                      y2={ay + 7}
+                      stroke={axisColor}
+                      strokeWidth={2}
+                    />
+                    <circle
+                      cx={mx}
+                      cy={ay}
+                      r={4}
+                      fill={axisColor}
+                      stroke="#ffffff"
+                      strokeWidth={1.5}
+                    />
+                    <g transform={`translate(${badgeX}, ${badgeY})`}>
+                      <rect
+                        x={0}
+                        y={0}
+                        width={badgeW}
+                        height={22}
+                        rx={3}
+                        fill="rgba(15,23,42,0.88)"
+                        stroke={axisColor}
+                        strokeWidth={1}
+                      />
+                      <text
+                        x={8}
+                        y={14.5}
+                        fill="#e2e8f0"
+                        fontSize={10.5}
+                        fontFamily="monospace"
+                      >
+                        {badgeText}
+                      </text>
+                    </g>
+                  </svg>
+                );
+              }
+
+              const ax = Math.max(8, Math.min(canvasSize.width - 8, yAxisX));
+              const y0 = 16;
+              const y1 = Math.max(y0 + 24, canvasSize.height - 16);
+              const my = Math.max(y0 + 20, Math.min(y1 - 20, pointerScreen.y));
+              return (
+                <svg
+                  width={canvasSize.width}
+                  height={canvasSize.height}
+                  className="pointer-events-none absolute inset-0"
+                >
+                  <line
+                    x1={ax}
+                    y1={y0}
+                    x2={ax}
+                    y2={y1}
+                    stroke={axisColor}
+                    strokeOpacity={0.28}
+                    strokeWidth={10}
+                    strokeLinecap="round"
+                  />
+                  {drawIndicatorArrow(ax, my, ax, y0, axisColor, 10)}
+                  {drawIndicatorArrow(ax, my, ax, y1, axisColor, 10)}
+                  <line
+                    x1={ax - 7}
+                    y1={y0}
+                    x2={ax + 7}
+                    y2={y0}
+                    stroke={axisColor}
+                    strokeWidth={2}
+                  />
+                  <line
+                    x1={ax - 7}
+                    y1={y1}
+                    x2={ax + 7}
+                    y2={y1}
+                    stroke={axisColor}
+                    strokeWidth={2}
+                  />
+                  <circle
+                    cx={ax}
+                    cy={my}
+                    r={4}
+                    fill={axisColor}
+                    stroke="#ffffff"
+                    strokeWidth={1.5}
+                  />
+                  <g transform={`translate(${badgeX}, ${badgeY})`}>
+                    <rect
+                      x={0}
+                      y={0}
+                      width={badgeW}
+                      height={22}
+                      rx={3}
+                      fill="rgba(15,23,42,0.88)"
+                      stroke={axisColor}
+                      strokeWidth={1}
+                    />
+                    <text
+                      x={8}
+                      y={14.5}
+                      fill="#e2e8f0"
+                      fontSize={10.5}
+                      fontFamily="monospace"
+                    >
+                      {badgeText}
+                    </text>
+                  </g>
+                </svg>
+              );
+            })()}
+
           {/* 3D Projected Shift (Pan Z / Pan XY) & Ctrl (Scale Axis) Indicator Overlay */}
           {is3DViewport &&
             canvasSize.width > 0 &&
@@ -7302,7 +7616,7 @@ export default function Gpu2dPlotApp() {
               (pointerScreen && (modifierKeys.shift || modifierKeys.ctrl))) &&
             (() => {
               const { viewProj, eye } = getViewProjectionMatrix(
-                camera3d,
+                displayCamera3d,
                 canvasSize.width,
                 canvasSize.height,
                 false,
@@ -7355,42 +7669,6 @@ export default function Gpu2dPlotApp() {
               }
               if (!mode) return null;
 
-              const drawArrow = (
-                ax: number,
-                ay: number,
-                bx: number,
-                by: number,
-                color: string,
-                headLen = 9,
-              ) => {
-                const dx = bx - ax;
-                const dy = by - ay;
-                const len = Math.hypot(dx, dy);
-                if (len < 6) return null;
-                const ux = dx / len;
-                const uy = dy / len;
-                const px = -uy;
-                const py = ux;
-                const w = headLen * 0.52;
-                return (
-                  <g>
-                    <line
-                      x1={ax}
-                      y1={ay}
-                      x2={bx}
-                      y2={by}
-                      stroke={color}
-                      strokeWidth={2.5}
-                      strokeLinecap="round"
-                    />
-                    <polygon
-                      points={`${bx},${by} ${bx - ux * headLen + px * w},${by - uy * headLen + py * w} ${bx - ux * headLen - px * w},${by - uy * headLen - py * w}`}
-                      fill={color}
-                    />
-                  </g>
-                );
-              };
-
               const badgeX = pointerScreen
                 ? Math.min(
                     canvasSize.width - 132,
@@ -7426,8 +7704,8 @@ export default function Gpu2dPlotApp() {
                       strokeWidth={10}
                       strokeLinecap="round"
                     />
-                    {drawArrow(mx, my, p0.x, p0.y, "#3b82f6", 10)}
-                    {drawArrow(mx, my, p1.x, p1.y, "#3b82f6", 10)}
+                    {drawIndicatorArrow(mx, my, p0.x, p0.y, "#3b82f6", 10)}
+                    {drawIndicatorArrow(mx, my, p1.x, p1.y, "#3b82f6", 10)}
                     <circle
                       cx={mx}
                       cy={my}
@@ -7514,16 +7792,44 @@ export default function Gpu2dPlotApp() {
                     )}
                     {pc &&
                       pxp &&
-                      drawArrow(pc.x, pc.y, pxp.x, pxp.y, "#ef4444", 9)}
+                      drawIndicatorArrow(
+                        pc.x,
+                        pc.y,
+                        pxp.x,
+                        pxp.y,
+                        "#ef4444",
+                        9,
+                      )}
                     {pc &&
                       pxn &&
-                      drawArrow(pc.x, pc.y, pxn.x, pxn.y, "#ef4444", 9)}
+                      drawIndicatorArrow(
+                        pc.x,
+                        pc.y,
+                        pxn.x,
+                        pxn.y,
+                        "#ef4444",
+                        9,
+                      )}
                     {pc &&
                       pyp &&
-                      drawArrow(pc.x, pc.y, pyp.x, pyp.y, "#10b981", 9)}
+                      drawIndicatorArrow(
+                        pc.x,
+                        pc.y,
+                        pyp.x,
+                        pyp.y,
+                        "#10b981",
+                        9,
+                      )}
                     {pc &&
                       pyn &&
-                      drawArrow(pc.x, pc.y, pyn.x, pyn.y, "#10b981", 9)}
+                      drawIndicatorArrow(
+                        pc.x,
+                        pc.y,
+                        pyn.x,
+                        pyn.y,
+                        "#10b981",
+                        9,
+                      )}
                     {pc && (
                       <circle
                         cx={pc.x}
@@ -7595,8 +7901,8 @@ export default function Gpu2dPlotApp() {
                     strokeWidth={10}
                     strokeLinecap="round"
                   />
-                  {drawArrow(mx, my, p0.x, p0.y, axisColor, 10)}
-                  {drawArrow(mx, my, p1.x, p1.y, axisColor, 10)}
+                  {drawIndicatorArrow(mx, my, p0.x, p0.y, axisColor, 10)}
+                  {drawIndicatorArrow(mx, my, p1.x, p1.y, axisColor, 10)}
                   <line
                     x1={p0.x - tx}
                     y1={p0.y - ty}

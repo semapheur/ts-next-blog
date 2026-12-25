@@ -37,6 +37,7 @@ import {
   detectShiftPanAxis,
   fromNativeCoords3D,
   getAxisSegments3D,
+  getCameraAxisScale,
   getViewProjectionMatrix,
   orbitCamera3D,
   panCamera3D,
@@ -1262,5 +1263,152 @@ describe("3D AABB clipping, persistent XY contours, Shift XY/Z pan, and Ctrl axi
     approx(panZ.target.x, DEFAULT_CAMERA_3D.target.x, 1e-6);
     approx(panZ.target.y, DEFAULT_CAMERA_3D.target.y, 1e-6);
     assert.notEqual(panZ.target.z, DEFAULT_CAMERA_3D.target.z);
+  });
+
+  it("preserves viewable 3D box aspect ratio and screen-to-world ray mapping under non-uniform axisScale", () => {
+    const baseScale = getCameraAxisScale(DEFAULT_CAMERA_3D);
+    assert.equal(baseScale.isScaled, false);
+    assert.deepEqual(baseScale, { sx: 1, sy: 1, sz: 1, isScaled: false });
+
+    const clamped = getCameraAxisScale({
+      ...DEFAULT_CAMERA_3D,
+      axisScale: { x: 0.001, y: 100, z: 2.5 },
+    });
+    assert.equal(clamped.isScaled, true);
+    approx(clamped.sx, 0.12, 1e-6);
+    approx(clamped.sy, 12, 1e-6);
+    approx(clamped.sz, 2.5, 1e-6);
+
+    const axisScale = { x: 2.2, y: 0.6, z: 1.8 };
+    const camScaled = { ...DEFAULT_CAMERA_3D, axisScale };
+    const bBase = computeDynamicBounds3D(DEFAULT_CAMERA_3D);
+    const bScaled = computeDynamicBounds3D(camScaled, { axisScale });
+
+    const vpBase = getViewProjectionMatrix(
+      DEFAULT_CAMERA_3D,
+      800,
+      600,
+      false,
+      bBase,
+    );
+    const vpScaled = getViewProjectionMatrix(
+      camScaled,
+      800,
+      600,
+      false,
+      bScaled,
+    );
+
+    // Every corner of the dynamic box must project to the EXACT same screen coordinates
+    for (const [bx, by, bz] of [
+      [0, 0, 0],
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+      [1, 1, 1],
+      [1, 0, 1],
+      [0, 1, 1],
+      [1, 1, 0],
+    ] as const) {
+      const pBase = {
+        x: bx ? bBase.xMax : bBase.xMin,
+        y: by ? bBase.yMax : bBase.yMin,
+        z: bz ? bBase.zMax : bBase.zMin,
+      };
+      const pScaled = {
+        x: bx ? bScaled.xMax : bScaled.xMin,
+        y: by ? bScaled.yMax : bScaled.yMin,
+        z: bz ? bScaled.zMax : bScaled.zMin,
+      };
+      const sBase = projectWorldToScreen(pBase, vpBase.viewProj, 800, 600)!;
+      const sScaled = projectWorldToScreen(
+        pScaled,
+        vpScaled.viewProj,
+        800,
+        600,
+      )!;
+      approx(sScaled.x, sBase.x, 1e-3, `corner (${bx},${by},${bz}).x`);
+      approx(sScaled.y, sBase.y, 1e-3, `corner (${bx},${by},${bz}).y`);
+    }
+
+    // screenToRay3D round-trip: a ray cast through a projected world point must pass through it
+    const targetPt = { x: 2.4, y: -0.9, z: 1.5 };
+    const screenPt = projectWorldToScreen(
+      targetPt,
+      vpScaled.viewProj,
+      800,
+      600,
+    )!;
+    const ray = screenToRay3D(screenPt.x, screenPt.y, camScaled, 800, 600);
+    const hitZ = intersectRayPlaneZ(ray.origin, ray.dir, targetPt.z)!;
+    approx(hitZ.x, targetPt.x, 1e-3);
+    approx(hitZ.y, targetPt.y, 1e-3);
+    approx(hitZ.z, targetPt.z, 1e-6);
+
+    // panCamera3DZ scales world Z deltas proportionally to axisScale both with projected zScreenVec and null fallback
+    const p0Base = projectWorldToScreen(
+      DEFAULT_CAMERA_3D.target,
+      vpBase.viewProj,
+      800,
+      600,
+    )!;
+    const p1Base = projectWorldToScreen(
+      { ...DEFAULT_CAMERA_3D.target, z: DEFAULT_CAMERA_3D.target.z + 0.01 },
+      vpBase.viewProj,
+      800,
+      600,
+    )!;
+    const p0Scaled = projectWorldToScreen(
+      camScaled.target,
+      vpScaled.viewProj,
+      800,
+      600,
+    )!;
+    const p1Scaled = projectWorldToScreen(
+      { ...camScaled.target, z: camScaled.target.z + 0.01 },
+      vpScaled.viewProj,
+      800,
+      600,
+    )!;
+    const zVecBase = {
+      x: (p1Base.x - p0Base.x) * 100,
+      y: (p1Base.y - p0Base.y) * 100,
+    };
+    const zVecScaled = {
+      x: (p1Scaled.x - p0Scaled.x) * 100,
+      y: (p1Scaled.y - p0Scaled.y) * 100,
+    };
+    const panZBase = panCamera3DZ(DEFAULT_CAMERA_3D, 0, -40, zVecBase, 600);
+    const panZScaled = panCamera3DZ(camScaled, 0, -40, zVecScaled, 600);
+    approx(
+      panZScaled.target.z - camScaled.target.z,
+      (panZBase.target.z - DEFAULT_CAMERA_3D.target.z) * axisScale.z,
+      1e-3,
+    );
+    const panZFallbackBase = panCamera3DZ(DEFAULT_CAMERA_3D, 0, -40, null, 600);
+    const panZFallbackScaled = panCamera3DZ(camScaled, 0, -40, null, 600);
+    approx(
+      panZFallbackScaled.target.z - camScaled.target.z,
+      (panZFallbackBase.target.z - DEFAULT_CAMERA_3D.target.z) * axisScale.z,
+      1e-5,
+    );
+
+    const panBase = panCamera3D(DEFAULT_CAMERA_3D, 30, -20, 600);
+    const panScaled = panCamera3D(camScaled, 30, -20, 600);
+    approx(
+      panScaled.target.x - camScaled.target.x,
+      (panBase.target.x - DEFAULT_CAMERA_3D.target.x) * axisScale.x,
+      1e-5,
+    );
+    approx(
+      panScaled.target.y - camScaled.target.y,
+      (panBase.target.y - DEFAULT_CAMERA_3D.target.y) * axisScale.y,
+      1e-5,
+    );
+    approx(
+      panScaled.target.z - camScaled.target.z,
+      (panBase.target.z - DEFAULT_CAMERA_3D.target.z) * axisScale.z,
+      1e-5,
+    );
   });
 });

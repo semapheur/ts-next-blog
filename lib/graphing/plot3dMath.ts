@@ -156,6 +156,24 @@ export function getCameraBasis(camera: Camera3D): {
   return { eye, forward, right, up };
 }
 
+export function getCameraAxisScale(camera: Camera3D): {
+  sx: number;
+  sy: number;
+  sz: number;
+  isScaled: boolean;
+} {
+  const s = camera.axisScale;
+  if (!s) return { sx: 1, sy: 1, sz: 1, isScaled: false };
+  const sx = Math.max(0.12, Math.min(12, s.x));
+  const sy = Math.max(0.12, Math.min(12, s.y));
+  const sz = Math.max(0.12, Math.min(12, s.z));
+  const isScaled =
+    Math.abs(sx - 1) > 1e-6 ||
+    Math.abs(sy - 1) > 1e-6 ||
+    Math.abs(sz - 1) > 1e-6;
+  return { sx, sy, sz, isScaled };
+}
+
 export function getViewProjectionMatrix(
   camera: Camera3D,
   width: number,
@@ -170,13 +188,24 @@ export function getViewProjectionMatrix(
   near: number;
   far: number;
 } {
-  const { eye, up } = getCameraBasis(camera);
+  const { eye: eyeDisp, up } = getCameraBasis(camera);
+  const { sx, sy, sz, isScaled } = getCameraAxisScale(camera);
   const aspect = Math.max(0.05, width / Math.max(1, height));
   let near = Math.max(0.05, camera.distance * 0.03);
   let far = Math.max(near + 20, camera.distance * 6);
   if (bounds) {
-    const { center, radius } = computeBoundsCenterAndRadius(bounds);
-    const distToCenter = v3Len(v3Sub(eye, center));
+    const dispBounds: Bounds3D = isScaled
+      ? {
+          xMin: camera.target.x + (bounds.xMin - camera.target.x) / sx,
+          xMax: camera.target.x + (bounds.xMax - camera.target.x) / sx,
+          yMin: camera.target.y + (bounds.yMin - camera.target.y) / sy,
+          yMax: camera.target.y + (bounds.yMax - camera.target.y) / sy,
+          zMin: camera.target.z + (bounds.zMin - camera.target.z) / sz,
+          zMax: camera.target.z + (bounds.zMax - camera.target.z) / sz,
+        }
+      : bounds;
+    const { center, radius } = computeBoundsCenterAndRadius(dispBounds);
+    const distToCenter = v3Len(v3Sub(eyeDisp, center));
     const safeRadius = Math.max(1, radius);
     // Keep near tight against the scene bounding sphere without clipping close views
     near = Math.max(
@@ -192,9 +221,29 @@ export function getViewProjectionMatrix(
       camera.distance * 3.5,
     );
   }
-  const view = mat4LookAt(eye, camera.target, up);
+  const view = mat4LookAt(eyeDisp, camera.target, up);
   const proj = mat4Perspective(camera.fovY, aspect, near, far, zeroToOne);
-  const viewProj = mat4Mul(proj, view);
+  let viewProj = mat4Mul(proj, view);
+  let eye = eyeDisp;
+  if (isScaled) {
+    const invSx = 1 / sx;
+    const invSy = 1 / sy;
+    const invSz = 1 / sz;
+    const scaleMat = new Float32Array(16);
+    scaleMat[0] = invSx;
+    scaleMat[5] = invSy;
+    scaleMat[10] = invSz;
+    scaleMat[12] = camera.target.x * (1 - invSx);
+    scaleMat[13] = camera.target.y * (1 - invSy);
+    scaleMat[14] = camera.target.z * (1 - invSz);
+    scaleMat[15] = 1;
+    viewProj = mat4Mul(viewProj, scaleMat);
+    eye = {
+      x: camera.target.x + (eyeDisp.x - camera.target.x) * sx,
+      y: camera.target.y + (eyeDisp.y - camera.target.y) * sy,
+      z: camera.target.z + (eyeDisp.z - camera.target.z) * sz,
+    };
+  }
   return { view, proj, viewProj, eye, near, far };
 }
 
@@ -234,11 +283,12 @@ export function screenToRay3D(
   height: number,
 ): { origin: Vec3; dir: Vec3 } {
   const { eye, forward, right, up } = getCameraBasis(camera);
+  const { sx, sy, sz, isScaled } = getCameraAxisScale(camera);
   const aspect = Math.max(0.05, width / Math.max(1, height));
   const tanHalfFov = Math.tan(camera.fovY * 0.5);
   const ndcX = (screenX / Math.max(1, width)) * 2 - 1;
   const ndcY = 1 - (screenY / Math.max(1, height)) * 2;
-  const dir = v3Normalize(
+  const dispDir = v3Normalize(
     v3Add(
       forward,
       v3Add(
@@ -247,7 +297,19 @@ export function screenToRay3D(
       ),
     ),
   );
-  return { origin: eye, dir };
+  if (!isScaled) return { origin: eye, dir: dispDir };
+  return {
+    origin: {
+      x: camera.target.x + (eye.x - camera.target.x) * sx,
+      y: camera.target.y + (eye.y - camera.target.y) * sy,
+      z: camera.target.z + (eye.z - camera.target.z) * sz,
+    },
+    dir: v3Normalize({
+      x: dispDir.x * sx,
+      y: dispDir.y * sy,
+      z: dispDir.z * sz,
+    }),
+  };
 }
 
 export function panCamera3D(
@@ -257,6 +319,7 @@ export function panCamera3D(
   heightPx: number,
 ): Camera3D {
   const { right, up } = getCameraBasis(camera);
+  const { sx, sy, sz, isScaled } = getCameraAxisScale(camera);
   const worldPerPx =
     (2 * camera.distance * Math.tan(camera.fovY * 0.5)) /
     Math.max(120, heightPx);
@@ -264,6 +327,16 @@ export function panCamera3D(
     v3Scale(right, -dxPx * worldPerPx),
     v3Scale(up, dyPx * worldPerPx),
   );
+  if (isScaled) {
+    return {
+      ...camera,
+      target: {
+        x: camera.target.x + delta.x * sx,
+        y: camera.target.y + delta.y * sy,
+        z: camera.target.z + delta.z * sz,
+      },
+    };
+  }
   return { ...camera, target: v3Add(camera.target, delta) };
 }
 
@@ -826,6 +899,7 @@ export function panCamera3DZ(
   zScreenVec: { x: number; y: number } | null,
   heightPx: number,
 ): Camera3D {
+  const { sz } = getCameraAxisScale(startCamera);
   let deltaZ = 0;
   if (zScreenVec) {
     const lenSq = zScreenVec.x * zScreenVec.x + zScreenVec.y * zScreenVec.y;
@@ -834,17 +908,19 @@ export function panCamera3DZ(
       deltaZ = -(dxPx * zScreenVec.x + dyPx * zScreenVec.y) / lenSq;
     } else {
       const worldPerPx =
-        (2 * startCamera.distance * Math.tan(startCamera.fovY * 0.5)) /
-        Math.max(120, heightPx);
+        ((2 * startCamera.distance * Math.tan(startCamera.fovY * 0.5)) /
+          Math.max(120, heightPx)) *
+        sz;
       deltaZ = dyPx * worldPerPx;
     }
   } else {
     const worldPerPx =
-      (2 * startCamera.distance * Math.tan(startCamera.fovY * 0.5)) /
-      Math.max(120, heightPx);
+      ((2 * startCamera.distance * Math.tan(startCamera.fovY * 0.5)) /
+        Math.max(120, heightPx)) *
+      sz;
     deltaZ = dyPx * worldPerPx;
   }
-  const maxStep = Math.max(4, startCamera.distance * 4.5);
+  const maxStep = Math.max(4, startCamera.distance * 4.5) * sz;
   deltaZ = Math.max(-maxStep, Math.min(maxStep, deltaZ));
   return {
     ...startCamera,
