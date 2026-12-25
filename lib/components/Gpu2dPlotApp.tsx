@@ -168,6 +168,11 @@ import {
   type ComplexRenderConfig,
 } from "lib/graphing/complexTypes";
 import {
+  compileScalarFieldToGpu,
+  estimateScalarRange,
+  type CompiledGpuScalarExpr,
+} from "lib/graphing/contourShaders";
+import {
   buildContourSegmentsWithRange,
   buildHeatmapTexture,
   buildIntegralFillTriangles,
@@ -224,6 +229,7 @@ import {
   type AngleUnit,
   type AxisLayout,
   type ColormapLegendEntry,
+  type ContourGpuLayer,
   type ContourPlotItem,
   type CoordinateSystem,
   type ExtremumItem,
@@ -347,6 +353,7 @@ interface CompiledParamCache {
 interface CompiledScalarCache {
   expr: string;
   evaluator: Scalar2DEvaluator | null;
+  gpu?: CompiledGpuScalarExpr | null;
   tex: string;
   error: string | null;
 }
@@ -976,12 +983,21 @@ export default function Gpu2dPlotApp() {
           scalarMap.set(item.id, prev);
         } else {
           const res = compileScalarField(item.expression, scope);
+          const gpu =
+            item.kind === "contour" && res.ok
+              ? compileScalarFieldToGpu(item.expression, scope)
+              : null;
           const entry: CompiledScalarCache = {
             expr: key,
             evaluator: res.ok
               ? res.evaluator
               : item.expression.trim()
                 ? (prev?.evaluator ?? null)
+                : null,
+            gpu: res.ok
+              ? gpu
+              : item.expression.trim()
+                ? (prev?.gpu ?? null)
                 : null,
             tex: res.ok ? res.tex : (prev?.tex ?? ""),
             error: res.error,
@@ -1586,6 +1602,7 @@ export default function Gpu2dPlotApp() {
     if (coordSystem === "complex") {
       return {
         heatmap: null,
+        contourLayers: [] as ContourGpuLayer[],
         strokes: [] as StrokeSegmentInstance[],
         colormapLegends: [] as ColormapLegendEntry[],
       };
@@ -1593,6 +1610,7 @@ export default function Gpu2dPlotApp() {
     const { width, height } = canvasSize;
     const bounds = getWorldBounds(transform, width, height);
     let heatmap: HeatmapGpuData | null = null;
+    const contourLayers: ContourGpuLayer[] = [];
     const strokes: StrokeSegmentInstance[] = [];
     const colormapLegends: ColormapLegendEntry[] = [];
 
@@ -1637,30 +1655,60 @@ export default function Gpu2dPlotApp() {
         if (c?.evaluator) {
           const useRamp = Boolean(item.useColormap);
           const rampId = item.rampId ?? "viridis";
-          const built = buildContourSegmentsWithRange(
-            c.evaluator,
-            transform,
-            width,
-            height,
-            item.levels,
-            hexToRgba(item.color, 0.88),
-            Math.max(0.6, item.lineWidth * 0.5),
-            76,
-            52,
-            useRamp ? { rampId } : undefined,
-          );
-          if (built) {
-            for (const s of built.segments) strokes.push(s);
-            if (useRamp) {
-              colormapLegends.push({
+          if (c.gpu) {
+            const range = estimateScalarRange(c.evaluator, bounds);
+            if (range) {
+              contourLayers.push({
                 id: item.id,
-                name: item.name,
-                kind: "contour",
-                codomainLabel: "f(x, y)",
+                exprKey: c.gpu.exprKey,
+                wgslExpr: c.gpu.wgslExpr,
+                glslExpr: c.gpu.glslExpr,
+                min: range.min,
+                max: range.max,
+                levels: item.levels,
+                halfWidth: Math.max(0.6, item.lineWidth * 0.5),
+                color: hexToRgba(item.color, 0.88),
+                useColormap: useRamp,
                 rampId,
-                min: built.min,
-                max: built.max,
               });
+              if (useRamp) {
+                colormapLegends.push({
+                  id: item.id,
+                  name: item.name,
+                  kind: "contour",
+                  codomainLabel: "f(x, y)",
+                  rampId,
+                  min: range.min,
+                  max: range.max,
+                });
+              }
+            }
+          } else {
+            const built = buildContourSegmentsWithRange(
+              c.evaluator,
+              transform,
+              width,
+              height,
+              item.levels,
+              hexToRgba(item.color, 0.88),
+              Math.max(0.6, item.lineWidth * 0.5),
+              undefined,
+              undefined,
+              useRamp ? { rampId } : undefined,
+            );
+            if (built) {
+              for (const s of built.segments) strokes.push(s);
+              if (useRamp) {
+                colormapLegends.push({
+                  id: item.id,
+                  name: item.name,
+                  kind: "contour",
+                  codomainLabel: "f(x, y)",
+                  rampId,
+                  min: built.min,
+                  max: built.max,
+                });
+              }
             }
           }
         }
@@ -1698,7 +1746,7 @@ export default function Gpu2dPlotApp() {
       }
     }
 
-    return { heatmap, strokes, colormapLegends };
+    return { heatmap, contourLayers, strokes, colormapLegends };
   }, [
     activeVisualizations,
     compiled.scalarMap,
@@ -2867,6 +2915,7 @@ export default function Gpu2dPlotApp() {
       pointerWorld,
       snapHit: effectiveSnap,
       heatmap: fieldSceneData.heatmap,
+      contourLayers: fieldSceneData.contourLayers,
       integralTriangles,
       strokes,
       markers,

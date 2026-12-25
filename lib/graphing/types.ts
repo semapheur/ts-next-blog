@@ -1,13 +1,13 @@
-import type { ComplexDomainScenePayload } from "./complexTypes"
-import type { RampId } from "./ramp"
+import type { ComplexDomainScenePayload } from "./complexTypes";
+import type { RampId } from "./ramp";
 
-export type GpuBackendKind = "webgpu" | "webgl2"
+export type GpuBackendKind = "webgpu" | "webgl2";
 
-export type CoordinateSystem = "cartesian" | "polar" | "complex"
+export type CoordinateSystem = "cartesian" | "polar" | "complex";
 
-export type AngleUnit = "rad" | "deg"
+export type AngleUnit = "rad" | "deg";
 
-export type AxisLayout = "cross" | "border"
+export type AxisLayout = "cross" | "border";
 
 export type InteractionMode =
   | "pan"
@@ -17,56 +17,56 @@ export type InteractionMode =
   | "root"
   | "intersect"
   | "inspect"
-  | "contour"
+  | "contour";
 
-export type ThemeMode = "light" | "dark"
+export type ThemeMode = "light" | "dark";
 
-export type HeatmapColormap = RampId | "grayscale"
+export type HeatmapColormap = RampId | "grayscale";
 
 export interface ColormapLegendEntry {
-  id: string
-  name: string
-  kind: "contour" | "quiver" | "heatmap" | "surface"
-  codomainLabel: string
-  rampId: RampId
-  min: number
-  max: number
-  reverse?: boolean
+  id: string;
+  name: string;
+  kind: "contour" | "quiver" | "heatmap" | "surface";
+  codomainLabel: string;
+  rampId: RampId;
+  min: number;
+  max: number;
+  reverse?: boolean;
 }
 
-export type RGBA = [number, number, number, number]
+export type RGBA = [number, number, number, number];
 
 export interface ViewTransform {
   /** Pixels per world unit along X (positive). */
-  scaleX: number
+  scaleX: number;
   /** Pixels per world unit along Y (positive). */
-  scaleY: number
+  scaleY: number;
   /** Screen X pixel coordinate of world origin (0, 0). */
-  offsetX: number
+  offsetX: number;
   /** Screen Y pixel coordinate of world origin (0, 0). */
-  offsetY: number
+  offsetY: number;
 }
 
 export interface WorldBounds {
-  xMin: number
-  xMax: number
-  yMin: number
-  yMax: number
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
 }
 
 export interface ThemePalette {
-  background: RGBA
-  minorGrid: RGBA
-  majorGrid: RGBA
-  axis: RGBA
-  tickMark: RGBA
-  labelText: RGBA
-  labelBg: RGBA
-  crosshair: RGBA
-  positiveFill: RGBA
-  negativeFill: RGBA
-  snapRing: RGBA
-  borderLine: RGBA
+  background: RGBA;
+  minorGrid: RGBA;
+  majorGrid: RGBA;
+  axis: RGBA;
+  tickMark: RGBA;
+  labelText: RGBA;
+  labelBg: RGBA;
+  crosshair: RGBA;
+  positiveFill: RGBA;
+  negativeFill: RGBA;
+  snapRing: RGBA;
+  borderLine: RGBA;
 }
 
 export const LIGHT_THEME_PALETTE: ThemePalette = {
@@ -82,7 +82,7 @@ export const LIGHT_THEME_PALETTE: ThemePalette = {
   negativeFill: [0.863, 0.149, 0.149, 0.28], // red
   snapRing: [0.263, 0.22, 0.792, 0.95],
   borderLine: [0.094, 0.094, 0.106, 0.28],
-}
+};
 
 export const DARK_THEME_PALETTE: ThemePalette = {
   background: [0.11, 0.098, 0.09, 1.0], // #1c1917
@@ -97,7 +97,7 @@ export const DARK_THEME_PALETTE: ThemePalette = {
   negativeFill: [0.973, 0.443, 0.443, 0.32],
   snapRing: [0.506, 0.549, 0.973, 0.98],
   borderLine: [0.945, 0.961, 0.976, 0.26],
-}
+};
 
 export const DEFAULT_CURVE_COLORS = [
   "#2563eb", // cobalt blue
@@ -106,77 +106,77 @@ export const DEFAULT_CURVE_COLORS = [
   "#dc2626", // crimson
   "#7c3aed", // violet
   "#0891b2", // teal
-]
+];
 
 export interface RealFunctionItem {
-  id: string
-  kind: "function"
-  name: string
-  expression: string
-  color: string
-  visible: boolean
+  id: string;
+  kind: "function";
+  name: string;
+  expression: string;
+  color: string;
+  visible: boolean;
 }
 
 export interface ParametricCurveItem {
-  id: string
-  kind: "parametric"
-  name: string
-  xExpr: string
-  yExpr: string
-  tMin: number
-  tMax: number
-  samples: number
-  color: string
-  visible: boolean
+  id: string;
+  kind: "parametric";
+  name: string;
+  xExpr: string;
+  yExpr: string;
+  tMin: number;
+  tMax: number;
+  samples: number;
+  color: string;
+  visible: boolean;
 }
 
 export interface ContourPlotItem {
-  id: string
-  kind: "contour"
-  name: string
-  expression: string
-  levels: number
-  lineWidth: number
-  color: string
-  useColormap?: boolean
-  rampId?: RampId
-  visible: boolean
+  id: string;
+  kind: "contour";
+  name: string;
+  expression: string;
+  levels: number;
+  lineWidth: number;
+  color: string;
+  useColormap?: boolean;
+  rampId?: RampId;
+  visible: boolean;
 }
 
 export interface QuiverFieldItem {
-  id: string
-  kind: "quiver"
-  name: string
-  pExpr: string
-  qExpr: string
-  density: number
-  scale: number
-  colorByMagnitude: boolean
-  rampId?: RampId
-  color: string
-  visible: boolean
+  id: string;
+  kind: "quiver";
+  name: string;
+  pExpr: string;
+  qExpr: string;
+  density: number;
+  scale: number;
+  colorByMagnitude: boolean;
+  rampId?: RampId;
+  color: string;
+  visible: boolean;
 }
 
 export interface HeatmapItem {
-  id: string
-  kind: "heatmap"
-  name: string
-  expression: string
-  colormap: HeatmapColormap
-  opacity: number
-  color: string
-  visible: boolean
+  id: string;
+  kind: "heatmap";
+  name: string;
+  expression: string;
+  colormap: HeatmapColormap;
+  opacity: number;
+  color: string;
+  visible: boolean;
 }
 
 export interface PolarFunctionItem {
-  id: string
-  kind: "polar"
-  name: string
-  expression: string
-  thetaMin: number
-  thetaMax: number
-  color: string
-  visible: boolean
+  id: string;
+  kind: "polar";
+  name: string;
+  expression: string;
+  thetaMin: number;
+  thetaMax: number;
+  color: string;
+  visible: boolean;
 }
 
 export type VisualizationItem =
@@ -184,257 +184,273 @@ export type VisualizationItem =
   | ParametricCurveItem
   | ContourPlotItem
   | QuiverFieldItem
-  | HeatmapItem
+  | HeatmapItem;
 
 export type PolarVisualizationItem =
   | PolarFunctionItem
   | ParametricCurveItem
   | ContourPlotItem
   | QuiverFieldItem
-  | HeatmapItem
+  | HeatmapItem;
 
 export interface TangentItem {
-  id: string
-  functionId: string
-  x: number
-  enabled: boolean
-  showLine: boolean
-  showCoords: boolean
-  showDerivative: boolean
+  id: string;
+  functionId: string;
+  x: number;
+  enabled: boolean;
+  showLine: boolean;
+  showCoords: boolean;
+  showDerivative: boolean;
 }
 
 export interface IntegralItem {
-  id: string
-  functionId: string
-  a: number
-  b: number
-  enabled: boolean
-  showSigned: boolean
-  showArea: boolean
+  id: string;
+  functionId: string;
+  a: number;
+  b: number;
+  enabled: boolean;
+  showSigned: boolean;
+  showArea: boolean;
 }
 
 export interface PolarTangentItem {
-  id: string
-  functionId: string
-  theta: number
-  enabled: boolean
-  showLine: boolean
-  showCoords: boolean
-  showDerivative: boolean
+  id: string;
+  functionId: string;
+  theta: number;
+  enabled: boolean;
+  showLine: boolean;
+  showCoords: boolean;
+  showDerivative: boolean;
 }
 
 export interface PolarIntegralItem {
-  id: string
-  functionId: string
-  a: number
-  b: number
-  enabled: boolean
-  showArea: boolean
-  showBoundary: boolean
+  id: string;
+  functionId: string;
+  a: number;
+  b: number;
+  enabled: boolean;
+  showArea: boolean;
+  showBoundary: boolean;
 }
 
 export interface ExtremumItem {
-  id: string
-  functionId: string
-  enabled: boolean
-  showCoords: boolean
+  id: string;
+  functionId: string;
+  enabled: boolean;
+  showCoords: boolean;
 }
 
 export interface RootItem {
-  id: string
-  functionId: string
-  enabled: boolean
-  showCoords: boolean
+  id: string;
+  functionId: string;
+  enabled: boolean;
+  showCoords: boolean;
 }
 
 export interface IntersectionItem {
-  id: string
-  functionIdA: string
-  functionIdB: string
-  enabled: boolean
-  showCoords: boolean
+  id: string;
+  functionIdA: string;
+  functionIdB: string;
+  enabled: boolean;
+  showCoords: boolean;
 }
 
 export interface ExtremumPoint {
-  x: number
-  y: number
-  kind: "min" | "max"
+  x: number;
+  y: number;
+  kind: "min" | "max";
 }
 
 export interface RootPoint {
-  x: number
+  x: number;
 }
 
 export interface IntersectionPoint {
-  x: number
-  y: number
+  x: number;
+  y: number;
 }
 
 export interface SnappingConfig {
-  enabled: boolean
-  thresholdPx: number
-  showCoords: boolean
+  enabled: boolean;
+  thresholdPx: number;
+  showCoords: boolean;
 }
 
 export interface DerivativeResult {
-  y: number | null
-  differentiable: boolean
-  slope: number | null
-  reason?: string
+  y: number | null;
+  differentiable: boolean;
+  slope: number | null;
+  reason?: string;
 }
 
 export interface IntegralResult {
-  valid: boolean
-  signed: number | null
-  area: number | null
-  warning?: string
+  valid: boolean;
+  signed: number | null;
+  area: number | null;
+  warning?: string;
 }
 
 export interface SnapHit {
-  functionId: string
-  x: number
-  y: number
-  screenX: number
-  screenY: number
-  distancePx: number
-  color: string
+  functionId: string;
+  x: number;
+  y: number;
+  screenX: number;
+  screenY: number;
+  distancePx: number;
+  color: string;
   /** Populated in polar mode so callouts can display both (r, θ) and (x, y). */
-  r?: number
-  theta?: number
+  r?: number;
+  theta?: number;
 }
 
 export interface PolarDerivativeResult {
-  r: number | null
-  theta: number
-  x: number | null
-  y: number | null
-  drDtheta: number | null
-  dxDtheta: number | null
-  dyDtheta: number | null
-  slope: number | null
-  vertical: boolean
-  differentiable: boolean
-  reason?: string
+  r: number | null;
+  theta: number;
+  x: number | null;
+  y: number | null;
+  drDtheta: number | null;
+  dxDtheta: number | null;
+  dyDtheta: number | null;
+  slope: number | null;
+  vertical: boolean;
+  differentiable: boolean;
+  reason?: string;
 }
 
 export interface PolarIntegralResult {
-  valid: boolean
-  signed: number | null
-  area: number | null
-  warning?: string
+  valid: boolean;
+  signed: number | null;
+  area: number | null;
+  warning?: string;
 }
 
 export interface TickLabelItem {
-  text: string
+  text: string;
   /** World value of this tick. */
-  value: number
+  value: number;
   /** Screen X pixel position of anchor. */
-  x: number
+  x: number;
   /** Screen Y pixel position of anchor. */
-  y: number
-  axis: "x" | "y"
-  alignX: "left" | "center" | "right"
-  alignY: "top" | "middle" | "bottom"
+  y: number;
+  axis: "x" | "y";
+  alignX: "left" | "center" | "right";
+  alignY: "top" | "middle" | "bottom";
   /** True when clamped to plot boundary because origin axis panned out of view. */
-  clamped: boolean
+  clamped: boolean;
   /** Endpoints of the tick mark in screen pixels. */
-  tickX1: number
-  tickY1: number
-  tickX2: number
-  tickY2: number
+  tickX1: number;
+  tickY1: number;
+  tickX2: number;
+  tickY2: number;
 }
 
 export interface StrokeSegmentInstance {
-  x1: number
-  y1: number
-  x2: number
-  y2: number
-  halfWidth: number
-  color: RGBA
-  dashPeriod?: number
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  halfWidth: number;
+  color: RGBA;
+  dashPeriod?: number;
 }
 
 export interface CircleMarkerInstance {
-  cx: number
-  cy: number
-  radius: number
-  fill: RGBA
-  stroke: RGBA
-  strokeWidth: number
+  cx: number;
+  cy: number;
+  radius: number;
+  fill: RGBA;
+  stroke: RGBA;
+  strokeWidth: number;
   /** 0 = circle, 1 = diamond, 2 = up triangle (max), 3 = down triangle (min), 4 = square (root), 5 = cross (pole) */
-  shape?: 0 | 1 | 2 | 3 | 4 | 5
+  shape?: 0 | 1 | 2 | 3 | 4 | 5;
 }
 
 export interface FillTriangleVertex {
-  x: number
-  y: number
+  x: number;
+  y: number;
   /** +1 for positive contribution (above x-axis), -1 for negative (below x-axis, hatched). */
-  sign: number
-  color: RGBA
+  sign: number;
+  color: RGBA;
 }
 
 export interface TextCallout {
-  text: string
-  x: number
-  y: number
-  alignX: "left" | "center" | "right"
-  alignY: "top" | "middle" | "bottom"
-  color: RGBA
-  bg: RGBA
-  fontSizePx?: number
+  text: string;
+  x: number;
+  y: number;
+  alignX: "left" | "center" | "right";
+  alignY: "top" | "middle" | "bottom";
+  color: RGBA;
+  bg: RGBA;
+  fontSizePx?: number;
 }
 
 export interface HeatmapGpuData {
-  width: number
-  height: number
-  data: Uint8Array
-  opacity: number
-  colormap: HeatmapColormap
+  width: number;
+  height: number;
+  data: Uint8Array;
+  opacity: number;
+  colormap: HeatmapColormap;
 }
 
 export interface ContourSegmentData {
-  segments: StrokeSegmentInstance[]
+  segments: StrokeSegmentInstance[];
+}
+
+export interface ContourGpuLayer {
+  id: string;
+  exprKey: string;
+  wgslExpr: string;
+  glslExpr: string;
+  min: number;
+  max: number;
+  levels: number;
+  halfWidth: number;
+  color: RGBA;
+  useColormap: boolean;
+  rampId: RampId;
+  reverse?: boolean;
 }
 
 export interface PlotSceneData {
-  transform: ViewTransform
-  coordSystem: CoordinateSystem
-  angleUnit: AngleUnit
-  axisLayout: AxisLayout
-  theme: ThemePalette
-  showCrosshair: boolean
-  pointerScreen: { x: number; y: number } | null
-  pointerWorld: { x: number; y: number } | null
-  snapHit: SnapHit | null
-  heatmap: HeatmapGpuData | null
-  integralTriangles: FillTriangleVertex[]
-  strokes: StrokeSegmentInstance[]
-  markers: CircleMarkerInstance[]
-  labels: TextCallout[]
-  complexDomain?: ComplexDomainScenePayload | null
+  transform: ViewTransform;
+  coordSystem: CoordinateSystem;
+  angleUnit: AngleUnit;
+  axisLayout: AxisLayout;
+  theme: ThemePalette;
+  showCrosshair: boolean;
+  pointerScreen: { x: number; y: number } | null;
+  pointerWorld: { x: number; y: number } | null;
+  snapHit: SnapHit | null;
+  heatmap: HeatmapGpuData | null;
+  contourLayers?: ContourGpuLayer[];
+  integralTriangles: FillTriangleVertex[];
+  strokes: StrokeSegmentInstance[];
+  markers: CircleMarkerInstance[];
+  labels: TextCallout[];
+  complexDomain?: ComplexDomainScenePayload | null;
 }
 
 export function hexToRgba(hex: string, alpha = 1): RGBA {
-  const clean = hex.replace("#", "")
+  const clean = hex.replace("#", "");
   if (clean.length === 3) {
-    const r = Number.parseInt(clean[0] + clean[0], 16) / 255
-    const g = Number.parseInt(clean[1] + clean[1], 16) / 255
-    const b = Number.parseInt(clean[2] + clean[2], 16) / 255
-    return [r, g, b, alpha]
+    const r = Number.parseInt(clean[0] + clean[0], 16) / 255;
+    const g = Number.parseInt(clean[1] + clean[1], 16) / 255;
+    const b = Number.parseInt(clean[2] + clean[2], 16) / 255;
+    return [r, g, b, alpha];
   }
-  const r = Number.parseInt(clean.slice(0, 2), 16) / 255
-  const g = Number.parseInt(clean.slice(2, 4), 16) / 255
-  const b = Number.parseInt(clean.slice(4, 6), 16) / 255
-  if ([r, g, b].some((v) => Number.isNaN(v))) return [0.15, 0.39, 0.92, alpha]
-  return [r, g, b, alpha]
+  const r = Number.parseInt(clean.slice(0, 2), 16) / 255;
+  const g = Number.parseInt(clean.slice(2, 4), 16) / 255;
+  const b = Number.parseInt(clean.slice(4, 6), 16) / 255;
+  if ([r, g, b].some((v) => Number.isNaN(v))) return [0.15, 0.39, 0.92, alpha];
+  return [r, g, b, alpha];
 }
 
 export function mixRgba(a: RGBA, b: RGBA, t: number): RGBA {
-  const c = Math.max(0, Math.min(1, t))
+  const c = Math.max(0, Math.min(1, t));
   return [
     a[0] + (b[0] - a[0]) * c,
     a[1] + (b[1] - a[1]) * c,
     a[2] + (b[2] - a[2]) * c,
     a[3] + (b[3] - a[3]) * c,
-  ]
+  ];
 }
