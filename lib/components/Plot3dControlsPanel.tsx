@@ -1,10 +1,20 @@
 "use client"
 
 import { useState } from "react"
+import CanvasMathInput from "lib/components/math/CanvasMathInput"
+import InlineParameterSliders from "lib/components/math/InlineParameterSliders"
 import RampSelect from "lib/components/RampSelect"
 import Slider from "lib/components/Slider"
+import type { MathExprContextKind } from "lib/mathEditor/mathCatalog"
+import {
+  extractParametersFromExpression,
+  extractParametersFromExpressions,
+  type ParameterStoreController,
+} from "lib/mathEditor/mathParameters"
 import {
   formatCoordReadout3D,
+  getMeshResolutionRange3D,
+  snapPowerOf2Exp3D,
 } from "lib/graphing/plot3dMath"
 import {
   DEFAULT_BOUNDS_3D,
@@ -69,6 +79,7 @@ interface Plot3dControlsPanelProps {
   onUpdateVecCalcConfig: (patch: Partial<VectorCalculusConfig>) => void
   onRemovePin: (id: string) => void
   onClearPins: () => void
+  params?: ParameterStoreController
 }
 
 function Section({
@@ -247,6 +258,7 @@ export default function Plot3dControlsPanel({
   onUpdateVecCalcConfig,
   onRemovePin,
   onClearPins,
+  params,
 }: Plot3dControlsPanelProps) {
   const selected = items.find((it) => it.id === selectedItemId) ?? items[0] ?? null
   const explicitSurfaces = items.filter(
@@ -384,7 +396,7 @@ export default function Plot3dControlsPanel({
               </div>
             )}
 
-            <div className="flex items-center gap-1.5 border border-text/20 dark:border-white/20 rounded-sm px-2 py-1 bg-primary focus-within:border-secondary">
+            <div className="flex items-center gap-1.5">
               <span className="text-[11px] font-mono text-text/60 shrink-0">
                 {coordSystem3d === "cylindrical" &&
                 selected.cylindricalSolveFor === "r"
@@ -393,16 +405,32 @@ export default function Plot3dControlsPanel({
                     ? "ρ ="
                     : "z ="}
               </span>
-              <input
-                type="text"
+              <CanvasMathInput
+                ariaLabel={`Surface ${selected.name} expression`}
+                keyboardLabel={`3D ${selected.name}`}
                 value={selected.expression}
-                onChange={(e) =>
-                  onUpdateItem(selected.id, { expression: e.target.value })
+                onChange={(expression) =>
+                  onUpdateItem(selected.id, { expression })
                 }
-                spellCheck={false}
-                className="w-full min-w-0 bg-transparent text-xs font-mono text-text focus:outline-none"
+                hasError={Boolean(itemErrors.get(selected.id))}
+                compact={true}
               />
             </div>
+
+            {params && (() => {
+              const ctx: MathExprContextKind =
+                coordSystem3d === "cylindrical"
+                  ? selected.cylindricalSolveFor === "r"
+                    ? "surface3d_cylindrical_r"
+                    : "surface3d_cylindrical_z"
+                  : coordSystem3d === "spherical"
+                    ? "surface3d_spherical"
+                    : "surface3d_cartesian"
+              const rowParams = extractParametersFromExpression(selected.expression, ctx)
+              return rowParams.length > 0 ? (
+                <InlineParameterSliders paramNames={rowParams} params={params} />
+              ) : null
+            })()}
 
             {itemErrors.get(selected.id) && (
               <p className="text-[11px] text-red-600 dark:text-red-400">
@@ -494,24 +522,31 @@ export default function Plot3dControlsPanel({
                 { key: "comp3Expr", label: `${coordLabels.c3}(u,v) =` },
               ] as const
             ).map((row) => (
-              <div
-                key={row.key}
-                className="flex items-center gap-1.5 border border-text/20 dark:border-white/20 rounded-sm px-2 py-1 bg-primary focus-within:border-secondary"
-              >
+              <div key={row.key} className="flex items-center gap-1.5">
                 <span className="text-[11px] font-mono text-text/60 shrink-0 w-16">
                   {row.label}
                 </span>
-                <input
-                  type="text"
+                <CanvasMathInput
+                  ariaLabel={`${selected.name} ${row.label}`}
+                  keyboardLabel={`${selected.name} ${row.label}`}
                   value={selected[row.key]}
-                  onChange={(e) =>
-                    onUpdateItem(selected.id, { [row.key]: e.target.value })
+                  onChange={(val) =>
+                    onUpdateItem(selected.id, { [row.key]: val })
                   }
-                  spellCheck={false}
-                  className="w-full min-w-0 bg-transparent text-xs font-mono text-text focus:outline-none"
+                  compact={true}
                 />
               </div>
             ))}
+            {params && (() => {
+              const rowParams = extractParametersFromExpressions([
+                { expr: selected.comp1Expr, context: "parametric3d_surface" },
+                { expr: selected.comp2Expr, context: "parametric3d_surface" },
+                { expr: selected.comp3Expr, context: "parametric3d_surface" },
+              ])
+              return rowParams.length > 0 ? (
+                <InlineParameterSliders paramNames={rowParams} params={params} />
+              ) : null
+            })()}
             {itemErrors.get(selected.id) && (
               <p className="text-[11px] text-red-600 dark:text-red-400">
                 {itemErrors.get(selected.id)}
@@ -556,24 +591,31 @@ export default function Plot3dControlsPanel({
                 { key: "comp3Expr", label: `${coordLabels.c3}(t) =` },
               ] as const
             ).map((row) => (
-              <div
-                key={row.key}
-                className="flex items-center gap-1.5 border border-text/20 dark:border-white/20 rounded-sm px-2 py-1 bg-primary focus-within:border-secondary"
-              >
+              <div key={row.key} className="flex items-center gap-1.5">
                 <span className="text-[11px] font-mono text-text/60 shrink-0 w-14">
                   {row.label}
                 </span>
-                <input
-                  type="text"
+                <CanvasMathInput
+                  ariaLabel={`${selected.name} ${row.label}`}
+                  keyboardLabel={`${selected.name} ${row.label}`}
                   value={selected[row.key]}
-                  onChange={(e) =>
-                    onUpdateItem(selected.id, { [row.key]: e.target.value })
+                  onChange={(val) =>
+                    onUpdateItem(selected.id, { [row.key]: val })
                   }
-                  spellCheck={false}
-                  className="w-full min-w-0 bg-transparent text-xs font-mono text-text focus:outline-none"
+                  compact={true}
                 />
               </div>
             ))}
+            {params && (() => {
+              const rowParams = extractParametersFromExpressions([
+                { expr: selected.comp1Expr, context: "parametric3d_curve" },
+                { expr: selected.comp2Expr, context: "parametric3d_curve" },
+                { expr: selected.comp3Expr, context: "parametric3d_curve" },
+              ])
+              return rowParams.length > 0 ? (
+                <InlineParameterSliders paramNames={rowParams} params={params} />
+              ) : null
+            })()}
             {itemErrors.get(selected.id) && (
               <p className="text-[11px] text-red-600 dark:text-red-400">
                 {itemErrors.get(selected.id)}
@@ -622,24 +664,31 @@ export default function Plot3dControlsPanel({
                 { key: "rExpr", label: "R =" },
               ] as const
             ).map((row) => (
-              <div
-                key={row.key}
-                className="flex items-center gap-1.5 border border-text/20 dark:border-white/20 rounded-sm px-2 py-1 bg-primary focus-within:border-secondary"
-              >
+              <div key={row.key} className="flex items-center gap-1.5">
                 <span className="text-[11px] font-mono text-text/60 shrink-0 w-7">
                   {row.label}
                 </span>
-                <input
-                  type="text"
+                <CanvasMathInput
+                  ariaLabel={`${selected.name} ${row.label}`}
+                  keyboardLabel={`${selected.name} ${row.label}`}
                   value={selected[row.key]}
-                  onChange={(e) =>
-                    onUpdateItem(selected.id, { [row.key]: e.target.value })
+                  onChange={(val) =>
+                    onUpdateItem(selected.id, { [row.key]: val })
                   }
-                  spellCheck={false}
-                  className="w-full min-w-0 bg-transparent text-xs font-mono text-text focus:outline-none"
+                  compact={true}
                 />
               </div>
             ))}
+            {params && (() => {
+              const rowParams = extractParametersFromExpressions([
+                { expr: selected.pExpr, context: "scalar3d" },
+                { expr: selected.qExpr, context: "scalar3d" },
+                { expr: selected.rExpr, context: "scalar3d" },
+              ])
+              return rowParams.length > 0 ? (
+                <InlineParameterSliders paramNames={rowParams} params={params} />
+              ) : null
+            })()}
             {itemErrors.get(selected.id) && (
               <p className="text-[11px] text-red-600 dark:text-red-400">
                 {itemErrors.get(selected.id)}
@@ -676,6 +725,23 @@ export default function Plot3dControlsPanel({
                 onUpdateItem(selected.id, { showDivergenceColors: v })
               }
             />
+            {selected.colorByMagnitude && !selected.showDivergenceColors && (
+              <div className="space-y-1.5 pl-2 border-l border-text/12 dark:border-white/12">
+                <RampSelect
+                  label="Magnitude ramp"
+                  value={selected.colormap ?? "plasma"}
+                  reverse={Boolean(selected.reverseColormap)}
+                  onChange={(colormap) => onUpdateItem(selected.id, { colormap })}
+                />
+                <ToggleRow
+                  label="Reverse ramp"
+                  checked={Boolean(selected.reverseColormap)}
+                  onChange={(reverseColormap) =>
+                    onUpdateItem(selected.id, { reverseColormap })
+                  }
+                />
+              </div>
+            )}
             {!selected.colorByMagnitude && !selected.showDivergenceColors && (
               <div className="flex items-center justify-between text-[11px]">
                 <span className="text-text/75">Vector color</span>
@@ -771,20 +837,39 @@ export default function Plot3dControlsPanel({
             onChange={(v) => onUpdateItem(selected.id, { opacity: v })}
           />
 
-          {selected.kind === "surface" && (
-            <SliderRow
-              label="Mesh resolution"
-              value={selected.resolution}
-              defaultValue={56}
-              min={20}
-              max={96}
-              step={4}
-              format={(v) => `${Math.round(v)}×${Math.round(v)}`}
-              onChange={(v) =>
-                onUpdateItem(selected.id, { resolution: Math.round(v) })
-              }
-            />
-          )}
+          {selected.kind === "surface" &&
+            (() => {
+              const resRange = getMeshResolutionRange3D(activeBounds)
+              const expValue = snapPowerOf2Exp3D(
+                selected.resolution,
+                resRange.minExp,
+                resRange.maxExp,
+              )
+              const defaultExp = snapPowerOf2Exp3D(
+                resRange.recommended,
+                resRange.minExp,
+                resRange.maxExp,
+              )
+              return (
+                <SliderRow
+                  label="Mesh resolution"
+                  value={expValue}
+                  defaultValue={defaultExp}
+                  min={resRange.minExp}
+                  max={resRange.maxExp}
+                  step={1}
+                  format={(exp) => {
+                    const n = 1 << Math.round(exp)
+                    return `${n}×${n}`
+                  }}
+                  onChange={(exp) =>
+                    onUpdateItem(selected.id, {
+                      resolution: 1 << Math.round(exp),
+                    })
+                  }
+                />
+              )
+            })()}
 
           <div className="space-y-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
             <ToggleRow
@@ -811,22 +896,65 @@ export default function Plot3dControlsPanel({
                     })
                   }
                 />
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-text/70">Color</span>
-                  <input
-                    type="color"
-                    value={selected.surfaceContours.color}
-                    onChange={(e) =>
-                      onUpdateItem(selected.id, {
-                        surfaceContours: {
-                          ...selected.surfaceContours,
-                          color: e.target.value,
-                        },
-                      })
-                    }
-                    className="h-5 w-8 cursor-pointer rounded-sm border border-text/20 bg-transparent"
-                  />
-                </div>
+                <ToggleRow
+                  label="Use colormap ramp"
+                  checked={Boolean(selected.surfaceContours.useColormap)}
+                  onChange={(useColormap) =>
+                    onUpdateItem(selected.id, {
+                      surfaceContours: {
+                        ...selected.surfaceContours,
+                        useColormap,
+                        colormap: selected.surfaceContours.colormap ?? selected.colormap,
+                      },
+                    })
+                  }
+                />
+                {selected.surfaceContours.useColormap ? (
+                  <div className="space-y-1.5">
+                    <RampSelect
+                      label="Contour ramp"
+                      value={selected.surfaceContours.colormap ?? selected.colormap}
+                      reverse={Boolean(selected.surfaceContours.reverseColormap)}
+                      onChange={(colormap) =>
+                        onUpdateItem(selected.id, {
+                          surfaceContours: {
+                            ...selected.surfaceContours,
+                            colormap,
+                          },
+                        })
+                      }
+                    />
+                    <ToggleRow
+                      label="Reverse ramp"
+                      checked={Boolean(selected.surfaceContours.reverseColormap)}
+                      onChange={(reverseColormap) =>
+                        onUpdateItem(selected.id, {
+                          surfaceContours: {
+                            ...selected.surfaceContours,
+                            reverseColormap,
+                          },
+                        })
+                      }
+                    />
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-text/70">Color</span>
+                    <input
+                      type="color"
+                      value={selected.surfaceContours.color}
+                      onChange={(e) =>
+                        onUpdateItem(selected.id, {
+                          surfaceContours: {
+                            ...selected.surfaceContours,
+                            color: e.target.value,
+                          },
+                        })
+                      }
+                      className="h-5 w-8 cursor-pointer rounded-sm border border-text/20 bg-transparent"
+                    />
+                  </div>
+                )}
               </div>
             )}
 
@@ -878,22 +1006,65 @@ export default function Plot3dControlsPanel({
                     })
                   }
                 />
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-text/70">Proj. color</span>
-                  <input
-                    type="color"
-                    value={selected.projectedContours.color}
-                    onChange={(e) =>
-                      onUpdateItem(selected.id, {
-                        projectedContours: {
-                          ...selected.projectedContours,
-                          color: e.target.value,
-                        },
-                      })
-                    }
-                    className="h-5 w-8 cursor-pointer rounded-sm border border-text/20 bg-transparent"
-                  />
-                </div>
+                <ToggleRow
+                  label="Use colormap ramp"
+                  checked={Boolean(selected.projectedContours.useColormap)}
+                  onChange={(useColormap) =>
+                    onUpdateItem(selected.id, {
+                      projectedContours: {
+                        ...selected.projectedContours,
+                        useColormap,
+                        colormap: selected.projectedContours.colormap ?? selected.colormap,
+                      },
+                    })
+                  }
+                />
+                {selected.projectedContours.useColormap ? (
+                  <div className="space-y-1.5">
+                    <RampSelect
+                      label="Proj. contour ramp"
+                      value={selected.projectedContours.colormap ?? selected.colormap}
+                      reverse={Boolean(selected.projectedContours.reverseColormap)}
+                      onChange={(colormap) =>
+                        onUpdateItem(selected.id, {
+                          projectedContours: {
+                            ...selected.projectedContours,
+                            colormap,
+                          },
+                        })
+                      }
+                    />
+                    <ToggleRow
+                      label="Reverse ramp"
+                      checked={Boolean(selected.projectedContours.reverseColormap)}
+                      onChange={(reverseColormap) =>
+                        onUpdateItem(selected.id, {
+                          projectedContours: {
+                            ...selected.projectedContours,
+                            reverseColormap,
+                          },
+                        })
+                      }
+                    />
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-text/70">Proj. color</span>
+                    <input
+                      type="color"
+                      value={selected.projectedContours.color}
+                      onChange={(e) =>
+                        onUpdateItem(selected.id, {
+                          projectedContours: {
+                            ...selected.projectedContours,
+                            color: e.target.value,
+                          },
+                        })
+                      }
+                      className="h-5 w-8 cursor-pointer rounded-sm border border-text/20 bg-transparent"
+                    />
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1203,18 +1374,24 @@ export default function Plot3dControlsPanel({
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-1.5 border border-text/20 dark:border-white/20 rounded-sm px-2 py-1 bg-primary">
+            <div className="flex items-center gap-1.5">
               <span className="text-[11px] font-mono text-text/60 shrink-0">f =</span>
-              <input
-                type="text"
+              <CanvasMathInput
+                ariaLabel="Line integral integrand"
+                keyboardLabel="Line integral f"
                 value={lineIntConfig.integrandExpr}
-                onChange={(e) =>
-                  onUpdateLineIntConfig({ integrandExpr: e.target.value })
+                onChange={(integrandExpr) =>
+                  onUpdateLineIntConfig({ integrandExpr })
                 }
-                spellCheck={false}
-                className="w-full min-w-0 bg-transparent text-xs font-mono text-text focus:outline-none"
+                compact={true}
               />
             </div>
+            {params && (() => {
+              const rowParams = extractParametersFromExpression(lineIntConfig.integrandExpr, "scalar3d")
+              return rowParams.length > 0 ? (
+                <InlineParameterSliders paramNames={rowParams} params={params} />
+              ) : null
+            })()}
 
             {lineIntConfig.mode === "polyline" ? (
               <div className="space-y-1">
@@ -1256,24 +1433,29 @@ export default function Plot3dControlsPanel({
             ) : (
               <div className="space-y-1">
                 {(["xExpr", "yExpr", "zExpr"] as const).map((k) => (
-                  <div
-                    key={k}
-                    className="flex items-center gap-1.5 border border-text/18 dark:border-white/18 rounded-sm px-2 py-0.5 bg-primary"
-                  >
+                  <div key={k} className="flex items-center gap-1.5">
                     <span className="text-[10px] font-mono text-text/60 w-9 shrink-0">
                       {k[0]}(t)=
                     </span>
-                    <input
-                      type="text"
+                    <CanvasMathInput
+                      ariaLabel={`Line integral path ${k[0]}(t)`}
+                      keyboardLabel={`Path ${k[0]}(t)`}
                       value={lineIntConfig[k]}
-                      onChange={(e) =>
-                        onUpdateLineIntConfig({ [k]: e.target.value })
-                      }
-                      spellCheck={false}
-                      className="w-full bg-transparent text-[11px] font-mono focus:outline-none"
+                      onChange={(val) => onUpdateLineIntConfig({ [k]: val })}
+                      compact={true}
                     />
                   </div>
                 ))}
+                {params && (() => {
+                  const rowParams = extractParametersFromExpressions([
+                    { expr: lineIntConfig.xExpr, context: "parametric3d_curve" },
+                    { expr: lineIntConfig.yExpr, context: "parametric3d_curve" },
+                    { expr: lineIntConfig.zExpr, context: "parametric3d_curve" },
+                  ])
+                  return rowParams.length > 0 ? (
+                    <InlineParameterSliders paramNames={rowParams} params={params} />
+                  ) : null
+                })()}
                 <div className="grid grid-cols-2 gap-1.5">
                   <NumField
                     label="t min"
@@ -1348,18 +1530,24 @@ export default function Plot3dControlsPanel({
                 ))}
               </select>
             )}
-            <div className="flex items-center gap-1.5 border border-text/20 dark:border-white/20 rounded-sm px-2 py-1 bg-primary">
+            <div className="flex items-center gap-1.5">
               <span className="text-[11px] font-mono text-text/60 shrink-0">f =</span>
-              <input
-                type="text"
+              <CanvasMathInput
+                ariaLabel="Surface integral integrand"
+                keyboardLabel="Surface integral f"
                 value={surfIntConfig.integrandExpr}
-                onChange={(e) =>
-                  onUpdateSurfIntConfig({ integrandExpr: e.target.value })
+                onChange={(integrandExpr) =>
+                  onUpdateSurfIntConfig({ integrandExpr })
                 }
-                spellCheck={false}
-                className="w-full bg-transparent text-xs font-mono focus:outline-none"
+                compact={true}
               />
             </div>
+            {params && (() => {
+              const rowParams = extractParametersFromExpression(surfIntConfig.integrandExpr, "scalar3d")
+              return rowParams.length > 0 ? (
+                <InlineParameterSliders paramNames={rowParams} params={params} />
+              ) : null
+            })()}
             <div className="grid grid-cols-2 gap-1.5">
               <NumField
                 label="u min"

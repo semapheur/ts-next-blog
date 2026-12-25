@@ -255,3 +255,238 @@ void main() {
   fragColor = v_color;
 }
 `
+
+// ============================================================================
+// Anti-Aliased Screen-Space Expanded 3D Line Shaders (Instanced SDF Quads)
+// Instance buffer layout: 14 floats (56 bytes) = [p0.xyz, c0.rgba, p1.xyz, c1.rgba]
+// ============================================================================
+
+export const LINE_STYLE_3D_FLOATS = 8
+export const LINE_STYLE_3D_BYTES = LINE_STYLE_3D_FLOATS * 4
+
+export const WGSL_AA_LINE_3D = /* wgsl */ `
+struct Scene3D {
+  viewProj: mat4x4f,
+  eyeAndWire: vec4f,
+  keyDirAndTheme: vec4f,
+  bgColor: vec4f,
+};
+
+struct LineStyle3D {
+  viewAndWidth: vec4f, // cssWidth, cssHeight, dpr, lineWidthPx
+  dashAndBias: vec4f,  // dashPx, gapPx, depthBias, 0
+};
+
+@group(0) @binding(0) var<uniform> u: Scene3D;
+@group(1) @binding(0) var<uniform> ls: LineStyle3D;
+
+struct InstIn {
+  @location(0) p0: vec3f,
+  @location(1) c0: vec4f,
+  @location(2) p1: vec3f,
+  @location(3) c1: vec4f,
+};
+
+struct VsOut {
+  @builtin(position) clipPos: vec4f,
+  @location(0) color: vec4f,
+  @location(1) edgeDist: f32,
+  @location(2) alongPx: f32,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32, inst: InstIn) -> VsOut {
+  var o: VsOut;
+  // Two triangles forming one quad: (along, side)
+  let alongs = array<f32, 6>(0.0, 1.0, 1.0, 0.0, 1.0, 0.0);
+  let sides  = array<f32, 6>(-1.0, -1.0, 1.0, -1.0, 1.0, 1.0);
+  let along = alongs[vid];
+  let side = sides[vid];
+
+  var clip0 = u.viewProj * vec4f(inst.p0, 1.0);
+  var clip1 = u.viewProj * vec4f(inst.p1, 1.0);
+  var col0 = inst.c0;
+  var col1 = inst.c1;
+
+  let wEps = 0.05;
+  if (clip0.w <= wEps && clip1.w <= wEps) {
+    o.clipPos = vec4f(2.0, 2.0, 2.0, 1.0);
+    o.color = vec4f(0.0);
+    o.edgeDist = 0.0;
+    o.alongPx = 0.0;
+    return o;
+  }
+  if (clip0.w < wEps) {
+    let t = (wEps - clip0.w) / (clip1.w - clip0.w);
+    clip0 = mix(clip0, clip1, t);
+    col0 = mix(col0, col1, t);
+  } else if (clip1.w < wEps) {
+    let t = (wEps - clip1.w) / (clip0.w - clip1.w);
+    clip1 = mix(clip1, clip0, t);
+    col1 = mix(col1, col0, t);
+  }
+
+  let res = max(ls.viewAndWidth.xy, vec2f(1.0, 1.0));
+  let s0 = ((clip0.xy / clip0.w) * 0.5 + 0.5) * res;
+  let s1 = ((clip1.xy / clip1.w) * 0.5 + 0.5) * res;
+  let delta = s1 - s0;
+  let segLen = length(delta);
+  if (segLen < 0.001) {
+    o.clipPos = vec4f(2.0, 2.0, 2.0, 1.0);
+    o.color = vec4f(0.0);
+    o.edgeDist = 0.0;
+    o.alongPx = 0.0;
+    return o;
+  }
+
+  let dir = delta / segLen;
+  let perp = vec2f(-dir.y, dir.x);
+  let dpr = max(ls.viewAndWidth.z, 1.0);
+  let halfW = max(0.35, ls.viewAndWidth.w * 0.5);
+  let aaPad = max(1.0, 1.4 / dpr);
+  let extentPx = halfW + aaPad;
+  let capPx = halfW * 0.45;
+
+  let clipBase = mix(clip0, clip1, along);
+  let screenPos = mix(s0, s1, along) + dir * ((along * 2.0 - 1.0) * capPx) + perp * (side * extentPx);
+  let finalNdc = (screenPos / res) * 2.0 - 1.0;
+  let finalZ = clipBase.z - ls.dashAndBias.z * clipBase.w;
+
+  o.clipPos = vec4f(finalNdc * clipBase.w, finalZ, clipBase.w);
+  o.color = mix(col0, col1, along);
+  o.edgeDist = side * extentPx;
+  o.alongPx = along * segLen;
+  return o;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4f {
+  let dpr = max(ls.viewAndWidth.z, 1.0);
+  let halfW = max(0.35, ls.viewAndWidth.w * 0.5);
+  let feather = max(0.45, 0.95 / dpr);
+  var cov = 1.0 - smoothstep(halfW - feather * 0.45, halfW + feather * 0.75, abs(in.edgeDist));
+
+  let dashPx = ls.dashAndBias.x;
+  let gapPx = ls.dashAndBias.y;
+  if (dashPx > 0.01) {
+    let period = dashPx + max(gapPx, 1.0);
+    let m = in.alongPx - floor(in.alongPx / period) * period;
+    let dashCov = (1.0 - smoothstep(dashPx - feather, dashPx + feather, m)) * smoothstep(-feather, feather, m);
+    cov = cov * dashCov;
+  }
+
+  let alpha = in.color.a * cov;
+  if (alpha <= 0.004) {
+    discard;
+  }
+  return vec4f(in.color.rgb, alpha);
+}
+`
+
+export const GLSL_AA_LINE_3D_VS = `#version 300 es
+precision highp float;
+uniform mat4 u_viewProj;
+uniform vec4 u_viewAndWidth;
+uniform vec4 u_dashAndBias;
+
+in vec3 a_p0;
+in vec4 a_c0;
+in vec3 a_p1;
+in vec4 a_c1;
+
+out vec4 v_color;
+out float v_edgeDist;
+out float v_alongPx;
+
+void main() {
+  int vid = gl_VertexID;
+  float along = (vid == 1 || vid == 2 || vid == 4) ? 1.0 : 0.0;
+  float side = (vid == 2 || vid == 4 || vid == 5) ? 1.0 : -1.0;
+
+  vec4 clip0 = u_viewProj * vec4(a_p0, 1.0);
+  vec4 clip1 = u_viewProj * vec4(a_p1, 1.0);
+  vec4 col0 = a_c0;
+  vec4 col1 = a_c1;
+
+  float wEps = 0.05;
+  if (clip0.w <= wEps && clip1.w <= wEps) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    v_color = vec4(0.0);
+    v_edgeDist = 0.0;
+    v_alongPx = 0.0;
+    return;
+  }
+  if (clip0.w < wEps) {
+    float t = (wEps - clip0.w) / (clip1.w - clip0.w);
+    clip0 = mix(clip0, clip1, t);
+    col0 = mix(col0, col1, t);
+  } else if (clip1.w < wEps) {
+    float t = (wEps - clip1.w) / (clip0.w - clip1.w);
+    clip1 = mix(clip1, clip0, t);
+    col1 = mix(col1, col0, t);
+  }
+
+  vec2 res = max(u_viewAndWidth.xy, vec2(1.0, 1.0));
+  vec2 s0 = ((clip0.xy / clip0.w) * 0.5 + 0.5) * res;
+  vec2 s1 = ((clip1.xy / clip1.w) * 0.5 + 0.5) * res;
+  vec2 delta = s1 - s0;
+  float segLen = length(delta);
+  if (segLen < 0.001) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    v_color = vec4(0.0);
+    v_edgeDist = 0.0;
+    v_alongPx = 0.0;
+    return;
+  }
+
+  vec2 dir = delta / segLen;
+  vec2 perp = vec2(-dir.y, dir.x);
+  float dpr = max(u_viewAndWidth.z, 1.0);
+  float halfW = max(0.35, u_viewAndWidth.w * 0.5);
+  float aaPad = max(1.0, 1.4 / dpr);
+  float extentPx = halfW + aaPad;
+  float capPx = halfW * 0.45;
+
+  vec4 clipBase = mix(clip0, clip1, along);
+  vec2 screenPos = mix(s0, s1, along) + dir * ((along * 2.0 - 1.0) * capPx) + perp * (side * extentPx);
+  vec2 finalNdc = (screenPos / res) * 2.0 - 1.0;
+  float finalZ = clipBase.z - u_dashAndBias.z * clipBase.w;
+
+  gl_Position = vec4(finalNdc * clipBase.w, finalZ, clipBase.w);
+  v_color = mix(col0, col1, along);
+  v_edgeDist = side * extentPx;
+  v_alongPx = along * segLen;
+}
+`
+
+export const GLSL_AA_LINE_3D_FS = `#version 300 es
+precision highp float;
+uniform vec4 u_viewAndWidth;
+uniform vec4 u_dashAndBias;
+
+in vec4 v_color;
+in float v_edgeDist;
+in float v_alongPx;
+out vec4 fragColor;
+
+void main() {
+  float dpr = max(u_viewAndWidth.z, 1.0);
+  float halfW = max(0.35, u_viewAndWidth.w * 0.5);
+  float feather = max(0.45, 0.95 / dpr);
+  float cov = 1.0 - smoothstep(halfW - feather * 0.45, halfW + feather * 0.75, abs(v_edgeDist));
+
+  float dashPx = u_dashAndBias.x;
+  float gapPx = u_dashAndBias.y;
+  if (dashPx > 0.01) {
+    float period = dashPx + max(gapPx, 1.0);
+    float m = mod(v_alongPx, period);
+    float dashCov = (1.0 - smoothstep(dashPx - feather, dashPx + feather, m)) * smoothstep(-feather, feather, m);
+    cov *= dashCov;
+  }
+
+  float alpha = v_color.a * cov;
+  if (alpha <= 0.004) discard;
+  fragColor = vec4(v_color.rgb, alpha);
+}
+`
+

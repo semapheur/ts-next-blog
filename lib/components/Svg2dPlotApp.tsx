@@ -17,8 +17,11 @@ import PlotExpressionsSection, {
 import PlotTopToolbar from "lib/components/plot/PlotTopToolbar";
 import { PlotSegmented } from "lib/components/plot/PlotUiPrimitives";
 import { PlotColormapLegendOverlay } from "lib/components/plot/PlotViewportOverlays";
+import { MathKeyboardProvider } from "lib/components/math/MathKeyboardContext";
+import MathKeyboardTray from "lib/components/math/MathKeyboardTray";
 import PlotWorkspaceShell from "lib/components/plot/PlotWorkspaceShell";
 import type { PlotExportFormat } from "lib/graphing/plotExport";
+import { useExpressionParameters } from "lib/mathEditor/mathParameters";
 import {
   compileSvgSceneItems,
   computeSvgCalculusSummary,
@@ -147,12 +150,10 @@ export default function InteractiveSvgPlotApp() {
   });
 
   // Plot collections
-  const [realFunctions, setRealFunctions] = useState<RealFunctionItem[]>(
-    INITIAL_REAL_FUNCTIONS,
-  );
-  const [polarFunctions, setPolarFunctions] = useState<PolarFunctionItem[]>(
-    INITIAL_POLAR_FUNCTIONS,
-  );
+  const [realFunctions, setRealFunctions] =
+    useState<RealFunctionItem[]>(INITIAL_REAL_FUNCTIONS);
+  const [polarFunctions, setPolarFunctions] =
+    useState<PolarFunctionItem[]>(INITIAL_POLAR_FUNCTIONS);
   const [parametricCurves, setParametricCurves] = useState<
     ParametricCurveItem[]
   >([]);
@@ -170,6 +171,7 @@ export default function InteractiveSvgPlotApp() {
   // View revision counter so extrema and legends recalculate on pan/zoom
   const [viewTick, setViewTick] = useState(0);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const params = useExpressionParameters();
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<Svg2dPlot | null>(null);
@@ -229,6 +231,7 @@ export default function InteractiveSvgPlotApp() {
       polarIntegrals,
       extrema,
       polarExtrema,
+      paramValues: params.values,
     }),
     [
       coordMode,
@@ -248,6 +251,7 @@ export default function InteractiveSvgPlotApp() {
       polarIntegrals,
       extrema,
       polarExtrema,
+      params.values,
     ],
   );
 
@@ -744,6 +748,7 @@ export default function InteractiveSvgPlotApp() {
   );
 
   return (
+    <MathKeyboardProvider>
     <PlotWorkspaceShell
       title="SVG 2D Plotter"
       subtitle={coordMode === "polar" ? "Polar" : "Cartesian"}
@@ -834,6 +839,7 @@ export default function InteractiveSvgPlotApp() {
             supportsHeatmap={false}
             supportsColormapRamps={true}
             legendById={legendById}
+            params={params}
           />
 
           <PlotTangentsSection
@@ -918,6 +924,8 @@ export default function InteractiveSvgPlotApp() {
           )}
         </>
       }
+      dockedBottom={<MathKeyboardTray />}
     />
+    </MathKeyboardProvider>
   );
 }

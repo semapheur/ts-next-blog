@@ -27,8 +27,16 @@ import PlotTopToolbar, {
 } from "lib/components/plot/PlotTopToolbar";
 import { PlotSegmented } from "lib/components/plot/PlotUiPrimitives";
 import { PlotColormapLegendOverlay } from "lib/components/plot/PlotViewportOverlays";
+import { MathKeyboardProvider } from "lib/components/math/MathKeyboardContext";
+import MathKeyboardTray from "lib/components/math/MathKeyboardTray";
 import PlotWorkspaceShell from "lib/components/plot/PlotWorkspaceShell";
 import type { PlotExportFormat } from "lib/graphing/plotExport";
+import {
+  DEFAULT_PARAM_CONFIG,
+  extractParametersFromExpression,
+  useExpressionParameters,
+} from "lib/mathEditor/mathParameters";
+import type { MathExprContextKind } from "lib/mathEditor/mathCatalog";
 import {
   computeLineIntegralParametric,
   computeLineIntegralPolyline,
@@ -55,6 +63,7 @@ import {
 } from "lib/graphing/plot3dGeometry";
 import {
   boundsApproxEqual,
+  clampPowerOf2Resolution3D,
   compileExplicitSurfaceExpr,
   compileParametricCurveComponent,
   compileParametricSurfaceComponent,
@@ -109,6 +118,7 @@ import {
   type PinnedPoint3D,
   type Plot3DItem,
   type Plot3DSceneData,
+  type ProjectionMode3D,
   type SurfaceColormap3D,
   type SurfaceIntegralConfig,
   type Vec3,
@@ -580,6 +590,7 @@ export default function Gpu2dPlotApp() {
   const [panelOpen, setPanelOpen] = useState(true);
   const [toolbarOpen, setToolbarOpen] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const params = useExpressionParameters();
 
   // Independent 3D plotting & complex relief state
   const [camera3d, setCamera3d] = useState<Camera3D>(DEFAULT_CAMERA_3D);
@@ -610,6 +621,8 @@ export default function Gpu2dPlotApp() {
   const [coordSystem3d, setCoordSystem3d] =
     useState<CoordSystem3D>("cartesian");
   const [axisLayout3d, setAxisLayout3d] = useState<AxisLayout3D>("cross");
+  const [projection3d, setProjection3d] =
+    useState<ProjectionMode3D>("orthographic");
   const [mode3d, setMode3d] = useState<InteractionMode3D>("orbit");
   const stableDynamicBoundsRef = useRef<Bounds3D>(DEFAULT_BOUNDS_3D);
   const meshRev3dRef = useRef(0);
@@ -858,8 +871,26 @@ export default function Gpu2dPlotApp() {
   const activeVisualizations =
     coordSystem === "polar" ? polarVisualizations : visualizations;
 
-  // Compile all visualization expressions with last-valid fallback caching
+  // Compile all visualization expressions with last-valid fallback caching & scoped parameters
   const compiled = useMemo(() => {
+    const pv = params.values;
+    const scopeKey = (expr: string, ctx: MathExprContextKind) => {
+      const names = extractParametersFromExpression(expr, ctx);
+      if (names.length === 0)
+        return {
+          scope: undefined as Record<string, number> | undefined,
+          key: expr,
+        };
+      const scope: Record<string, number> = {};
+      const parts: string[] = [];
+      for (const n of names) {
+        const v = pv[n] ?? DEFAULT_PARAM_CONFIG.value;
+        scope[n] = v;
+        parts.push(`${n}=${v}`);
+      }
+      return { scope, key: `${expr}||${parts.join(",")}` };
+    };
+
     const realMap = new Map<string, CompiledRealCache>();
     const polarMap = new Map<string, CompiledRealCache>();
     const paramMap = new Map<string, CompiledParamCache>();
@@ -868,13 +899,14 @@ export default function Gpu2dPlotApp() {
 
     for (const item of activeVisualizations) {
       if (item.kind === "function") {
+        const { scope, key } = scopeKey(item.expression, "real2d");
         const prev = realCacheRef.current.get(item.id);
-        if (prev && prev.expr === item.expression) {
+        if (prev && prev.expr === key) {
           realMap.set(item.id, prev);
         } else {
-          const res = compileRealFunction(item.expression);
+          const res = compileRealFunction(item.expression, scope);
           const entry: CompiledRealCache = {
-            expr: item.expression,
+            expr: key,
             evaluator: res.ok
               ? res.evaluator
               : item.expression.trim()
@@ -886,13 +918,14 @@ export default function Gpu2dPlotApp() {
           realMap.set(item.id, entry);
         }
       } else if (item.kind === "polar") {
+        const { scope, key } = scopeKey(item.expression, "polar2d");
         const prev = polarCacheRef.current.get(item.id);
-        if (prev && prev.expr === item.expression) {
+        if (prev && prev.expr === key) {
           polarMap.set(item.id, prev);
         } else {
-          const res = compilePolarFunction(item.expression);
+          const res = compilePolarFunction(item.expression, scope);
           const entry: CompiledRealCache = {
-            expr: item.expression,
+            expr: key,
             evaluator: res.ok
               ? res.evaluator
               : item.expression.trim()
@@ -904,20 +937,22 @@ export default function Gpu2dPlotApp() {
           polarMap.set(item.id, entry);
         }
       } else if (item.kind === "parametric") {
+        const sx = scopeKey(item.xExpr, "parametric2d");
+        const sy = scopeKey(item.yExpr, "parametric2d");
         const prev = paramCacheRef.current.get(item.id);
-        if (prev && prev.xExpr === item.xExpr && prev.yExpr === item.yExpr) {
+        if (prev && prev.xExpr === sx.key && prev.yExpr === sy.key) {
           paramMap.set(item.id, prev);
         } else {
-          const rx = compileParametricFunction(item.xExpr);
-          const ry = compileParametricFunction(item.yExpr);
+          const rx = compileParametricFunction(item.xExpr, sx.scope);
+          const ry = compileParametricFunction(item.yExpr, sy.scope);
           const error = rx.error
             ? `x(t): ${rx.error}`
             : ry.error
               ? `y(t): ${ry.error}`
               : null;
           const entry: CompiledParamCache = {
-            xExpr: item.xExpr,
-            yExpr: item.yExpr,
+            xExpr: sx.key,
+            yExpr: sy.key,
             xEval: rx.ok
               ? rx.evaluator
               : item.xExpr.trim()
@@ -935,13 +970,14 @@ export default function Gpu2dPlotApp() {
           paramMap.set(item.id, entry);
         }
       } else if (item.kind === "contour" || item.kind === "heatmap") {
+        const { scope, key } = scopeKey(item.expression, "scalar2d");
         const prev = scalarCacheRef.current.get(item.id);
-        if (prev && prev.expr === item.expression) {
+        if (prev && prev.expr === key) {
           scalarMap.set(item.id, prev);
         } else {
-          const res = compileScalarField(item.expression);
+          const res = compileScalarField(item.expression, scope);
           const entry: CompiledScalarCache = {
-            expr: item.expression,
+            expr: key,
             evaluator: res.ok
               ? res.evaluator
               : item.expression.trim()
@@ -953,20 +989,22 @@ export default function Gpu2dPlotApp() {
           scalarMap.set(item.id, entry);
         }
       } else if (item.kind === "quiver") {
+        const sp = scopeKey(item.pExpr, "scalar2d");
+        const sq = scopeKey(item.qExpr, "scalar2d");
         const prev = quiverCacheRef.current.get(item.id);
-        if (prev && prev.pExpr === item.pExpr && prev.qExpr === item.qExpr) {
+        if (prev && prev.pExpr === sp.key && prev.qExpr === sq.key) {
           quiverMap.set(item.id, prev);
         } else {
-          const rp = compileScalarField(item.pExpr);
-          const rq = compileScalarField(item.qExpr);
+          const rp = compileScalarField(item.pExpr, sp.scope);
+          const rq = compileScalarField(item.qExpr, sq.scope);
           const error = rp.error
             ? `P(x,y): ${rp.error}`
             : rq.error
               ? `Q(x,y): ${rq.error}`
               : null;
           const entry: CompiledQuiverCache = {
-            pExpr: item.pExpr,
-            qExpr: item.qExpr,
+            pExpr: sp.key,
+            qExpr: sq.key,
             pEval: rp.ok
               ? rp.evaluator
               : item.pExpr.trim()
@@ -993,7 +1031,7 @@ export default function Gpu2dPlotApp() {
     quiverCacheRef.current = quiverMap;
 
     return { realMap, polarMap, paramMap, scalarMap, quiverMap };
-  }, [activeVisualizations, coordSystem]);
+  }, [activeVisualizations, coordSystem, params.values]);
 
   const palette =
     themeMode === "dark" ? DARK_THEME_PALETTE : LIGHT_THEME_PALETTE;
@@ -1058,19 +1096,57 @@ export default function Gpu2dPlotApp() {
     return out;
   }, [polarFunctions, compiled.polarMap, angleUnit]);
 
-  const compiledComplex = useMemo(
-    () => compileComplexExpression(complexExpr),
+  const complexParamNames = useMemo(
+    () => extractParametersFromExpression(complexExpr, "complex"),
     [complexExpr],
   );
+
+  const complexParamScope = useMemo(() => {
+    if (complexParamNames.length === 0) return undefined;
+    const scope: Record<string, number> = {};
+    for (const name of complexParamNames) {
+      scope[name] = params.values[name] ?? DEFAULT_PARAM_CONFIG.value;
+    }
+    return scope;
+  }, [complexParamNames, params.values]);
+
+  const complexParamKey = useMemo(() => {
+    if (!complexParamScope) return "";
+    return complexParamNames
+      .slice()
+      .sort()
+      .map((n) => `${n}=${complexParamScope[n]}`)
+      .join(",");
+  }, [complexParamNames, complexParamScope]);
+
+  const compiledComplex = useMemo(
+    () => compileComplexExpression(complexExpr, complexParamScope),
+    [complexExpr, complexParamScope],
+  );
+
+  const compiledComplexKey = useMemo(
+    () =>
+      complexParamKey
+        ? `${compiledComplex.expression}||${complexParamKey}`
+        : compiledComplex.expression,
+    [compiledComplex.expression, complexParamKey],
+  );
+
+  const complexValidKeyRef = useRef<string>("");
 
   // Preserve last valid compiled complex expression so typing mid-formula stays smooth
   const activeCompiledComplex = useMemo(() => {
     if (compiledComplex.ok) {
       complexValidRef.current = compiledComplex;
+      complexValidKeyRef.current = compiledComplexKey;
       return compiledComplex;
     }
     return complexValidRef.current;
-  }, [compiledComplex]);
+  }, [compiledComplex, compiledComplexKey]);
+
+  const activeComplexExprKey = compiledComplex.ok
+    ? compiledComplexKey
+    : complexValidKeyRef.current;
 
   const snapHit = useMemo(() => {
     if (coordSystem === "complex") return null;
@@ -1279,9 +1355,9 @@ export default function Gpu2dPlotApp() {
   const displayCamera3d = useMemo<Camera3D>(
     () =>
       domainMode3d === "dynamic"
-        ? { ...camera3d, axisScale: axisScale3d }
-        : camera3d,
-    [camera3d, domainMode3d, axisScale3d],
+        ? { ...camera3d, axisScale: axisScale3d, projection: projection3d }
+        : { ...camera3d, projection: projection3d },
+    [camera3d, domainMode3d, axisScale3d, projection3d],
   );
 
   const latest3dRef = useRef({
@@ -1938,7 +2014,7 @@ export default function Gpu2dPlotApp() {
         labels,
         complexDomain: activeCompiledComplex
           ? {
-              exprKey: activeCompiledComplex.expression,
+              exprKey: activeComplexExprKey,
               wgslExpr: activeCompiledComplex.wgslExpr,
               glslExpr: activeCompiledComplex.glslExpr,
               config: complexRenderConfig,
@@ -2837,6 +2913,7 @@ export default function Gpu2dPlotApp() {
     intersectionItems,
     intersectionResults,
     activeCompiledComplex,
+    activeComplexExprKey,
     complexRenderConfig,
     complexFeatures,
     selectedFeatureId,
@@ -2848,8 +2925,22 @@ export default function Gpu2dPlotApp() {
     is3DViewport,
   ]);
 
-  // Compile 3D expressions and cache valid evaluators
+  // Compile 3D expressions and cache valid evaluators (with scoped dynamic parameters)
   const compiled3d = useMemo(() => {
+    const pv = params.values;
+    const scopeFor = (
+      expr: string,
+      ctx: MathExprContextKind,
+    ): Record<string, number> | undefined => {
+      const names = extractParametersFromExpression(expr, ctx);
+      if (names.length === 0) return undefined;
+      const scope: Record<string, number> = {};
+      for (const n of names) {
+        scope[n] = pv[n] ?? DEFAULT_PARAM_CONFIG.value;
+      }
+      return scope;
+    };
+
     const errors = new Map<string, string>();
     const surfaceEvals = new Map<string, (u: number, v: number) => number>();
     const paramSurfEvals = new Map<
@@ -2879,10 +2970,19 @@ export default function Gpu2dPlotApp() {
 
     for (const item of plot3dItems) {
       if (item.kind === "surface") {
+        const ctx: MathExprContextKind =
+          coordSystem3d === "cylindrical"
+            ? item.cylindricalSolveFor === "r"
+              ? "surface3d_cylindrical_r"
+              : "surface3d_cylindrical_z"
+            : coordSystem3d === "spherical"
+              ? "surface3d_spherical"
+              : "surface3d_cartesian";
         const res = compileExplicitSurfaceExpr(
           item.expression,
           coordSystem3d,
           item.cylindricalSolveFor ?? "z",
+          scopeFor(item.expression, ctx),
         );
         if (res.error || !res.fn) {
           errors.set(item.id, res.error ?? "Invalid expression");
@@ -2890,9 +2990,18 @@ export default function Gpu2dPlotApp() {
           surfaceEvals.set(item.id, res.fn);
         }
       } else if (item.kind === "parametricSurface") {
-        const c1 = compileParametricSurfaceComponent(item.comp1Expr);
-        const c2 = compileParametricSurfaceComponent(item.comp2Expr);
-        const c3 = compileParametricSurfaceComponent(item.comp3Expr);
+        const c1 = compileParametricSurfaceComponent(
+          item.comp1Expr,
+          scopeFor(item.comp1Expr, "parametric3d_surface"),
+        );
+        const c2 = compileParametricSurfaceComponent(
+          item.comp2Expr,
+          scopeFor(item.comp2Expr, "parametric3d_surface"),
+        );
+        const c3 = compileParametricSurfaceComponent(
+          item.comp3Expr,
+          scopeFor(item.comp3Expr, "parametric3d_surface"),
+        );
         const err = c1.error ?? c2.error ?? c3.error;
         if (err || !c1.fn || !c2.fn || !c3.fn) {
           errors.set(item.id, err ?? "Invalid parametric surface");
@@ -2900,9 +3009,18 @@ export default function Gpu2dPlotApp() {
           paramSurfEvals.set(item.id, { f1: c1.fn, f2: c2.fn, f3: c3.fn });
         }
       } else if (item.kind === "curve") {
-        const c1 = compileParametricCurveComponent(item.comp1Expr);
-        const c2 = compileParametricCurveComponent(item.comp2Expr);
-        const c3 = compileParametricCurveComponent(item.comp3Expr);
+        const c1 = compileParametricCurveComponent(
+          item.comp1Expr,
+          scopeFor(item.comp1Expr, "parametric3d_curve"),
+        );
+        const c2 = compileParametricCurveComponent(
+          item.comp2Expr,
+          scopeFor(item.comp2Expr, "parametric3d_curve"),
+        );
+        const c3 = compileParametricCurveComponent(
+          item.comp3Expr,
+          scopeFor(item.comp3Expr, "parametric3d_curve"),
+        );
         const err = c1.error ?? c2.error ?? c3.error;
         if (err || !c1.fn || !c2.fn || !c3.fn) {
           errors.set(item.id, err ?? "Invalid curve");
@@ -2910,9 +3028,18 @@ export default function Gpu2dPlotApp() {
           curveEvals.set(item.id, { f1: c1.fn, f2: c2.fn, f3: c3.fn });
         }
       } else if (item.kind === "quiver") {
-        const cp = compileScalarField3D(item.pExpr);
-        const cq = compileScalarField3D(item.qExpr);
-        const cr = compileScalarField3D(item.rExpr);
+        const cp = compileScalarField3D(
+          item.pExpr,
+          scopeFor(item.pExpr, "scalar3d"),
+        );
+        const cq = compileScalarField3D(
+          item.qExpr,
+          scopeFor(item.qExpr, "scalar3d"),
+        );
+        const cr = compileScalarField3D(
+          item.rExpr,
+          scopeFor(item.rExpr, "scalar3d"),
+        );
         const err = cp.error ?? cq.error ?? cr.error;
         if (err || !cp.fn || !cq.fn || !cr.fn) {
           errors.set(item.id, err ?? "Invalid vector field");
@@ -2922,7 +3049,7 @@ export default function Gpu2dPlotApp() {
       }
     }
     return { errors, surfaceEvals, paramSurfEvals, curveEvals, fieldEvals };
-  }, [plot3dItems, coordSystem3d]);
+  }, [plot3dItems, coordSystem3d, params.values]);
 
   // 3D Calculus results (memoized separately from camera)
   const calc3d = useMemo<{
@@ -2987,7 +3114,16 @@ export default function Gpu2dPlotApp() {
     // Line integral
     let lineIntResult: IntegralResult3D | null = null;
     if (lineIntConfig.enabled) {
-      const intCompiled = compileScalarField3D(lineIntConfig.integrandExpr);
+      const intScope = Object.fromEntries(
+        extractParametersFromExpression(
+          lineIntConfig.integrandExpr,
+          "scalar3d",
+        ).map((n) => [n, params.values[n] ?? DEFAULT_PARAM_CONFIG.value]),
+      );
+      const intCompiled = compileScalarField3D(
+        lineIntConfig.integrandExpr,
+        intScope,
+      );
       if (intCompiled.fn) {
         if (lineIntConfig.mode === "polyline") {
           lineIntResult = computeLineIntegralPolyline(
@@ -2996,9 +3132,24 @@ export default function Gpu2dPlotApp() {
             lineIntConfig.subdivisions,
           );
         } else {
-          const cx = compileParametricCurveComponent(lineIntConfig.xExpr);
-          const cy = compileParametricCurveComponent(lineIntConfig.yExpr);
-          const cz = compileParametricCurveComponent(lineIntConfig.zExpr);
+          const curveScope = (expr: string) =>
+            Object.fromEntries(
+              extractParametersFromExpression(expr, "parametric3d_curve").map(
+                (n) => [n, params.values[n] ?? DEFAULT_PARAM_CONFIG.value],
+              ),
+            );
+          const cx = compileParametricCurveComponent(
+            lineIntConfig.xExpr,
+            curveScope(lineIntConfig.xExpr),
+          );
+          const cy = compileParametricCurveComponent(
+            lineIntConfig.yExpr,
+            curveScope(lineIntConfig.yExpr),
+          );
+          const cz = compileParametricCurveComponent(
+            lineIntConfig.zExpr,
+            curveScope(lineIntConfig.zExpr),
+          );
           if (cx.fn && cy.fn && cz.fn) {
             lineIntResult = computeLineIntegralParametric(
               intCompiled.fn,
@@ -3028,7 +3179,16 @@ export default function Gpu2dPlotApp() {
       const target =
         allSurfs.find((s) => s.id === surfIntConfig.targetSurfaceId) ??
         allSurfs[0];
-      const intCompiled = compileScalarField3D(surfIntConfig.integrandExpr);
+      const surfScope = Object.fromEntries(
+        extractParametersFromExpression(
+          surfIntConfig.integrandExpr,
+          "scalar3d",
+        ).map((n) => [n, params.values[n] ?? DEFAULT_PARAM_CONFIG.value]),
+      );
+      const intCompiled = compileScalarField3D(
+        surfIntConfig.integrandExpr,
+        surfScope,
+      );
       if (intCompiled.fn) {
         let posFn: ((u: number, v: number) => Vec3) | null = null;
         if (target.kind === "surface") {
@@ -3165,6 +3325,7 @@ export default function Gpu2dPlotApp() {
     lineIntConfig,
     surfIntConfig,
     vecCalcConfig,
+    params.values,
   ]);
 
   // Camera octant key flips only when crossing a domain-center plane so orbiting inside an octant is zero-rebuild
@@ -3192,6 +3353,8 @@ export default function Gpu2dPlotApp() {
 
     const opaqueParts: Float32Array[] = [];
     const transParts: Float32Array[] = [];
+    const gridLineParts: Float32Array[] = [];
+    const axisLineParts: Float32Array[] = [];
     const lineParts: Float32Array[] = [];
     const contourParts: Float32Array[] = [];
     const pickableSurfaces: PickableSurface[] = [];
@@ -3233,7 +3396,9 @@ export default function Gpu2dPlotApp() {
       palette,
       octantEye,
     );
-    lineParts.push(axes.lines);
+    if (axes.gridLines.length > 0) gridLineParts.push(axes.gridLines);
+    if (axes.frameLines.length > 0) lineParts.push(axes.frameLines);
+    if (axes.axisLines.length > 0) axisLineParts.push(axes.axisLines);
     screenLabels.push(...axes.labels);
 
     const pushSeg = (
@@ -3298,10 +3463,14 @@ export default function Gpu2dPlotApp() {
     if (workspaceTab === "complex" && complexDim === "3d") {
       if (activeCompiledComplex?.evaluator) {
         const cEval = activeCompiledComplex.evaluator;
+        const clampedComplexRes = clampPowerOf2Resolution3D(
+          complex3dConfig.resolution,
+          effectiveBounds,
+        );
         const built = buildComplex3DSurfaceGeometry(
           cEval,
           complexRenderConfig,
-          complex3dConfig,
+          { ...complex3dConfig, resolution: clampedComplexRes },
           effectiveBounds,
           octantEye,
           { strictClipZ: true },
@@ -3319,7 +3488,7 @@ export default function Gpu2dPlotApp() {
         pickableSurfaces.push(built.pickable);
         if (complex3dConfig.renderStyle === "wireframe") wireframeWeight = 0.85;
         complexSurfacePayload = {
-          exprKey: complexExpr,
+          exprKey: activeComplexExprKey,
           wgslExpr: activeCompiledComplex.wgslExpr,
           glslExpr: activeCompiledComplex.glslExpr,
           config: complexRenderConfig,
@@ -3881,8 +4050,12 @@ export default function Gpu2dPlotApp() {
             divFieldFn &&
             (vecCalcConfig.targetSurfaceId === item.id ||
               (!vecCalcConfig.targetSurfaceId && item === plot3dItems[0]));
+          const clampedSurfaceRes = clampPowerOf2Resolution3D(
+            item.resolution,
+            effectiveBounds,
+          );
           const built = buildExplicitSurfaceGeometry(
-            item,
+            { ...item, resolution: clampedSurfaceRes },
             ev,
             coordSystem3d,
             effectiveBounds,
@@ -4180,9 +4353,24 @@ export default function Gpu2dPlotApp() {
             });
           });
         } else {
-          const cx = compileParametricCurveComponent(lineIntConfig.xExpr);
-          const cy = compileParametricCurveComponent(lineIntConfig.yExpr);
-          const cz = compileParametricCurveComponent(lineIntConfig.zExpr);
+          const curveScope = (expr: string) =>
+            Object.fromEntries(
+              extractParametersFromExpression(expr, "parametric3d_curve").map(
+                (n) => [n, params.values[n] ?? DEFAULT_PARAM_CONFIG.value],
+              ),
+            );
+          const cx = compileParametricCurveComponent(
+            lineIntConfig.xExpr,
+            curveScope(lineIntConfig.xExpr),
+          );
+          const cy = compileParametricCurveComponent(
+            lineIntConfig.yExpr,
+            curveScope(lineIntConfig.yExpr),
+          );
+          const cz = compileParametricCurveComponent(
+            lineIntConfig.zExpr,
+            curveScope(lineIntConfig.zExpr),
+          );
           if (cx.fn && cy.fn && cz.fn) {
             const N = 80;
             let prev: Vec3 | null = null;
@@ -4375,7 +4563,9 @@ export default function Gpu2dPlotApp() {
         meshes: {
           opaqueVertices: concatFloat32(opaqueParts),
           translucentVertices: concatFloat32(transParts),
+          gridLineVertices: concatFloat32(gridLineParts),
           lineVertices: concatFloat32(lineParts),
+          axisLineVertices: concatFloat32(axisLineParts),
           contourLineVertices: concatFloat32(contourParts),
           meshRevision: meshRev3dRef.current,
           useTranslucentDepthPrepass:
@@ -4398,6 +4588,7 @@ export default function Gpu2dPlotApp() {
     complexDim,
     complexExpr,
     activeCompiledComplex,
+    activeComplexExprKey,
     complexRenderConfig,
     complex3dConfig,
     complexFeatures,
@@ -4421,6 +4612,7 @@ export default function Gpu2dPlotApp() {
     calc3d.diffProbe,
     calc3d.criticalPoints,
     lineIntConfig,
+    params.values,
     surfIntConfig,
     vecCalcConfig,
     pins3d,
@@ -4436,26 +4628,128 @@ export default function Gpu2dPlotApp() {
     const plot = plotRef.current;
     if (!plot) return;
 
-    const markers = hoverHit3d
-      ? [
+    const showInspectProjections = mode3d === "inspect" && Boolean(hoverHit3d);
+    let inspectLineVertices: Float32Array | undefined;
+    let markers = scene3dContent.sceneBase.screenMarkers;
+
+    if (hoverHit3d) {
+      const p = hoverHit3d.world;
+      const hoverMarker = {
+        world: p,
+        radius: 5.5,
+        fill: [1, 0.72, 0.14, 1] as [number, number, number, number],
+        stroke: [0.08, 0.08, 0.1, 0.95] as [number, number, number, number],
+        strokeWidth: 1.5,
+        shape: 0 as const,
+      };
+      if (showInspectProjections) {
+        const { eye } = getCameraBasis(displayCamera3d);
+        const walls = selectBackWalls3D(effectiveBounds3d, eye);
+        const xyProj: Vec3 = { x: p.x, y: p.y, z: walls.zWall };
+        const xzProj: Vec3 = { x: p.x, y: walls.yWall, z: p.z };
+        const zyProj: Vec3 = { x: walls.xWall, y: p.y, z: p.z };
+        const cXY: [number, number, number, number] = [0.22, 0.48, 0.96, 0.88];
+        const cXZ: [number, number, number, number] = [0.06, 0.67, 0.45, 0.88];
+        const cZY: [number, number, number, number] = [0.88, 0.24, 0.26, 0.88];
+        inspectLineVertices = new Float32Array([
+          // Projection onto XY plane (along Z)
+          p.x,
+          p.y,
+          p.z,
+          cXY[0],
+          cXY[1],
+          cXY[2],
+          cXY[3],
+          xyProj.x,
+          xyProj.y,
+          xyProj.z,
+          cXY[0],
+          cXY[1],
+          cXY[2],
+          cXY[3],
+          // Projection onto XZ plane (along Y)
+          p.x,
+          p.y,
+          p.z,
+          cXZ[0],
+          cXZ[1],
+          cXZ[2],
+          cXZ[3],
+          xzProj.x,
+          xzProj.y,
+          xzProj.z,
+          cXZ[0],
+          cXZ[1],
+          cXZ[2],
+          cXZ[3],
+          // Projection onto ZY plane (along X)
+          p.x,
+          p.y,
+          p.z,
+          cZY[0],
+          cZY[1],
+          cZY[2],
+          cZY[3],
+          zyProj.x,
+          zyProj.y,
+          zyProj.z,
+          cZY[0],
+          cZY[1],
+          cZY[2],
+          cZY[3],
+        ]);
+        const dotStroke: [number, number, number, number] = [
+          0.08, 0.08, 0.1, 0.85,
+        ];
+        markers = [
           ...scene3dContent.sceneBase.screenMarkers,
           {
-            world: hoverHit3d.world,
-            radius: 5.5,
-            fill: [1, 0.72, 0.14, 1] as [number, number, number, number],
-            stroke: [0.08, 0.08, 0.1, 0.95] as [number, number, number, number],
-            strokeWidth: 1.5,
+            world: xyProj,
+            radius: 3.6,
+            fill: cXY,
+            stroke: dotStroke,
+            strokeWidth: 1,
             shape: 0 as const,
           },
-        ]
-      : scene3dContent.sceneBase.screenMarkers;
+          {
+            world: xzProj,
+            radius: 3.6,
+            fill: cXZ,
+            stroke: dotStroke,
+            strokeWidth: 1,
+            shape: 0 as const,
+          },
+          {
+            world: zyProj,
+            radius: 3.6,
+            fill: cZY,
+            stroke: dotStroke,
+            strokeWidth: 1,
+            shape: 0 as const,
+          },
+          hoverMarker,
+        ];
+      } else {
+        markers = [...scene3dContent.sceneBase.screenMarkers, hoverMarker];
+      }
+    }
 
     plot.render3DScene({
       ...scene3dContent.sceneBase,
       camera: displayCamera3d,
+      meshes: inspectLineVertices
+        ? { ...scene3dContent.sceneBase.meshes, inspectLineVertices }
+        : scene3dContent.sceneBase.meshes,
       screenMarkers: markers,
     });
-  }, [is3DViewport, scene3dContent, displayCamera3d, hoverHit3d]);
+  }, [
+    is3DViewport,
+    scene3dContent,
+    displayCamera3d,
+    hoverHit3d,
+    mode3d,
+    effectiveBounds3d,
+  ]);
 
   // Pointer hit-testing for existing draggable handles (works in ANY mode)
   const hitTestHandle = useCallback(
@@ -6730,745 +7024,832 @@ export default function Gpu2dPlotApp() {
   );
 
   return (
-    <PlotWorkspaceShell
-      title="GPU Plotter"
-      subtitle={workspaceSubtitle}
-      panelOpen={panelOpen}
-      onTogglePanel={() => setPanelOpen((v) => !v)}
-      toolbarOpen={toolbarOpen}
-      onToggleToolbar={() => setToolbarOpen((v) => !v)}
-      viewportHint={viewportHint}
-      toolbar={
-        <PlotTopToolbar
-          panelOpen={panelOpen}
-          onTogglePanel={() => setPanelOpen((v) => !v)}
-          onToggleToolbar={() => setToolbarOpen(false)}
-          leadingSlot={
-            <PlotSegmented<WorkspaceTab>
-              ariaLabel="Workspace mode"
-              value={workspaceTab}
-              onChange={handleWorkspaceTabChange}
-              size="xs"
-              variant="solid"
-              fullWidth={false}
-              options={[
-                { value: "2d", label: "2D" },
-                { value: "3d", label: "3D" },
-                { value: "complex", label: "Complex" },
-              ]}
-            />
-          }
-          subSelectorSlot={
-            workspaceTab === "2d" ? (
-              <PlotSegmented<"cartesian" | "polar">
-                ariaLabel="2D coordinate system"
-                value={coordSystem === "polar" ? "polar" : "cartesian"}
-                onChange={(next) => handleCoordSystemChange(next)}
+    <MathKeyboardProvider>
+      <PlotWorkspaceShell
+        title="GPU Plotter"
+        subtitle={workspaceSubtitle}
+        panelOpen={panelOpen}
+        onTogglePanel={() => setPanelOpen((v) => !v)}
+        toolbarOpen={toolbarOpen}
+        onToggleToolbar={() => setToolbarOpen((v) => !v)}
+        viewportHint={viewportHint}
+        toolbar={
+          <PlotTopToolbar
+            panelOpen={panelOpen}
+            onTogglePanel={() => setPanelOpen((v) => !v)}
+            onToggleToolbar={() => setToolbarOpen(false)}
+            leadingSlot={
+              <PlotSegmented<WorkspaceTab>
+                ariaLabel="Workspace mode"
+                value={workspaceTab}
+                onChange={handleWorkspaceTabChange}
                 size="xs"
-                variant="subtle"
+                variant="solid"
                 fullWidth={false}
                 options={[
-                  { value: "cartesian", label: "Cartesian" },
-                  { value: "polar", label: "Polar" },
+                  { value: "2d", label: "2D" },
+                  { value: "3d", label: "3D" },
+                  { value: "complex", label: "Complex" },
                 ]}
               />
-            ) : workspaceTab === "complex" ? (
-              <PlotSegmented<ComplexDimension>
-                ariaLabel="Complex dimension"
-                value={complexDim}
-                onChange={(next) => {
-                  setComplexDim(next);
-                  setHoverHit3d(null);
-                  if (next === "3d") setMode3d("orbit");
-                }}
-                size="xs"
-                variant="subtle"
-                fullWidth={false}
-                options={[
-                  { value: "2d", label: "2D Plane" },
-                  { value: "3d", label: "3D Relief" },
-                ]}
-              />
-            ) : (
-              <PlotSegmented<CoordSystem3D>
-                ariaLabel="3D coordinate system"
-                value={coordSystem3d}
-                onChange={setCoordSystem3d}
-                size="xs"
-                variant="subtle"
-                fullWidth={false}
-                options={[
-                  { value: "cartesian", label: "Cartesian" },
-                  { value: "cylindrical", label: "Cylindrical" },
-                  { value: "spherical", label: "Spherical" },
-                ]}
-              />
-            )
-          }
-          modeOptions={toolbarModes}
-          activeMode={is3DViewport ? mode3d : mode}
-          onModeChange={(next) =>
-            is3DViewport
-              ? setMode3d(next as InteractionMode3D)
-              : handleModeChange(next as InteractionMode)
-          }
-          axisLayout={
-            showAxisToggle
-              ? is3DViewport
-                ? axisLayout3d
-                : axisLayout
-              : undefined
-          }
-          onAxisLayoutChange={
-            showAxisToggle
-              ? (layout) =>
-                  is3DViewport ? setAxisLayout3d(layout) : setAxisLayout(layout)
-              : undefined
-          }
-          angleUnit={showAngleToggle ? angleUnit : undefined}
-          onAngleUnitChange={
-            showAngleToggle ? handleAngleUnitChange : undefined
-          }
-          showCrosshair={!is3DViewport ? showCrosshair : undefined}
-          onToggleCrosshair={
-            !is3DViewport ? () => setShowCrosshair((v) => !v) : undefined
-          }
-          snappingEnabled={
-            !is3DViewport && workspaceTab === "2d"
-              ? snapping.enabled
-              : undefined
-          }
-          onToggleSnapping={
-            !is3DViewport && workspaceTab === "2d"
-              ? () =>
-                  setSnapping((prev) => ({
-                    ...prev,
-                    enabled: !prev.enabled,
-                  }))
-              : undefined
-          }
-          showLegend={showColormapLegend}
-          onToggleLegend={() => setShowColormapLegend((v) => !v)}
-          onResetView={handleResetView}
-          onExport={handleExport}
-        />
-      }
-      sidebar={
-        workspaceTab === "3d" ? (
-          <Plot3dControlsPanel
-            coordSystem3d={coordSystem3d}
-            angleUnit={angleUnit}
-            domainMode={domainMode3d}
-            bounds={bounds3d}
-            activeBounds={activeBounds3d}
-            items={plot3dItems}
-            selectedItemId={selectedPlot3dId}
-            itemErrors={compiled3d.errors}
-            diffConfig={diffConfig}
-            diffProbe={calc3d.diffProbe}
-            criticalPoints={calc3d.criticalPoints}
-            lineIntConfig={lineIntConfig}
-            lineIntResult={calc3d.lineIntResult}
-            surfIntConfig={surfIntConfig}
-            surfIntResult={calc3d.surfIntResult}
-            vecCalcConfig={vecCalcConfig}
-            fluxResult={calc3d.fluxResult}
-            divergenceProbe={calc3d.divergenceProbe}
-            pins={pins3d}
-            onChangeDomainMode={setDomainMode3d}
-            onUpdateBounds={(patch) =>
-              setBounds3d((prev) => ({ ...prev, ...patch }))
             }
-            onSelectItem={setSelectedPlot3dId}
-            onAddItem={(kind) => {
-              const id = nextId("p3i", idCounterRef);
-              setPlot3dItems((prev) => {
-                const idx = prev.length + 1;
-                const color =
-                  DEFAULT_CURVE_COLORS[idx % DEFAULT_CURVE_COLORS.length];
-                let item: Plot3DItem;
-                if (kind === "surface") {
-                  item = {
-                    id,
-                    kind: "surface",
-                    name: `S${idx}`,
-                    expression:
-                      coordSystem3d === "cylindrical"
-                        ? "0.6 * r"
-                        : coordSystem3d === "spherical"
-                          ? "2.0"
-                          : "0.2 * (x^2 - y^2)",
-                    cylindricalSolveFor: "z",
-                    uMin:
-                      coordSystem3d === "cylindrical"
-                        ? 0
-                        : coordSystem3d === "spherical"
+            subSelectorSlot={
+              workspaceTab === "2d" ? (
+                <PlotSegmented<"cartesian" | "polar">
+                  ariaLabel="2D coordinate system"
+                  value={coordSystem === "polar" ? "polar" : "cartesian"}
+                  onChange={(next) => handleCoordSystemChange(next)}
+                  size="xs"
+                  variant="subtle"
+                  fullWidth={false}
+                  options={[
+                    { value: "cartesian", label: "Cartesian" },
+                    { value: "polar", label: "Polar" },
+                  ]}
+                />
+              ) : workspaceTab === "complex" ? (
+                <PlotSegmented<ComplexDimension>
+                  ariaLabel="Complex dimension"
+                  value={complexDim}
+                  onChange={(next) => {
+                    setComplexDim(next);
+                    setHoverHit3d(null);
+                    if (next === "3d") setMode3d("orbit");
+                  }}
+                  size="xs"
+                  variant="subtle"
+                  fullWidth={false}
+                  options={[
+                    { value: "2d", label: "2D Plane" },
+                    { value: "3d", label: "3D Relief" },
+                  ]}
+                />
+              ) : (
+                <PlotSegmented<CoordSystem3D>
+                  ariaLabel="3D coordinate system"
+                  value={coordSystem3d}
+                  onChange={setCoordSystem3d}
+                  size="xs"
+                  variant="subtle"
+                  fullWidth={false}
+                  options={[
+                    { value: "cartesian", label: "Cartesian" },
+                    { value: "cylindrical", label: "Cylindrical" },
+                    { value: "spherical", label: "Spherical" },
+                  ]}
+                />
+              )
+            }
+            modeOptions={toolbarModes}
+            activeMode={is3DViewport ? mode3d : mode}
+            onModeChange={(next) =>
+              is3DViewport
+                ? setMode3d(next as InteractionMode3D)
+                : handleModeChange(next as InteractionMode)
+            }
+            axisLayout={
+              showAxisToggle
+                ? is3DViewport
+                  ? axisLayout3d
+                  : axisLayout
+                : undefined
+            }
+            onAxisLayoutChange={
+              showAxisToggle
+                ? (layout) =>
+                    is3DViewport
+                      ? setAxisLayout3d(layout)
+                      : setAxisLayout(layout)
+                : undefined
+            }
+            projectionMode={is3DViewport ? projection3d : undefined}
+            onProjectionModeChange={is3DViewport ? setProjection3d : undefined}
+            angleUnit={showAngleToggle ? angleUnit : undefined}
+            onAngleUnitChange={
+              showAngleToggle ? handleAngleUnitChange : undefined
+            }
+            showCrosshair={!is3DViewport ? showCrosshair : undefined}
+            onToggleCrosshair={
+              !is3DViewport ? () => setShowCrosshair((v) => !v) : undefined
+            }
+            snappingEnabled={
+              !is3DViewport && workspaceTab === "2d"
+                ? snapping.enabled
+                : undefined
+            }
+            onToggleSnapping={
+              !is3DViewport && workspaceTab === "2d"
+                ? () =>
+                    setSnapping((prev) => ({
+                      ...prev,
+                      enabled: !prev.enabled,
+                    }))
+                : undefined
+            }
+            showLegend={showColormapLegend}
+            onToggleLegend={() => setShowColormapLegend((v) => !v)}
+            onResetView={handleResetView}
+            onExport={handleExport}
+          />
+        }
+        sidebar={
+          workspaceTab === "3d" ? (
+            <Plot3dControlsPanel
+              coordSystem3d={coordSystem3d}
+              angleUnit={angleUnit}
+              domainMode={domainMode3d}
+              bounds={bounds3d}
+              activeBounds={activeBounds3d}
+              items={plot3dItems}
+              selectedItemId={selectedPlot3dId}
+              itemErrors={compiled3d.errors}
+              diffConfig={diffConfig}
+              diffProbe={calc3d.diffProbe}
+              criticalPoints={calc3d.criticalPoints}
+              lineIntConfig={lineIntConfig}
+              lineIntResult={calc3d.lineIntResult}
+              surfIntConfig={surfIntConfig}
+              surfIntResult={calc3d.surfIntResult}
+              vecCalcConfig={vecCalcConfig}
+              fluxResult={calc3d.fluxResult}
+              divergenceProbe={calc3d.divergenceProbe}
+              pins={pins3d}
+              onChangeDomainMode={setDomainMode3d}
+              onUpdateBounds={(patch) =>
+                setBounds3d((prev) => ({ ...prev, ...patch }))
+              }
+              onSelectItem={setSelectedPlot3dId}
+              onAddItem={(kind) => {
+                const id = nextId("p3i", idCounterRef);
+                setPlot3dItems((prev) => {
+                  const idx = prev.length + 1;
+                  const color =
+                    DEFAULT_CURVE_COLORS[idx % DEFAULT_CURVE_COLORS.length];
+                  let item: Plot3DItem;
+                  if (kind === "surface") {
+                    item = {
+                      id,
+                      kind: "surface",
+                      name: `S${idx}`,
+                      expression:
+                        coordSystem3d === "cylindrical"
+                          ? "0.6 * r"
+                          : coordSystem3d === "spherical"
+                            ? "2.0"
+                            : "0.2 * (x^2 - y^2)",
+                      cylindricalSolveFor: "z",
+                      uMin:
+                        coordSystem3d === "cylindrical"
                           ? 0
-                          : -3.5,
-                    uMax:
-                      coordSystem3d === "cylindrical"
-                        ? 3.5
-                        : coordSystem3d === "spherical"
+                          : coordSystem3d === "spherical"
+                            ? 0
+                            : -3.5,
+                      uMax:
+                        coordSystem3d === "cylindrical"
+                          ? 3.5
+                          : coordSystem3d === "spherical"
+                            ? Math.PI * 2
+                            : 3.5,
+                      vMin:
+                        coordSystem3d === "cylindrical"
+                          ? 0
+                          : coordSystem3d === "spherical"
+                            ? 0.05
+                            : -3.5,
+                      vMax:
+                        coordSystem3d === "cylindrical"
                           ? Math.PI * 2
-                          : 3.5,
-                    vMin:
-                      coordSystem3d === "cylindrical"
-                        ? 0
-                        : coordSystem3d === "spherical"
-                          ? 0.05
-                          : -3.5,
-                    vMax:
-                      coordSystem3d === "cylindrical"
-                        ? Math.PI * 2
-                        : coordSystem3d === "spherical"
-                          ? Math.PI - 0.05
-                          : 3.5,
-                    resolution: 48,
-                    renderStyle: "colormap",
-                    colormap: "plasma",
-                    color,
-                    opacity: 0.9,
-                    surfaceContours: {
-                      enabled: false,
-                      interval: 0.5,
-                      color: "#0f172a",
-                      width: 1.2,
-                      useColormap: false,
+                          : coordSystem3d === "spherical"
+                            ? Math.PI - 0.05
+                            : 3.5,
+                      resolution: 64,
+                      renderStyle: "colormap",
+                      colormap: "plasma",
+                      color,
+                      opacity: 0.9,
+                      surfaceContours: {
+                        enabled: false,
+                        interval: 0.5,
+                        color: "#0f172a",
+                        width: 1.2,
+                        useColormap: false,
+                        colormap: "plasma",
+                        reverseColormap: false,
+                      },
+                      projectedContours: {
+                        xy: false,
+                        xz: false,
+                        yz: false,
+                        interval: 0.5,
+                        color,
+                        width: 1.1,
+                        useColormap: false,
+                        colormap: "plasma",
+                        reverseColormap: false,
+                      },
+                      visible: true,
+                    };
+                  } else if (kind === "parametricSurface") {
+                    item = {
+                      id,
+                      kind: "parametricSurface",
+                      name: `P${idx}`,
+                      comp1Expr: "(2 + 0.65 * cos(v)) * cos(u)",
+                      comp2Expr: "(2 + 0.65 * cos(v)) * sin(u)",
+                      comp3Expr: "0.65 * sin(v)",
+                      uMin: 0,
+                      uMax: Math.PI * 2,
+                      vMin: 0,
+                      vMax: Math.PI * 2,
+                      uSteps: 44,
+                      vSteps: 28,
+                      renderStyle: "colormap",
+                      colormap: "turbo",
+                      color,
+                      opacity: 0.9,
+                      surfaceContours: {
+                        enabled: false,
+                        interval: 0.4,
+                        color: "#0f172a",
+                        width: 1.1,
+                        useColormap: false,
+                        colormap: "turbo",
+                        reverseColormap: false,
+                      },
+                      projectedContours: {
+                        xy: false,
+                        xz: false,
+                        yz: false,
+                        interval: 0.4,
+                        color,
+                        width: 1.0,
+                        useColormap: false,
+                        colormap: "turbo",
+                        reverseColormap: false,
+                      },
+                      flipNormal: false,
+                      visible: true,
+                    };
+                  } else if (kind === "curve") {
+                    item = {
+                      id,
+                      kind: "curve",
+                      name: `C${idx}`,
+                      comp1Expr: "2.2 * cos(t)",
+                      comp2Expr: "2.2 * sin(t)",
+                      comp3Expr: "0.35 * t - 1.1",
+                      tMin: 0,
+                      tMax: Math.PI * 2,
+                      samples: 220,
+                      color,
+                      lineWidth: 2,
+                      visible: true,
+                    };
+                  } else {
+                    item = {
+                      id,
+                      kind: "quiver",
+                      name: `F${idx}`,
+                      pExpr: "-y",
+                      qExpr: "x",
+                      rExpr: "0.4 * z",
+                      density: 5,
+                      scale: 0.85,
+                      colorByMagnitude: true,
+                      showDivergenceColors: false,
                       colormap: "plasma",
                       reverseColormap: false,
-                    },
-                    projectedContours: {
-                      xy: false,
-                      xz: false,
-                      yz: false,
-                      interval: 0.5,
                       color,
-                      width: 1.1,
-                      useColormap: false,
-                      colormap: "plasma",
-                      reverseColormap: false,
-                    },
-                    visible: true,
-                  };
-                } else if (kind === "parametricSurface") {
-                  item = {
-                    id,
-                    kind: "parametricSurface",
-                    name: `P${idx}`,
-                    comp1Expr: "(2 + 0.65 * cos(v)) * cos(u)",
-                    comp2Expr: "(2 + 0.65 * cos(v)) * sin(u)",
-                    comp3Expr: "0.65 * sin(v)",
-                    uMin: 0,
-                    uMax: Math.PI * 2,
-                    vMin: 0,
-                    vMax: Math.PI * 2,
-                    uSteps: 44,
-                    vSteps: 28,
-                    renderStyle: "colormap",
-                    colormap: "turbo",
-                    color,
-                    opacity: 0.9,
-                    surfaceContours: {
-                      enabled: false,
-                      interval: 0.4,
-                      color: "#0f172a",
-                      width: 1.1,
-                      useColormap: false,
-                      colormap: "turbo",
-                      reverseColormap: false,
-                    },
-                    projectedContours: {
-                      xy: false,
-                      xz: false,
-                      yz: false,
-                      interval: 0.4,
-                      color,
-                      width: 1.0,
-                      useColormap: false,
-                      colormap: "turbo",
-                      reverseColormap: false,
-                    },
-                    flipNormal: false,
-                    visible: true,
-                  };
-                } else if (kind === "curve") {
-                  item = {
-                    id,
-                    kind: "curve",
-                    name: `C${idx}`,
-                    comp1Expr: "2.2 * cos(t)",
-                    comp2Expr: "2.2 * sin(t)",
-                    comp3Expr: "0.35 * t - 1.1",
-                    tMin: 0,
-                    tMax: Math.PI * 2,
-                    samples: 220,
-                    color,
-                    lineWidth: 2,
-                    visible: true,
-                  };
-                } else {
-                  item = {
-                    id,
-                    kind: "quiver",
-                    name: `F${idx}`,
-                    pExpr: "-y",
-                    qExpr: "x",
-                    rExpr: "0.4 * z",
-                    density: 5,
-                    scale: 0.85,
-                    colorByMagnitude: true,
-                    showDivergenceColors: false,
-                    colormap: "plasma",
-                    reverseColormap: false,
-                    color,
-                    visible: true,
-                  };
-                }
-                return [...prev, item];
-              });
-              setSelectedPlot3dId(id);
-            }}
-            onUpdateItem={(id, patch) =>
-              setPlot3dItems((prev) =>
-                prev.map((it) =>
-                  it.id === id ? ({ ...it, ...patch } as Plot3DItem) : it,
-                ),
-              )
-            }
-            onRemoveItem={(id) => {
-              setPlot3dItems((prev) => prev.filter((it) => it.id !== id));
-              if (selectedPlot3dId === id) setSelectedPlot3dId(null);
-            }}
-            onUpdateDiffConfig={(patch) =>
-              setDiffConfig((prev) => ({ ...prev, ...patch }))
-            }
-            onUpdateLineIntConfig={(patch) =>
-              setLineIntConfig((prev) => ({ ...prev, ...patch }))
-            }
-            onAddLineVertex={() =>
-              setLineIntConfig((prev) => {
-                const last = prev.vertices[prev.vertices.length - 1] ?? {
-                  x: 0,
-                  y: 0,
-                  z: 0,
-                };
-                return {
-                  ...prev,
-                  vertices: [
-                    ...prev.vertices,
-                    { x: last.x + 0.6, y: last.y + 0.4, z: last.z },
-                  ],
-                };
-              })
-            }
-            onRemoveLineVertex={(idx) =>
-              setLineIntConfig((prev) => ({
-                ...prev,
-                vertices:
-                  prev.vertices.length > 2
-                    ? prev.vertices.filter((_, i) => i !== idx)
-                    : prev.vertices,
-              }))
-            }
-            onUpdateLineVertex={(idx, axis, val) =>
-              setLineIntConfig((prev) => ({
-                ...prev,
-                vertices: prev.vertices.map((v, i) =>
-                  i === idx ? { ...v, [axis]: val } : v,
-                ),
-              }))
-            }
-            onUpdateSurfIntConfig={(patch) =>
-              setSurfIntConfig((prev) => ({ ...prev, ...patch }))
-            }
-            onUpdateVecCalcConfig={(patch) =>
-              setVecCalcConfig((prev) => ({ ...prev, ...patch }))
-            }
-            onRemovePin={(id) =>
-              setPins3d((prev) => prev.filter((p) => p.id !== id))
-            }
-            onClearPins={() => setPins3d([])}
-          />
-        ) : workspaceTab === "complex" ? (
-          <ComplexControlsPanel
-            complexDim={complexDim}
-            complex3dConfig={complex3dConfig}
-            onUpdateComplex3d={(patch) =>
-              setComplex3dConfig((prev) => ({ ...prev, ...patch }))
-            }
-            domainMode3d={domainMode3d}
-            bounds3d={bounds3d}
-            activeBounds3d={activeBounds3d}
-            onChangeDomainMode3d={setDomainMode3d}
-            onUpdateBounds3d={(patch) =>
-              setBounds3d((prev) => ({ ...prev, ...patch }))
-            }
-            expression={complexExpr}
-            compiled={compiledComplex}
-            activeEvaluator={activeCompiledComplex?.evaluator ?? null}
-            angleUnit={angleUnit}
-            renderConfig={complexRenderConfig}
-            featureConfig={complexFeatureConfig}
-            features={complexFeatures}
-            selectedFeatureId={selectedFeatureId}
-            inspectionConfig={complexInspectionConfig}
-            pins={complexPins}
-            contours={complexContours}
-            selectedContourId={selectedContourId}
-            contourTool={contourTool}
-            hasDraftVertices={contourDraftVertices.length > 0}
-            integrationConfig={complexIntegrationConfig}
-            contourResults={contourResults}
-            onExpressionChange={setComplexExpr}
-            onUpdateRender={(patch) =>
-              setComplexRenderConfig((prev) => ({ ...prev, ...patch }))
-            }
-            onUpdateFeatureConfig={(patch) =>
-              setComplexFeatureConfig((prev) => ({ ...prev, ...patch }))
-            }
-            onSelectFeature={setSelectedFeatureId}
-            onUpdateInspectionConfig={(patch) =>
-              setComplexInspectionConfig((prev) => ({ ...prev, ...patch }))
-            }
-            onRemovePin={(id) =>
-              setComplexPins((prev) => prev.filter((p) => p.id !== id))
-            }
-            onClearPins={() => setComplexPins([])}
-            onSetContourTool={(t) => {
-              setContourTool(t);
-              setContourDraftVertices([]);
-              setContourDraftCircleCenter(null);
-            }}
-            onFinishContourDraft={finishContourDraft}
-            onCancelContourDraft={() => {
-              setContourDraftVertices([]);
-              setContourDraftCircleCenter(null);
-            }}
-            onAddQuickContour={addQuickComplexContour}
-            onSelectContour={setSelectedContourId}
-            onUpdateContour={(id, patch) =>
-              setComplexContours((prev) =>
-                prev.map((c) => (c.id === id ? { ...c, ...patch } : c)),
-              )
-            }
-            onReverseContour={(id) =>
-              setComplexContours((prev) =>
-                prev.map((c) => (c.id === id ? reverseContour(c) : c)),
-              )
-            }
-            onDuplicateContour={(id) => {
-              setComplexContours((prev) => {
-                const src = prev.find((c) => c.id === id);
-                if (!src) return prev;
-                const copy = translateContour(
-                  {
-                    ...src,
-                    id: nextId("cc", idCounterRef),
-                    name: `${src.name} copy`,
-                    color:
-                      DEFAULT_CURVE_COLORS[
-                        prev.length % DEFAULT_CURVE_COLORS.length
-                      ],
-                  },
-                  { re: 0.35, im: 0.35 },
-                );
-                setSelectedContourId(copy.id);
-                return [...prev, copy];
-              });
-            }}
-            onRemoveContour={(id) => {
-              setComplexContours((prev) => prev.filter((c) => c.id !== id));
-              if (selectedContourId === id) setSelectedContourId(null);
-            }}
-            onRemoveContourVertex={(id, index) =>
-              setComplexContours((prev) =>
-                prev.map((c) =>
-                  c.id === id ? removeContourVertex(c, index) : c,
-                ),
-              )
-            }
-            onUpdateIntegrationConfig={(patch) =>
-              setComplexIntegrationConfig((prev) => ({ ...prev, ...patch }))
-            }
-            onEnterContourMode={() => {
-              if (complexDim === "3d") {
-                setMode3d("edit");
-              } else {
-                setMode("contour");
-              }
-            }}
-          />
-        ) : coordSystem === "polar" ? (
-          <>
-            <PlotDisplaySettingsSection
-              title="Display & Snapping"
-              defaultOpen={true}
-              showColormapLegend={showColormapLegend}
-              onToggleColormapLegend={setShowColormapLegend}
-              colormapLegendCount={fieldSceneData.colormapLegends.length}
-              showCrosshair={showCrosshair}
-              onToggleCrosshair={setShowCrosshair}
-              snapping={snapping}
-              onChangeSnapping={(patch) =>
-                setSnapping((prev) => ({ ...prev, ...patch }))
-              }
-              showSnapCoordsToggle={true}
-              onExport={handleExport}
-            />
-            <PolarControlsPanel
-              angleUnit={angleUnit}
-              visualizations={polarVisualizations}
-              polarFunctions={polarFunctions}
-              tangents={polarTangents}
-              integrals={polarIntegrals}
-              visibleHeatmapIds={visibleHeatmapIds}
-              polarCompiledMap={compiled.polarMap}
-              paramCompiledMap={compiled.paramMap}
-              scalarCompiledMap={compiled.scalarMap}
-              quiverCompiledMap={compiled.quiverMap}
-              tangentResults={polarTangentResults}
-              integralResults={polarIntegralResults}
-              onAddVis={addPolarVis}
-              onUpdateVis={updatePolarVis}
-              onRemoveVis={removePolarVis}
-              onAddTangent={addPolarTangentForFn}
-              onUpdateTangent={(id, patch) =>
-                setPolarTangents((prev) =>
-                  prev.map((t) => (t.id === id ? { ...t, ...patch } : t)),
-                )
-              }
-              onRemoveTangent={(id) =>
-                setPolarTangents((prev) => prev.filter((t) => t.id !== id))
-              }
-              onAddIntegral={addPolarIntegralForFn}
-              onUpdateIntegral={(id, patch) =>
-                setPolarIntegrals((prev) =>
-                  prev.map((i) => (i.id === id ? { ...i, ...patch } : i)),
-                )
-              }
-              onRemoveIntegral={(id) =>
-                setPolarIntegrals((prev) => prev.filter((i) => i.id !== id))
-              }
-              supportsColormapRamps={true}
-              legendById={legendById}
-            />
-          </>
-        ) : (
-          <>
-            <PlotDisplaySettingsSection
-              title="Display & Snapping"
-              defaultOpen={true}
-              axisLayout={axisLayout}
-              onAxisLayoutChange={setAxisLayout}
-              showColormapLegend={showColormapLegend}
-              onToggleColormapLegend={setShowColormapLegend}
-              colormapLegendCount={fieldSceneData.colormapLegends.length}
-              showCrosshair={showCrosshair}
-              onToggleCrosshair={setShowCrosshair}
-              snapping={snapping}
-              onChangeSnapping={(patch) =>
-                setSnapping((prev) => ({ ...prev, ...patch }))
-              }
-              showSnapCoordsToggle={true}
-              onExport={handleExport}
-            />
-
-            <PlotExpressionsSection
-              title="Expressions"
-              coordMode="cartesian"
-              angleUnit={angleUnit}
-              items={visualizations}
-              realCompiledMap={compiled.realMap}
-              polarCompiledMap={compiled.polarMap}
-              paramCompiledMap={compiled.paramMap}
-              scalarCompiledMap={compiled.scalarMap}
-              quiverCompiledMap={compiled.quiverMap}
-              expandedIds={expandedIds}
-              onToggleExpanded={toggleExpanded}
-              onAddItem={addVisualization}
+                      visible: true,
+                    };
+                  }
+                  return [...prev, item];
+                });
+                setSelectedPlot3dId(id);
+              }}
               onUpdateItem={(id, patch) =>
-                updateVis(id, patch as Partial<VisualizationItem>)
+                setPlot3dItems((prev) =>
+                  prev.map((it) =>
+                    it.id === id ? ({ ...it, ...patch } as Plot3DItem) : it,
+                  ),
+                )
               }
-              onRemoveItem={removeVis}
-              onAddTangent={addTangentForFn}
-              onAddIntegral={addIntegralForFn}
-              visibleHeatmapIds={visibleHeatmapIds}
-              supportsHeatmap={true}
-              supportsColormapRamps={true}
-              legendById={legendById}
+              onRemoveItem={(id) => {
+                setPlot3dItems((prev) => prev.filter((it) => it.id !== id));
+                if (selectedPlot3dId === id) setSelectedPlot3dId(null);
+              }}
+              onUpdateDiffConfig={(patch) =>
+                setDiffConfig((prev) => ({ ...prev, ...patch }))
+              }
+              onUpdateLineIntConfig={(patch) =>
+                setLineIntConfig((prev) => ({ ...prev, ...patch }))
+              }
+              onAddLineVertex={() =>
+                setLineIntConfig((prev) => {
+                  const last = prev.vertices[prev.vertices.length - 1] ?? {
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                  };
+                  return {
+                    ...prev,
+                    vertices: [
+                      ...prev.vertices,
+                      { x: last.x + 0.6, y: last.y + 0.4, z: last.z },
+                    ],
+                  };
+                })
+              }
+              onRemoveLineVertex={(idx) =>
+                setLineIntConfig((prev) => ({
+                  ...prev,
+                  vertices:
+                    prev.vertices.length > 2
+                      ? prev.vertices.filter((_, i) => i !== idx)
+                      : prev.vertices,
+                }))
+              }
+              onUpdateLineVertex={(idx, axis, val) =>
+                setLineIntConfig((prev) => ({
+                  ...prev,
+                  vertices: prev.vertices.map((v, i) =>
+                    i === idx ? { ...v, [axis]: val } : v,
+                  ),
+                }))
+              }
+              onUpdateSurfIntConfig={(patch) =>
+                setSurfIntConfig((prev) => ({ ...prev, ...patch }))
+              }
+              onUpdateVecCalcConfig={(patch) =>
+                setVecCalcConfig((prev) => ({ ...prev, ...patch }))
+              }
+              onRemovePin={(id) =>
+                setPins3d((prev) => prev.filter((p) => p.id !== id))
+              }
+              onClearPins={() => setPins3d([])}
+              params={params}
             />
-
-            <PlotTangentsSection
-              coordMode="cartesian"
+          ) : workspaceTab === "complex" ? (
+            <ComplexControlsPanel
+              complexDim={complexDim}
+              complex3dConfig={complex3dConfig}
+              onUpdateComplex3d={(patch) =>
+                setComplex3dConfig((prev) => ({ ...prev, ...patch }))
+              }
+              domainMode3d={domainMode3d}
+              bounds3d={bounds3d}
+              activeBounds3d={activeBounds3d}
+              onChangeDomainMode3d={setDomainMode3d}
+              onUpdateBounds3d={(patch) =>
+                setBounds3d((prev) => ({ ...prev, ...patch }))
+              }
+              expression={complexExpr}
+              compiled={compiledComplex}
+              activeEvaluator={activeCompiledComplex?.evaluator ?? null}
               angleUnit={angleUnit}
-              realFunctions={realFunctions}
-              polarFunctions={EMPTY_POLAR_FUNCTIONS}
-              tangents={tangents}
-              polarTangents={EMPTY_POLAR_TANGENTS}
-              tangentResults={tangentResults}
-              polarTangentResults={EMPTY_POLAR_TANGENT_RESULTS}
-              onUpdateTangent={(id, patch) =>
-                setTangents((prev) =>
-                  prev.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+              renderConfig={complexRenderConfig}
+              featureConfig={complexFeatureConfig}
+              features={complexFeatures}
+              selectedFeatureId={selectedFeatureId}
+              inspectionConfig={complexInspectionConfig}
+              pins={complexPins}
+              contours={complexContours}
+              selectedContourId={selectedContourId}
+              contourTool={contourTool}
+              hasDraftVertices={contourDraftVertices.length > 0}
+              integrationConfig={complexIntegrationConfig}
+              contourResults={contourResults}
+              onExpressionChange={setComplexExpr}
+              params={params}
+              onUpdateRender={(patch) =>
+                setComplexRenderConfig((prev) => ({ ...prev, ...patch }))
+              }
+              onUpdateFeatureConfig={(patch) =>
+                setComplexFeatureConfig((prev) => ({ ...prev, ...patch }))
+              }
+              onSelectFeature={setSelectedFeatureId}
+              onUpdateInspectionConfig={(patch) =>
+                setComplexInspectionConfig((prev) => ({ ...prev, ...patch }))
+              }
+              onRemovePin={(id) =>
+                setComplexPins((prev) => prev.filter((p) => p.id !== id))
+              }
+              onClearPins={() => setComplexPins([])}
+              onSetContourTool={(t) => {
+                setContourTool(t);
+                setContourDraftVertices([]);
+                setContourDraftCircleCenter(null);
+              }}
+              onFinishContourDraft={finishContourDraft}
+              onCancelContourDraft={() => {
+                setContourDraftVertices([]);
+                setContourDraftCircleCenter(null);
+              }}
+              onAddQuickContour={addQuickComplexContour}
+              onSelectContour={setSelectedContourId}
+              onUpdateContour={(id, patch) =>
+                setComplexContours((prev) =>
+                  prev.map((c) => (c.id === id ? { ...c, ...patch } : c)),
                 )
               }
-              onRemoveTangent={(id) =>
-                setTangents((prev) => prev.filter((t) => t.id !== id))
+              onReverseContour={(id) =>
+                setComplexContours((prev) =>
+                  prev.map((c) => (c.id === id ? reverseContour(c) : c)),
+                )
               }
-              onUpdatePolarTangent={NOOP}
-              onRemovePolarTangent={NOOP}
-              onQuickAdd={
-                realFunctions[0]
-                  ? () => addTangentForFn(realFunctions[0].id)
-                  : undefined
+              onDuplicateContour={(id) => {
+                setComplexContours((prev) => {
+                  const src = prev.find((c) => c.id === id);
+                  if (!src) return prev;
+                  const copy = translateContour(
+                    {
+                      ...src,
+                      id: nextId("cc", idCounterRef),
+                      name: `${src.name} copy`,
+                      color:
+                        DEFAULT_CURVE_COLORS[
+                          prev.length % DEFAULT_CURVE_COLORS.length
+                        ],
+                    },
+                    { re: 0.35, im: 0.35 },
+                  );
+                  setSelectedContourId(copy.id);
+                  return [...prev, copy];
+                });
+              }}
+              onRemoveContour={(id) => {
+                setComplexContours((prev) => prev.filter((c) => c.id !== id));
+                if (selectedContourId === id) setSelectedContourId(null);
+              }}
+              onRemoveContourVertex={(id, index) =>
+                setComplexContours((prev) =>
+                  prev.map((c) =>
+                    c.id === id ? removeContourVertex(c, index) : c,
+                  ),
+                )
               }
-              showOverlayToggles={true}
+              onUpdateIntegrationConfig={(patch) =>
+                setComplexIntegrationConfig((prev) => ({ ...prev, ...patch }))
+              }
+              onEnterContourMode={() => {
+                if (complexDim === "3d") {
+                  setMode3d("edit");
+                } else {
+                  setMode("contour");
+                }
+              }}
+            />
+          ) : coordSystem === "polar" ? (
+            <>
+              <PlotDisplaySettingsSection
+                title="Display & Snapping"
+                defaultOpen={true}
+                showColormapLegend={showColormapLegend}
+                onToggleColormapLegend={setShowColormapLegend}
+                colormapLegendCount={fieldSceneData.colormapLegends.length}
+                showCrosshair={showCrosshair}
+                onToggleCrosshair={setShowCrosshair}
+                snapping={snapping}
+                onChangeSnapping={(patch) =>
+                  setSnapping((prev) => ({ ...prev, ...patch }))
+                }
+                showSnapCoordsToggle={true}
+                onExport={handleExport}
+              />
+              <PolarControlsPanel
+                angleUnit={angleUnit}
+                visualizations={polarVisualizations}
+                polarFunctions={polarFunctions}
+                tangents={polarTangents}
+                integrals={polarIntegrals}
+                visibleHeatmapIds={visibleHeatmapIds}
+                polarCompiledMap={compiled.polarMap}
+                paramCompiledMap={compiled.paramMap}
+                scalarCompiledMap={compiled.scalarMap}
+                quiverCompiledMap={compiled.quiverMap}
+                tangentResults={polarTangentResults}
+                integralResults={polarIntegralResults}
+                onAddVis={addPolarVis}
+                onUpdateVis={updatePolarVis}
+                onRemoveVis={removePolarVis}
+                onAddTangent={addPolarTangentForFn}
+                onUpdateTangent={(id, patch) =>
+                  setPolarTangents((prev) =>
+                    prev.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+                  )
+                }
+                onRemoveTangent={(id) =>
+                  setPolarTangents((prev) => prev.filter((t) => t.id !== id))
+                }
+                onAddIntegral={addPolarIntegralForFn}
+                onUpdateIntegral={(id, patch) =>
+                  setPolarIntegrals((prev) =>
+                    prev.map((i) => (i.id === id ? { ...i, ...patch } : i)),
+                  )
+                }
+                onRemoveIntegral={(id) =>
+                  setPolarIntegrals((prev) => prev.filter((i) => i.id !== id))
+                }
+                legendById={legendById}
+                params={params}
+              />
+            </>
+          ) : (
+            <>
+              <PlotDisplaySettingsSection
+                title="Display & Snapping"
+                defaultOpen={true}
+                axisLayout={axisLayout}
+                onAxisLayoutChange={setAxisLayout}
+                showColormapLegend={showColormapLegend}
+                onToggleColormapLegend={setShowColormapLegend}
+                colormapLegendCount={fieldSceneData.colormapLegends.length}
+                showCrosshair={showCrosshair}
+                onToggleCrosshair={setShowCrosshair}
+                snapping={snapping}
+                onChangeSnapping={(patch) =>
+                  setSnapping((prev) => ({ ...prev, ...patch }))
+                }
+                showSnapCoordsToggle={true}
+                onExport={handleExport}
+              />
+
+              <PlotExpressionsSection
+                title="Expressions"
+                coordMode="cartesian"
+                angleUnit={angleUnit}
+                items={visualizations}
+                realCompiledMap={compiled.realMap}
+                polarCompiledMap={compiled.polarMap}
+                paramCompiledMap={compiled.paramMap}
+                scalarCompiledMap={compiled.scalarMap}
+                quiverCompiledMap={compiled.quiverMap}
+                expandedIds={expandedIds}
+                onToggleExpanded={toggleExpanded}
+                onAddItem={addVisualization}
+                onUpdateItem={(id, patch) =>
+                  updateVis(id, patch as Partial<VisualizationItem>)
+                }
+                onRemoveItem={removeVis}
+                onAddTangent={addTangentForFn}
+                onAddIntegral={addIntegralForFn}
+                visibleHeatmapIds={visibleHeatmapIds}
+                supportsHeatmap={true}
+                supportsColormapRamps={true}
+                legendById={legendById}
+                params={params}
+              />
+
+              <PlotTangentsSection
+                coordMode="cartesian"
+                angleUnit={angleUnit}
+                realFunctions={realFunctions}
+                polarFunctions={EMPTY_POLAR_FUNCTIONS}
+                tangents={tangents}
+                polarTangents={EMPTY_POLAR_TANGENTS}
+                tangentResults={tangentResults}
+                polarTangentResults={EMPTY_POLAR_TANGENT_RESULTS}
+                onUpdateTangent={(id, patch) =>
+                  setTangents((prev) =>
+                    prev.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+                  )
+                }
+                onRemoveTangent={(id) =>
+                  setTangents((prev) => prev.filter((t) => t.id !== id))
+                }
+                onUpdatePolarTangent={NOOP}
+                onRemovePolarTangent={NOOP}
+                onQuickAdd={
+                  realFunctions[0]
+                    ? () => addTangentForFn(realFunctions[0].id)
+                    : undefined
+                }
+                showOverlayToggles={true}
+              />
+
+              <PlotIntegralsSection
+                coordMode="cartesian"
+                angleUnit={angleUnit}
+                realFunctions={realFunctions}
+                polarFunctions={EMPTY_POLAR_FUNCTIONS}
+                integrals={integrals}
+                polarIntegrals={EMPTY_POLAR_INTEGRALS}
+                integralResults={integralResults}
+                polarIntegralResults={EMPTY_POLAR_INTEGRAL_RESULTS}
+                onUpdateIntegral={(id, patch) =>
+                  setIntegrals((prev) =>
+                    prev.map((i) => (i.id === id ? { ...i, ...patch } : i)),
+                  )
+                }
+                onRemoveIntegral={(id) =>
+                  setIntegrals((prev) => prev.filter((i) => i.id !== id))
+                }
+                onUpdatePolarIntegral={NOOP}
+                onRemovePolarIntegral={NOOP}
+                onQuickAdd={
+                  realFunctions[0]
+                    ? () => addIntegralForFn(realFunctions[0].id)
+                    : undefined
+                }
+                showOverlayToggles={true}
+              />
+
+              <PlotCriticalPointsSection
+                mode="tracked"
+                realFunctions={realFunctions}
+                extremaItems={extremaItems}
+                rootItems={rootItems}
+                intersectionItems={intersectionItems}
+                extremaResults={extremaResults}
+                rootResults={rootResults}
+                intersectionResults={intersectionResults}
+                onUpdateExtremum={(id, patch) =>
+                  setExtremaItems((prev) =>
+                    prev.map((x) => (x.id === id ? { ...x, ...patch } : x)),
+                  )
+                }
+                onRemoveExtremum={(id) =>
+                  setExtremaItems((prev) => prev.filter((x) => x.id !== id))
+                }
+                onUpdateRoot={(id, patch) =>
+                  setRootItems((prev) =>
+                    prev.map((x) => (x.id === id ? { ...x, ...patch } : x)),
+                  )
+                }
+                onRemoveRoot={(id) =>
+                  setRootItems((prev) => prev.filter((x) => x.id !== id))
+                }
+                onUpdateIntersection={(id, patch) =>
+                  setIntersectionItems((prev) =>
+                    prev.map((x) => (x.id === id ? { ...x, ...patch } : x)),
+                  )
+                }
+                onRemoveIntersection={(id) =>
+                  setIntersectionItems((prev) =>
+                    prev.filter((x) => x.id !== id),
+                  )
+                }
+              />
+            </>
+          )
+        }
+        viewport={
+          <>
+            <canvas
+              ref={canvasRef}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              onPointerLeave={handlePointerLeave}
+              onContextMenu={(e) => {
+                if (
+                  is3DViewport ||
+                  (coordSystem === "complex" && mode === "contour" && e.ctrlKey)
+                ) {
+                  e.preventDefault();
+                }
+              }}
+              onDoubleClick={() => {
+                if (
+                  coordSystem === "complex" &&
+                  (is3DViewport ? mode3d === "edit" : mode === "contour") &&
+                  contourDraftVertices.length >=
+                    (contourTool === "polygon" ? 3 : 2)
+                ) {
+                  finishContourDraft();
+                }
+              }}
+              className={`block h-full w-full touch-none select-none ${cursorClass}`}
             />
 
-            <PlotIntegralsSection
-              coordMode="cartesian"
-              angleUnit={angleUnit}
-              realFunctions={realFunctions}
-              polarFunctions={EMPTY_POLAR_FUNCTIONS}
-              integrals={integrals}
-              polarIntegrals={EMPTY_POLAR_INTEGRALS}
-              integralResults={integralResults}
-              polarIntegralResults={EMPTY_POLAR_INTEGRAL_RESULTS}
-              onUpdateIntegral={(id, patch) =>
-                setIntegrals((prev) =>
-                  prev.map((i) => (i.id === id ? { ...i, ...patch } : i)),
-                )
-              }
-              onRemoveIntegral={(id) =>
-                setIntegrals((prev) => prev.filter((i) => i.id !== id))
-              }
-              onUpdatePolarIntegral={NOOP}
-              onRemovePolarIntegral={NOOP}
-              onQuickAdd={
-                realFunctions[0]
-                  ? () => addIntegralForFn(realFunctions[0].id)
-                  : undefined
-              }
-              showOverlayToggles={true}
-            />
+            {/* 2D Ctrl (Scale X/Y or Re/Im) Axis Scaling Indicator Overlay */}
+            {!is3DViewport &&
+              canvasSize.width > 0 &&
+              canvasSize.height > 0 &&
+              modifierKeys.ctrl &&
+              pointerScreen &&
+              (() => {
+                const axisLayout2d =
+                  coordSystem === "polar" ? "cross" : axisLayout;
+                const { xAxisY, yAxisX } = getAxisScreenPositions2D(
+                  transform,
+                  canvasSize.width,
+                  canvasSize.height,
+                  axisLayout2d,
+                );
+                const axis = detectNearestAxis2D(
+                  pointerScreen,
+                  transform,
+                  canvasSize.width,
+                  canvasSize.height,
+                  axisLayout2d,
+                );
+                const isX = axis === "x";
+                const axisColor = isX ? "#ef4444" : "#10b981";
+                const axisLabel =
+                  coordSystem === "complex"
+                    ? isX
+                      ? "Re"
+                      : "Im"
+                    : isX
+                      ? "X"
+                      : "Y";
+                const badgeX = Math.min(
+                  canvasSize.width - 134,
+                  Math.max(12, pointerScreen.x + 16),
+                );
+                const badgeY = Math.min(
+                  canvasSize.height - 32,
+                  Math.max(16, pointerScreen.y - 26),
+                );
+                const badgeText = `Ctrl · Scale ${axisLabel}`;
+                const badgeW = axisLabel.length > 1 ? 124 : 118;
 
-            <PlotCriticalPointsSection
-              mode="tracked"
-              realFunctions={realFunctions}
-              extremaItems={extremaItems}
-              rootItems={rootItems}
-              intersectionItems={intersectionItems}
-              extremaResults={extremaResults}
-              rootResults={rootResults}
-              intersectionResults={intersectionResults}
-              onUpdateExtremum={(id, patch) =>
-                setExtremaItems((prev) =>
-                  prev.map((x) => (x.id === id ? { ...x, ...patch } : x)),
-                )
-              }
-              onRemoveExtremum={(id) =>
-                setExtremaItems((prev) => prev.filter((x) => x.id !== id))
-              }
-              onUpdateRoot={(id, patch) =>
-                setRootItems((prev) =>
-                  prev.map((x) => (x.id === id ? { ...x, ...patch } : x)),
-                )
-              }
-              onRemoveRoot={(id) =>
-                setRootItems((prev) => prev.filter((x) => x.id !== id))
-              }
-              onUpdateIntersection={(id, patch) =>
-                setIntersectionItems((prev) =>
-                  prev.map((x) => (x.id === id ? { ...x, ...patch } : x)),
-                )
-              }
-              onRemoveIntersection={(id) =>
-                setIntersectionItems((prev) => prev.filter((x) => x.id !== id))
-              }
-            />
-          </>
-        )
-      }
-      viewport={
-        <>
-          <canvas
-            ref={canvasRef}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            onPointerLeave={handlePointerLeave}
-            onContextMenu={(e) => {
-              if (
-                is3DViewport ||
-                (coordSystem === "complex" && mode === "contour" && e.ctrlKey)
-              ) {
-                e.preventDefault();
-              }
-            }}
-            onDoubleClick={() => {
-              if (
-                coordSystem === "complex" &&
-                (is3DViewport ? mode3d === "edit" : mode === "contour") &&
-                contourDraftVertices.length >=
-                  (contourTool === "polygon" ? 3 : 2)
-              ) {
-                finishContourDraft();
-              }
-            }}
-            className={`block h-full w-full touch-none select-none ${cursorClass}`}
-          />
+                if (isX) {
+                  const ay = Math.max(
+                    8,
+                    Math.min(canvasSize.height - 8, xAxisY),
+                  );
+                  const x0 = 16;
+                  const x1 = Math.max(x0 + 24, canvasSize.width - 16);
+                  const mx = Math.max(
+                    x0 + 20,
+                    Math.min(x1 - 20, pointerScreen.x),
+                  );
+                  return (
+                    <svg
+                      width={canvasSize.width}
+                      height={canvasSize.height}
+                      className="pointer-events-none absolute inset-0"
+                    >
+                      <line
+                        x1={x0}
+                        y1={ay}
+                        x2={x1}
+                        y2={ay}
+                        stroke={axisColor}
+                        strokeOpacity={0.28}
+                        strokeWidth={10}
+                        strokeLinecap="round"
+                      />
+                      {drawIndicatorArrow(mx, ay, x0, ay, axisColor, 10)}
+                      {drawIndicatorArrow(mx, ay, x1, ay, axisColor, 10)}
+                      <line
+                        x1={x0}
+                        y1={ay - 7}
+                        x2={x0}
+                        y2={ay + 7}
+                        stroke={axisColor}
+                        strokeWidth={2}
+                      />
+                      <line
+                        x1={x1}
+                        y1={ay - 7}
+                        x2={x1}
+                        y2={ay + 7}
+                        stroke={axisColor}
+                        strokeWidth={2}
+                      />
+                      <circle
+                        cx={mx}
+                        cy={ay}
+                        r={4}
+                        fill={axisColor}
+                        stroke="#ffffff"
+                        strokeWidth={1.5}
+                      />
+                      <g transform={`translate(${badgeX}, ${badgeY})`}>
+                        <rect
+                          x={0}
+                          y={0}
+                          width={badgeW}
+                          height={22}
+                          rx={3}
+                          fill="rgba(15,23,42,0.88)"
+                          stroke={axisColor}
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={8}
+                          y={14.5}
+                          fill="#e2e8f0"
+                          fontSize={10.5}
+                          fontFamily="monospace"
+                        >
+                          {badgeText}
+                        </text>
+                      </g>
+                    </svg>
+                  );
+                }
 
-          {/* 2D Ctrl (Scale X/Y or Re/Im) Axis Scaling Indicator Overlay */}
-          {!is3DViewport &&
-            canvasSize.width > 0 &&
-            canvasSize.height > 0 &&
-            modifierKeys.ctrl &&
-            pointerScreen &&
-            (() => {
-              const axisLayout2d =
-                coordSystem === "polar" ? "cross" : axisLayout;
-              const { xAxisY, yAxisX } = getAxisScreenPositions2D(
-                transform,
-                canvasSize.width,
-                canvasSize.height,
-                axisLayout2d,
-              );
-              const axis = detectNearestAxis2D(
-                pointerScreen,
-                transform,
-                canvasSize.width,
-                canvasSize.height,
-                axisLayout2d,
-              );
-              const isX = axis === "x";
-              const axisColor = isX ? "#ef4444" : "#10b981";
-              const axisLabel =
-                coordSystem === "complex"
-                  ? isX
-                    ? "Re"
-                    : "Im"
-                  : isX
-                    ? "X"
-                    : "Y";
-              const badgeX = Math.min(
-                canvasSize.width - 134,
-                Math.max(12, pointerScreen.x + 16),
-              );
-              const badgeY = Math.min(
-                canvasSize.height - 32,
-                Math.max(16, pointerScreen.y - 26),
-              );
-              const badgeText = `Ctrl · Scale ${axisLabel}`;
-              const badgeW = axisLabel.length > 1 ? 124 : 118;
-
-              if (isX) {
-                const ay = Math.max(8, Math.min(canvasSize.height - 8, xAxisY));
-                const x0 = 16;
-                const x1 = Math.max(x0 + 24, canvasSize.width - 16);
-                const mx = Math.max(
-                  x0 + 20,
-                  Math.min(x1 - 20, pointerScreen.x),
+                const ax = Math.max(8, Math.min(canvasSize.width - 8, yAxisX));
+                const y0 = 16;
+                const y1 = Math.max(y0 + 24, canvasSize.height - 16);
+                const my = Math.max(
+                  y0 + 20,
+                  Math.min(y1 - 20, pointerScreen.y),
                 );
                 return (
                   <svg
@@ -7477,36 +7858,36 @@ export default function Gpu2dPlotApp() {
                     className="pointer-events-none absolute inset-0"
                   >
                     <line
-                      x1={x0}
-                      y1={ay}
-                      x2={x1}
-                      y2={ay}
+                      x1={ax}
+                      y1={y0}
+                      x2={ax}
+                      y2={y1}
                       stroke={axisColor}
                       strokeOpacity={0.28}
                       strokeWidth={10}
                       strokeLinecap="round"
                     />
-                    {drawIndicatorArrow(mx, ay, x0, ay, axisColor, 10)}
-                    {drawIndicatorArrow(mx, ay, x1, ay, axisColor, 10)}
+                    {drawIndicatorArrow(ax, my, ax, y0, axisColor, 10)}
+                    {drawIndicatorArrow(ax, my, ax, y1, axisColor, 10)}
                     <line
-                      x1={x0}
-                      y1={ay - 7}
-                      x2={x0}
-                      y2={ay + 7}
+                      x1={ax - 7}
+                      y1={y0}
+                      x2={ax + 7}
+                      y2={y0}
                       stroke={axisColor}
                       strokeWidth={2}
                     />
                     <line
-                      x1={x1}
-                      y1={ay - 7}
-                      x2={x1}
-                      y2={ay + 7}
+                      x1={ax - 7}
+                      y1={y1}
+                      x2={ax + 7}
+                      y2={y1}
                       stroke={axisColor}
                       strokeWidth={2}
                     />
                     <circle
-                      cx={mx}
-                      cy={ay}
+                      cx={ax}
+                      cy={my}
                       r={4}
                       fill={axisColor}
                       stroke="#ffffff"
@@ -7535,159 +7916,286 @@ export default function Gpu2dPlotApp() {
                     </g>
                   </svg>
                 );
-              }
+              })()}
 
-              const ax = Math.max(8, Math.min(canvasSize.width - 8, yAxisX));
-              const y0 = 16;
-              const y1 = Math.max(y0 + 24, canvasSize.height - 16);
-              const my = Math.max(y0 + 20, Math.min(y1 - 20, pointerScreen.y));
-              return (
-                <svg
-                  width={canvasSize.width}
-                  height={canvasSize.height}
-                  className="pointer-events-none absolute inset-0"
-                >
-                  <line
-                    x1={ax}
-                    y1={y0}
-                    x2={ax}
-                    y2={y1}
-                    stroke={axisColor}
-                    strokeOpacity={0.28}
-                    strokeWidth={10}
-                    strokeLinecap="round"
-                  />
-                  {drawIndicatorArrow(ax, my, ax, y0, axisColor, 10)}
-                  {drawIndicatorArrow(ax, my, ax, y1, axisColor, 10)}
-                  <line
-                    x1={ax - 7}
-                    y1={y0}
-                    x2={ax + 7}
-                    y2={y0}
-                    stroke={axisColor}
-                    strokeWidth={2}
-                  />
-                  <line
-                    x1={ax - 7}
-                    y1={y1}
-                    x2={ax + 7}
-                    y2={y1}
-                    stroke={axisColor}
-                    strokeWidth={2}
-                  />
-                  <circle
-                    cx={ax}
-                    cy={my}
-                    r={4}
-                    fill={axisColor}
-                    stroke="#ffffff"
-                    strokeWidth={1.5}
-                  />
-                  <g transform={`translate(${badgeX}, ${badgeY})`}>
-                    <rect
-                      x={0}
-                      y={0}
-                      width={badgeW}
-                      height={22}
-                      rx={3}
-                      fill="rgba(15,23,42,0.88)"
-                      stroke={axisColor}
-                      strokeWidth={1}
-                    />
-                    <text
-                      x={8}
-                      y={14.5}
-                      fill="#e2e8f0"
-                      fontSize={10.5}
-                      fontFamily="monospace"
-                    >
-                      {badgeText}
-                    </text>
-                  </g>
-                </svg>
-              );
-            })()}
-
-          {/* 3D Projected Shift (Pan Z / Pan XY) & Ctrl (Scale Axis) Indicator Overlay */}
-          {is3DViewport &&
-            canvasSize.width > 0 &&
-            canvasSize.height > 0 &&
-            (activeInteraction3d ||
-              (pointerScreen && (modifierKeys.shift || modifierKeys.ctrl))) &&
-            (() => {
-              const { viewProj, eye } = getViewProjectionMatrix(
-                displayCamera3d,
-                canvasSize.width,
-                canvasSize.height,
-                false,
-                effectiveBounds3d,
-              );
-              const segs = getAxisSegments3D(
-                effectiveBounds3d,
-                axisLayout3d,
-                eye,
-              );
-              const proj = (p: Vec3) =>
-                projectWorldToScreen(
-                  p,
-                  viewProj,
+            {/* 3D Projected Shift (Pan Z / Pan XY) & Ctrl (Scale Axis) Indicator Overlay */}
+            {is3DViewport &&
+              canvasSize.width > 0 &&
+              canvasSize.height > 0 &&
+              (activeInteraction3d ||
+                (pointerScreen && (modifierKeys.shift || modifierKeys.ctrl))) &&
+              (() => {
+                const { viewProj, eye } = getViewProjectionMatrix(
+                  displayCamera3d,
                   canvasSize.width,
                   canvasSize.height,
+                  false,
+                  effectiveBounds3d,
                 );
-
-              let mode:
-                | { kind: "panZ" }
-                | { kind: "panXY" }
-                | { kind: "scaleAxis"; axis: Axis3D }
-                | null = activeInteraction3d;
-
-              if (!mode && pointerScreen) {
-                if (modifierKeys.shift) {
-                  const choice = detectShiftPanAxis(
-                    pointerScreen,
-                    effectiveBounds3d,
-                    axisLayout3d,
-                    eye,
-                    viewProj,
-                    canvasSize.width,
-                    canvasSize.height,
-                    34,
-                  );
-                  mode = choice === "z" ? { kind: "panZ" } : { kind: "panXY" };
-                } else if (modifierKeys.ctrl) {
-                  const axis = detectNearestAxis3D(
-                    pointerScreen,
-                    effectiveBounds3d,
-                    axisLayout3d,
-                    eye,
+                const segs = getAxisSegments3D(
+                  effectiveBounds3d,
+                  axisLayout3d,
+                  eye,
+                );
+                const proj = (p: Vec3) =>
+                  projectWorldToScreen(
+                    p,
                     viewProj,
                     canvasSize.width,
                     canvasSize.height,
                   );
-                  mode = { kind: "scaleAxis", axis };
+
+                let mode:
+                  | { kind: "panZ" }
+                  | { kind: "panXY" }
+                  | { kind: "scaleAxis"; axis: Axis3D }
+                  | null = activeInteraction3d;
+
+                if (!mode && pointerScreen) {
+                  if (modifierKeys.shift) {
+                    const choice = detectShiftPanAxis(
+                      pointerScreen,
+                      effectiveBounds3d,
+                      axisLayout3d,
+                      eye,
+                      viewProj,
+                      canvasSize.width,
+                      canvasSize.height,
+                      34,
+                    );
+                    mode =
+                      choice === "z" ? { kind: "panZ" } : { kind: "panXY" };
+                  } else if (modifierKeys.ctrl) {
+                    const axis = detectNearestAxis3D(
+                      pointerScreen,
+                      effectiveBounds3d,
+                      axisLayout3d,
+                      eye,
+                      viewProj,
+                      canvasSize.width,
+                      canvasSize.height,
+                    );
+                    mode = { kind: "scaleAxis", axis };
+                  }
                 }
-              }
-              if (!mode) return null;
+                if (!mode) return null;
 
-              const badgeX = pointerScreen
-                ? Math.min(
-                    canvasSize.width - 132,
-                    Math.max(12, pointerScreen.x + 16),
-                  )
-                : 16;
-              const badgeY = pointerScreen
-                ? Math.min(
-                    canvasSize.height - 32,
-                    Math.max(16, pointerScreen.y - 26),
-                  )
-                : 16;
+                const badgeX = pointerScreen
+                  ? Math.min(
+                      canvasSize.width - 132,
+                      Math.max(12, pointerScreen.x + 16),
+                    )
+                  : 16;
+                const badgeY = pointerScreen
+                  ? Math.min(
+                      canvasSize.height - 32,
+                      Math.max(16, pointerScreen.y - 26),
+                    )
+                  : 16;
 
-              if (mode.kind === "panZ") {
-                const p0 = proj(segs.z[0]);
-                const p1 = proj(segs.z[1]);
+                if (mode.kind === "panZ") {
+                  const p0 = proj(segs.z[0]);
+                  const p1 = proj(segs.z[1]);
+                  if (!p0 || !p1) return null;
+                  const mx = 0.5 * (p0.x + p1.x);
+                  const my = 0.5 * (p0.y + p1.y);
+                  return (
+                    <svg
+                      width={canvasSize.width}
+                      height={canvasSize.height}
+                      className="pointer-events-none absolute inset-0"
+                    >
+                      <line
+                        x1={p0.x}
+                        y1={p0.y}
+                        x2={p1.x}
+                        y2={p1.y}
+                        stroke="#3b82f6"
+                        strokeOpacity={0.28}
+                        strokeWidth={10}
+                        strokeLinecap="round"
+                      />
+                      {drawIndicatorArrow(mx, my, p0.x, p0.y, "#3b82f6", 10)}
+                      {drawIndicatorArrow(mx, my, p1.x, p1.y, "#3b82f6", 10)}
+                      <circle
+                        cx={mx}
+                        cy={my}
+                        r={4}
+                        fill="#3b82f6"
+                        stroke="#ffffff"
+                        strokeWidth={1.5}
+                      />
+                      <g transform={`translate(${badgeX}, ${badgeY})`}>
+                        <rect
+                          x={0}
+                          y={0}
+                          width={108}
+                          height={22}
+                          rx={3}
+                          fill="rgba(15,23,42,0.88)"
+                          stroke="rgba(59,130,246,0.85)"
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={8}
+                          y={14.5}
+                          fill="#e2e8f0"
+                          fontSize={10.5}
+                          fontFamily="monospace"
+                        >
+                          Shift · Pan Z
+                        </text>
+                      </g>
+                    </svg>
+                  );
+                }
+
+                if (mode.kind === "panXY") {
+                  const pz = Math.max(
+                    effectiveBounds3d.zMin,
+                    Math.min(effectiveBounds3d.zMax, camera3d.target.z),
+                  );
+                  const c00 = proj({
+                    x: effectiveBounds3d.xMin,
+                    y: effectiveBounds3d.yMin,
+                    z: pz,
+                  });
+                  const c10 = proj({
+                    x: effectiveBounds3d.xMax,
+                    y: effectiveBounds3d.yMin,
+                    z: pz,
+                  });
+                  const c11 = proj({
+                    x: effectiveBounds3d.xMax,
+                    y: effectiveBounds3d.yMax,
+                    z: pz,
+                  });
+                  const c01 = proj({
+                    x: effectiveBounds3d.xMin,
+                    y: effectiveBounds3d.yMax,
+                    z: pz,
+                  });
+                  const cx =
+                    0.5 * (effectiveBounds3d.xMin + effectiveBounds3d.xMax);
+                  const cy =
+                    0.5 * (effectiveBounds3d.yMin + effectiveBounds3d.yMax);
+                  const xSpan = effectiveBounds3d.xMax - effectiveBounds3d.xMin;
+                  const ySpan = effectiveBounds3d.yMax - effectiveBounds3d.yMin;
+                  const pc = proj({ x: cx, y: cy, z: pz });
+                  const pxp = proj({ x: cx + xSpan * 0.28, y: cy, z: pz });
+                  const pxn = proj({ x: cx - xSpan * 0.28, y: cy, z: pz });
+                  const pyp = proj({ x: cx, y: cy + ySpan * 0.28, z: pz });
+                  const pyn = proj({ x: cx, y: cy - ySpan * 0.28, z: pz });
+                  return (
+                    <svg
+                      width={canvasSize.width}
+                      height={canvasSize.height}
+                      className="pointer-events-none absolute inset-0"
+                    >
+                      {c00 && c10 && c11 && c01 && (
+                        <polygon
+                          points={`${c00.x},${c00.y} ${c10.x},${c10.y} ${c11.x},${c11.y} ${c01.x},${c01.y}`}
+                          fill="rgba(99,102,241,0.10)"
+                          stroke="rgba(99,102,241,0.72)"
+                          strokeWidth={1.5}
+                          strokeDasharray="6 4"
+                        />
+                      )}
+                      {pc &&
+                        pxp &&
+                        drawIndicatorArrow(
+                          pc.x,
+                          pc.y,
+                          pxp.x,
+                          pxp.y,
+                          "#ef4444",
+                          9,
+                        )}
+                      {pc &&
+                        pxn &&
+                        drawIndicatorArrow(
+                          pc.x,
+                          pc.y,
+                          pxn.x,
+                          pxn.y,
+                          "#ef4444",
+                          9,
+                        )}
+                      {pc &&
+                        pyp &&
+                        drawIndicatorArrow(
+                          pc.x,
+                          pc.y,
+                          pyp.x,
+                          pyp.y,
+                          "#10b981",
+                          9,
+                        )}
+                      {pc &&
+                        pyn &&
+                        drawIndicatorArrow(
+                          pc.x,
+                          pc.y,
+                          pyn.x,
+                          pyn.y,
+                          "#10b981",
+                          9,
+                        )}
+                      {pc && (
+                        <circle
+                          cx={pc.x}
+                          cy={pc.y}
+                          r={3.5}
+                          fill="#818cf8"
+                          stroke="#ffffff"
+                          strokeWidth={1.2}
+                        />
+                      )}
+                      <g transform={`translate(${badgeX}, ${badgeY})`}>
+                        <rect
+                          x={0}
+                          y={0}
+                          width={114}
+                          height={22}
+                          rx={3}
+                          fill="rgba(15,23,42,0.88)"
+                          stroke="rgba(129,140,248,0.85)"
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={8}
+                          y={14.5}
+                          fill="#e2e8f0"
+                          fontSize={10.5}
+                          fontFamily="monospace"
+                        >
+                          Shift · Pan XY
+                        </text>
+                      </g>
+                    </svg>
+                  );
+                }
+
+                const axisColor =
+                  mode.axis === "x"
+                    ? "#ef4444"
+                    : mode.axis === "y"
+                      ? "#10b981"
+                      : "#3b82f6";
+                const axisLabel = mode.axis.toUpperCase();
+                const [wa, wb] = segs[mode.axis];
+                const p0 = proj(wa);
+                const p1 = proj(wb);
                 if (!p0 || !p1) return null;
                 const mx = 0.5 * (p0.x + p1.x);
                 const my = 0.5 * (p0.y + p1.y);
+                const dx = p1.x - p0.x;
+                const dy = p1.y - p0.y;
+                const len = Math.hypot(dx, dy);
+                const ux = len > 1e-4 ? dx / len : 0;
+                const uy = len > 1e-4 ? dy / len : -1;
+                const tx = -uy * 7;
+                const ty = ux * 7;
                 return (
                   <svg
                     width={canvasSize.width}
@@ -7699,18 +8207,34 @@ export default function Gpu2dPlotApp() {
                       y1={p0.y}
                       x2={p1.x}
                       y2={p1.y}
-                      stroke="#3b82f6"
+                      stroke={axisColor}
                       strokeOpacity={0.28}
                       strokeWidth={10}
                       strokeLinecap="round"
                     />
-                    {drawIndicatorArrow(mx, my, p0.x, p0.y, "#3b82f6", 10)}
-                    {drawIndicatorArrow(mx, my, p1.x, p1.y, "#3b82f6", 10)}
+                    {drawIndicatorArrow(mx, my, p0.x, p0.y, axisColor, 10)}
+                    {drawIndicatorArrow(mx, my, p1.x, p1.y, axisColor, 10)}
+                    <line
+                      x1={p0.x - tx}
+                      y1={p0.y - ty}
+                      x2={p0.x + tx}
+                      y2={p0.y + ty}
+                      stroke={axisColor}
+                      strokeWidth={2}
+                    />
+                    <line
+                      x1={p1.x - tx}
+                      y1={p1.y - ty}
+                      x2={p1.x + tx}
+                      y2={p1.y + ty}
+                      stroke={axisColor}
+                      strokeWidth={2}
+                    />
                     <circle
                       cx={mx}
                       cy={my}
                       r={4}
-                      fill="#3b82f6"
+                      fill={axisColor}
                       stroke="#ffffff"
                       strokeWidth={1.5}
                     />
@@ -7718,11 +8242,11 @@ export default function Gpu2dPlotApp() {
                       <rect
                         x={0}
                         y={0}
-                        width={108}
+                        width={118}
                         height={22}
                         rx={3}
                         fill="rgba(15,23,42,0.88)"
-                        stroke="rgba(59,130,246,0.85)"
+                        stroke={axisColor}
                         strokeWidth={1}
                       />
                       <text
@@ -7732,425 +8256,216 @@ export default function Gpu2dPlotApp() {
                         fontSize={10.5}
                         fontFamily="monospace"
                       >
-                        Shift · Pan Z
+                        Ctrl · Scale {axisLabel}
                       </text>
                     </g>
                   </svg>
                 );
-              }
+              })()}
 
-              if (mode.kind === "panXY") {
-                const pz = Math.max(
-                  effectiveBounds3d.zMin,
-                  Math.min(effectiveBounds3d.zMax, camera3d.target.z),
-                );
-                const c00 = proj({
-                  x: effectiveBounds3d.xMin,
-                  y: effectiveBounds3d.yMin,
-                  z: pz,
-                });
-                const c10 = proj({
-                  x: effectiveBounds3d.xMax,
-                  y: effectiveBounds3d.yMin,
-                  z: pz,
-                });
-                const c11 = proj({
-                  x: effectiveBounds3d.xMax,
-                  y: effectiveBounds3d.yMax,
-                  z: pz,
-                });
-                const c01 = proj({
-                  x: effectiveBounds3d.xMin,
-                  y: effectiveBounds3d.yMax,
-                  z: pz,
-                });
-                const cx =
-                  0.5 * (effectiveBounds3d.xMin + effectiveBounds3d.xMax);
-                const cy =
-                  0.5 * (effectiveBounds3d.yMin + effectiveBounds3d.yMax);
-                const xSpan = effectiveBounds3d.xMax - effectiveBounds3d.xMin;
-                const ySpan = effectiveBounds3d.yMax - effectiveBounds3d.yMin;
-                const pc = proj({ x: cx, y: cy, z: pz });
-                const pxp = proj({ x: cx + xSpan * 0.28, y: cy, z: pz });
-                const pxn = proj({ x: cx - xSpan * 0.28, y: cy, z: pz });
-                const pyp = proj({ x: cx, y: cy + ySpan * 0.28, z: pz });
-                const pyn = proj({ x: cx, y: cy - ySpan * 0.28, z: pz });
-                return (
-                  <svg
-                    width={canvasSize.width}
-                    height={canvasSize.height}
-                    className="pointer-events-none absolute inset-0"
-                  >
-                    {c00 && c10 && c11 && c01 && (
-                      <polygon
-                        points={`${c00.x},${c00.y} ${c10.x},${c10.y} ${c11.x},${c11.y} ${c01.x},${c01.y}`}
-                        fill="rgba(99,102,241,0.10)"
-                        stroke="rgba(99,102,241,0.72)"
-                        strokeWidth={1.5}
-                        strokeDasharray="6 4"
-                      />
-                    )}
-                    {pc &&
-                      pxp &&
-                      drawIndicatorArrow(
-                        pc.x,
-                        pc.y,
-                        pxp.x,
-                        pxp.y,
-                        "#ef4444",
-                        9,
-                      )}
-                    {pc &&
-                      pxn &&
-                      drawIndicatorArrow(
-                        pc.x,
-                        pc.y,
-                        pxn.x,
-                        pxn.y,
-                        "#ef4444",
-                        9,
-                      )}
-                    {pc &&
-                      pyp &&
-                      drawIndicatorArrow(
-                        pc.x,
-                        pc.y,
-                        pyp.x,
-                        pyp.y,
-                        "#10b981",
-                        9,
-                      )}
-                    {pc &&
-                      pyn &&
-                      drawIndicatorArrow(
-                        pc.x,
-                        pc.y,
-                        pyn.x,
-                        pyn.y,
-                        "#10b981",
-                        9,
-                      )}
-                    {pc && (
-                      <circle
-                        cx={pc.x}
-                        cy={pc.y}
-                        r={3.5}
-                        fill="#818cf8"
-                        stroke="#ffffff"
-                        strokeWidth={1.2}
-                      />
-                    )}
-                    <g transform={`translate(${badgeX}, ${badgeY})`}>
-                      <rect
-                        x={0}
-                        y={0}
-                        width={114}
-                        height={22}
-                        rx={3}
-                        fill="rgba(15,23,42,0.88)"
-                        stroke="rgba(129,140,248,0.85)"
-                        strokeWidth={1}
-                      />
-                      <text
-                        x={8}
-                        y={14.5}
-                        fill="#e2e8f0"
-                        fontSize={10.5}
-                        fontFamily="monospace"
-                      >
-                        Shift · Pan XY
-                      </text>
-                    </g>
-                  </svg>
-                );
-              }
-
-              const axisColor =
-                mode.axis === "x"
-                  ? "#ef4444"
-                  : mode.axis === "y"
-                    ? "#10b981"
-                    : "#3b82f6";
-              const axisLabel = mode.axis.toUpperCase();
-              const [wa, wb] = segs[mode.axis];
-              const p0 = proj(wa);
-              const p1 = proj(wb);
-              if (!p0 || !p1) return null;
-              const mx = 0.5 * (p0.x + p1.x);
-              const my = 0.5 * (p0.y + p1.y);
-              const dx = p1.x - p0.x;
-              const dy = p1.y - p0.y;
-              const len = Math.hypot(dx, dy);
-              const ux = len > 1e-4 ? dx / len : 0;
-              const uy = len > 1e-4 ? dy / len : -1;
-              const tx = -uy * 7;
-              const ty = ux * 7;
-              return (
-                <svg
-                  width={canvasSize.width}
-                  height={canvasSize.height}
-                  className="pointer-events-none absolute inset-0"
-                >
-                  <line
-                    x1={p0.x}
-                    y1={p0.y}
-                    x2={p1.x}
-                    y2={p1.y}
-                    stroke={axisColor}
-                    strokeOpacity={0.28}
-                    strokeWidth={10}
-                    strokeLinecap="round"
-                  />
-                  {drawIndicatorArrow(mx, my, p0.x, p0.y, axisColor, 10)}
-                  {drawIndicatorArrow(mx, my, p1.x, p1.y, axisColor, 10)}
-                  <line
-                    x1={p0.x - tx}
-                    y1={p0.y - ty}
-                    x2={p0.x + tx}
-                    y2={p0.y + ty}
-                    stroke={axisColor}
-                    strokeWidth={2}
-                  />
-                  <line
-                    x1={p1.x - tx}
-                    y1={p1.y - ty}
-                    x2={p1.x + tx}
-                    y2={p1.y + ty}
-                    stroke={axisColor}
-                    strokeWidth={2}
-                  />
-                  <circle
-                    cx={mx}
-                    cy={my}
-                    r={4}
-                    fill={axisColor}
-                    stroke="#ffffff"
-                    strokeWidth={1.5}
-                  />
-                  <g transform={`translate(${badgeX}, ${badgeY})`}>
-                    <rect
-                      x={0}
-                      y={0}
-                      width={118}
-                      height={22}
-                      rx={3}
-                      fill="rgba(15,23,42,0.88)"
-                      stroke={axisColor}
-                      strokeWidth={1}
-                    />
-                    <text
-                      x={8}
-                      y={14.5}
-                      fill="#e2e8f0"
-                      fontSize={10.5}
-                      fontFamily="monospace"
-                    >
-                      Ctrl · Scale {axisLabel}
-                    </text>
-                  </g>
-                </svg>
-              );
-            })()}
-
-          {/* 2D Colormap Legend Overlay (Cartesian & Polar) */}
-          {showColormapLegend && !is3DViewport && coordSystem !== "complex" && (
-            <PlotColormapLegendOverlay
-              legends={fieldSceneData.colormapLegends}
-            />
-          )}
-
-          {/* 3D Colormap Legend Overlay */}
-          {showColormapLegend &&
-            is3DViewport &&
-            workspaceTab !== "complex" &&
-            scene3dContent &&
-            scene3dContent.colormapLegends.length > 0 && (
-              <PlotColormapLegendOverlay
-                legends={scene3dContent.colormapLegends}
-              />
-            )}
-
-          {/* 3D Complex Domain Coloring Hue Legend */}
-          {showColormapLegend &&
-            is3DViewport &&
-            workspaceTab === "complex" &&
-            scene3dContent?.legend && (
-              <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/85 backdrop-blur-sm border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-44 space-y-1">
-                <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-text/80">
-                  <span className="shrink-0">
-                    {scene3dContent.legend.label}
-                  </span>
-                  {scene3dContent.legend.colormap && (
-                    <span className="truncate text-text/55">
-                      {getRampDef(scene3dContent.legend.colormap).name}
-                      {scene3dContent.legend.reverse ? " (rev)" : ""}
-                    </span>
-                  )}
-                </div>
-                <div
-                  className="h-2 w-full rounded-[1px] border border-text/12 dark:border-white/12"
-                  style={{ background: complexHueLegendCss }}
+            {/* 2D Colormap Legend Overlay (Cartesian & Polar) */}
+            {showColormapLegend &&
+              !is3DViewport &&
+              coordSystem !== "complex" && (
+                <PlotColormapLegendOverlay
+                  legends={fieldSceneData.colormapLegends}
                 />
-                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-text/70">
-                  <span>{scene3dContent.legend.min.toFixed(2)}</span>
-                  <span>{scene3dContent.legend.max.toFixed(2)}</span>
-                </div>
-              </div>
-            )}
-
-          {/* 3D Live Ray-Pick Readout HUD */}
-          {is3DViewport && hoverHit3d && (
-            <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/88 backdrop-blur-sm border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
-              <div className="flex items-center gap-1.5 text-text/85">
-                <span className="font-semibold">{hoverHit3d.plotName}</span>
-                <span className="text-text/45">·</span>
-                <span>
-                  {formatCoordReadout3D(
-                    hoverHit3d.world,
-                    workspaceTab === "complex" ? "cartesian" : coordSystem3d,
-                    angleUnit,
-                  )}
-                </span>
-              </div>
-              {hoverHit3d.value !== null && (
-                <div className="text-text/70">
-                  value = {hoverHit3d.value.toFixed(4)}
-                  {hoverHit3d.clipped && (
-                    <span className="ml-1.5 text-amber-700 dark:text-amber-300">
-                      (clamped)
-                    </span>
-                  )}
-                </div>
               )}
-              {hoverHit3d.normal && (
-                <div className="text-[10px] text-text/55">
-                  n = ({hoverHit3d.normal.x.toFixed(2)},{" "}
-                  {hoverHit3d.normal.y.toFixed(2)},{" "}
-                  {hoverHit3d.normal.z.toFixed(2)})
-                </div>
-              )}
-            </div>
-          )}
 
-          {/* Optional Complex argument hue legend (2D) */}
-          {!is3DViewport &&
-            coordSystem === "complex" &&
-            complexRenderConfig.showHueLegend && (
-              <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-48 space-y-1">
-                <div className="flex items-center justify-between text-[10px] text-text/75">
-                  <span>arg(f(z))</span>
-                  <span className="font-mono">
-                    {complexRenderConfig.colorSpace.toUpperCase()}
-                  </span>
-                </div>
-                <div
-                  className="h-2.5 w-full rounded-[1px] border border-text/15 dark:border-white/15"
-                  style={{ background: complexHueLegendCss }}
+            {/* 3D Colormap Legend Overlay */}
+            {showColormapLegend &&
+              is3DViewport &&
+              workspaceTab !== "complex" &&
+              scene3dContent &&
+              scene3dContent.colormapLegends.length > 0 && (
+                <PlotColormapLegendOverlay
+                  legends={scene3dContent.colormapLegends}
                 />
-                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-text/75">
-                  <span>{angleUnit === "deg" ? "−180°" : "−π"}</span>
-                  <span>0</span>
-                  <span>{angleUnit === "deg" ? "+180°" : "+π"}</span>
-                </div>
-              </div>
-            )}
+              )}
 
-          {/* Live Complex pointer inspection HUD (2D) */}
-          {!is3DViewport &&
-            coordSystem === "complex" &&
-            complexHoverReadout && (
-              <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
-                <div>
-                  <span className="text-text/60">z = </span>
-                  {formatComplexRect(
-                    complexHoverReadout.z,
-                    complexInspectionConfig.precision,
-                  )}
-                  <span className="text-text/50 ml-2">
-                    |z|=
-                    {formatRealFixed(
-                      cAbs(complexHoverReadout.z),
-                      complexInspectionConfig.precision,
-                    )}{" "}
-                    arg=
-                    {formatComplexAngle(
-                      cArg(complexHoverReadout.z),
-                      angleUnit,
-                      complexInspectionConfig.precision,
-                    )}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-text/60">f(z) = </span>
-                  {complexHoverReadout.fz &&
-                  cIsFinite(complexHoverReadout.fz) ? (
-                    <>
-                      {formatComplexRect(
-                        complexHoverReadout.fz,
-                        complexInspectionConfig.precision,
-                      )}
-                      {complexInspectionConfig.showPolar && (
-                        <span className="text-text/70 ml-2">
-                          (
-                          {formatComplexPolar(
-                            complexHoverReadout.fz,
-                            angleUnit,
-                            complexInspectionConfig.precision,
-                          )}
-                          )
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    <span className="text-amber-700 dark:text-amber-300">
-                      undefined / non-finite
+            {/* 3D Complex Domain Coloring Hue Legend */}
+            {showColormapLegend &&
+              is3DViewport &&
+              workspaceTab === "complex" &&
+              scene3dContent?.legend && (
+                <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/85 backdrop-blur-sm border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-44 space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-text/80">
+                    <span className="shrink-0">
+                      {scene3dContent.legend.label}
                     </span>
-                  )}
-                </div>
-                {complexInspectionConfig.showDerivative && (
-                  <div>
-                    <span className="text-text/60">f&prime;(z) = </span>
-                    {complexHoverReadout.dfz &&
-                    cIsFinite(complexHoverReadout.dfz) ? (
-                      <>
-                        {formatComplexRect(
-                          complexHoverReadout.dfz,
-                          complexInspectionConfig.precision,
-                        )}
-                        <span className="text-text/60 ml-2">
-                          |f&prime;|=
-                          {formatRealFixed(
-                            cAbs(complexHoverReadout.dfz),
-                            complexInspectionConfig.precision,
-                          )}{" "}
-                          arg=
-                          {formatComplexAngle(
-                            cArg(complexHoverReadout.dfz),
-                            angleUnit,
-                            complexInspectionConfig.precision,
-                          )}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="text-amber-700 dark:text-amber-300">
-                        undefined
+                    {scene3dContent.legend.colormap && (
+                      <span className="truncate text-text/55">
+                        {getRampDef(scene3dContent.legend.colormap).name}
+                        {scene3dContent.legend.reverse ? " (rev)" : ""}
                       </span>
                     )}
+                  </div>
+                  <div
+                    className="h-2 w-full rounded-[1px] border border-text/12 dark:border-white/12"
+                    style={{ background: complexHueLegendCss }}
+                  />
+                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-text/70">
+                    <span>{scene3dContent.legend.min.toFixed(2)}</span>
+                    <span>{scene3dContent.legend.max.toFixed(2)}</span>
+                  </div>
+                </div>
+              )}
+
+            {/* 3D Live Ray-Pick Readout HUD */}
+            {is3DViewport && hoverHit3d && (
+              <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/88 backdrop-blur-sm border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
+                <div className="flex items-center gap-1.5 text-text/85">
+                  <span className="font-semibold">{hoverHit3d.plotName}</span>
+                  <span className="text-text/45">·</span>
+                  <span>
+                    {formatCoordReadout3D(
+                      hoverHit3d.world,
+                      workspaceTab === "complex" ? "cartesian" : coordSystem3d,
+                      angleUnit,
+                    )}
+                  </span>
+                </div>
+                {hoverHit3d.value !== null && (
+                  <div className="text-text/70">
+                    value = {hoverHit3d.value.toFixed(4)}
+                    {hoverHit3d.clipped && (
+                      <span className="ml-1.5 text-amber-700 dark:text-amber-300">
+                        (clamped)
+                      </span>
+                    )}
+                  </div>
+                )}
+                {hoverHit3d.normal && (
+                  <div className="text-[10px] text-text/55">
+                    n = ({hoverHit3d.normal.x.toFixed(2)},{" "}
+                    {hoverHit3d.normal.y.toFixed(2)},{" "}
+                    {hoverHit3d.normal.z.toFixed(2)})
                   </div>
                 )}
               </div>
             )}
 
-          {backendError && (
-            <div
-              role="alert"
-              className="absolute inset-x-4 top-4 border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300"
-            >
-              {backendError}
-            </div>
-          )}
-        </>
-      }
-    />
+            {/* Optional Complex argument hue legend (2D) */}
+            {!is3DViewport &&
+              coordSystem === "complex" &&
+              complexRenderConfig.showHueLegend && (
+                <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-48 space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-text/75">
+                    <span>arg(f(z))</span>
+                    <span className="font-mono">
+                      {complexRenderConfig.colorSpace.toUpperCase()}
+                    </span>
+                  </div>
+                  <div
+                    className="h-2.5 w-full rounded-[1px] border border-text/15 dark:border-white/15"
+                    style={{ background: complexHueLegendCss }}
+                  />
+                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-text/75">
+                    <span>{angleUnit === "deg" ? "−180°" : "−π"}</span>
+                    <span>0</span>
+                    <span>{angleUnit === "deg" ? "+180°" : "+π"}</span>
+                  </div>
+                </div>
+              )}
+
+            {/* Live Complex pointer inspection HUD (2D) */}
+            {!is3DViewport &&
+              coordSystem === "complex" &&
+              complexHoverReadout && (
+                <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
+                  <div>
+                    <span className="text-text/60">z = </span>
+                    {formatComplexRect(
+                      complexHoverReadout.z,
+                      complexInspectionConfig.precision,
+                    )}
+                    <span className="text-text/50 ml-2">
+                      |z|=
+                      {formatRealFixed(
+                        cAbs(complexHoverReadout.z),
+                        complexInspectionConfig.precision,
+                      )}{" "}
+                      arg=
+                      {formatComplexAngle(
+                        cArg(complexHoverReadout.z),
+                        angleUnit,
+                        complexInspectionConfig.precision,
+                      )}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-text/60">f(z) = </span>
+                    {complexHoverReadout.fz &&
+                    cIsFinite(complexHoverReadout.fz) ? (
+                      <>
+                        {formatComplexRect(
+                          complexHoverReadout.fz,
+                          complexInspectionConfig.precision,
+                        )}
+                        {complexInspectionConfig.showPolar && (
+                          <span className="text-text/70 ml-2">
+                            (
+                            {formatComplexPolar(
+                              complexHoverReadout.fz,
+                              angleUnit,
+                              complexInspectionConfig.precision,
+                            )}
+                            )
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-amber-700 dark:text-amber-300">
+                        undefined / non-finite
+                      </span>
+                    )}
+                  </div>
+                  {complexInspectionConfig.showDerivative && (
+                    <div>
+                      <span className="text-text/60">f&prime;(z) = </span>
+                      {complexHoverReadout.dfz &&
+                      cIsFinite(complexHoverReadout.dfz) ? (
+                        <>
+                          {formatComplexRect(
+                            complexHoverReadout.dfz,
+                            complexInspectionConfig.precision,
+                          )}
+                          <span className="text-text/60 ml-2">
+                            |f&prime;|=
+                            {formatRealFixed(
+                              cAbs(complexHoverReadout.dfz),
+                              complexInspectionConfig.precision,
+                            )}{" "}
+                            arg=
+                            {formatComplexAngle(
+                              cArg(complexHoverReadout.dfz),
+                              angleUnit,
+                              complexInspectionConfig.precision,
+                            )}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-amber-700 dark:text-amber-300">
+                          undefined
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+            {backendError && (
+              <div
+                role="alert"
+                className="absolute inset-x-4 top-4 border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+              >
+                {backendError}
+              </div>
+            )}
+          </>
+        }
+        dockedBottom={<MathKeyboardTray />}
+      />
+    </MathKeyboardProvider>
   );
 }

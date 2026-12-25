@@ -1,5 +1,8 @@
 "use client";
 
+import { useState } from "react";
+import CanvasMathInput from "lib/components/math/CanvasMathInput";
+import InlineParameterSliders from "lib/components/math/InlineParameterSliders";
 import RampSelect from "lib/components/RampSelect";
 import Slider from "lib/components/Slider";
 import Tex from "lib/components/Tex";
@@ -15,14 +18,72 @@ import type {
   VisualizationItem,
 } from "lib/graphing/types";
 import {
+  extractParametersFromExpression,
+  extractParametersFromExpressions,
+  type ParameterStoreController,
+} from "lib/mathEditor/mathParameters";
+import {
   PlotAddMenu,
   PlotColorSwatch,
   PlotExpandButton,
   PlotNumField,
   PlotRemoveButton,
   PlotSection,
+  PlotSegmented,
   PlotVisibilityButton,
 } from "./PlotUiPrimitives";
+
+type ExprInputMode = "canvas" | "raw";
+
+function ExpressionField({
+  mode,
+  value,
+  onChange,
+  ariaLabel,
+  keyboardLabel,
+  placeholder,
+  hasError = false,
+}: {
+  mode: ExprInputMode;
+  value: string;
+  onChange: (next: string) => void;
+  ariaLabel: string;
+  keyboardLabel: string;
+  placeholder?: string;
+  hasError?: boolean;
+}) {
+  if (mode === "raw") {
+    return (
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        aria-label={ariaLabel}
+        placeholder={placeholder}
+        spellCheck={false}
+        autoComplete="off"
+        autoCorrect="off"
+        autoCapitalize="off"
+        className={`min-w-0 flex-1 rounded-sm border bg-primary px-2 py-1 font-mono text-xs text-text focus:border-secondary focus:outline-none transition-colors ${
+          hasError
+            ? "border-red-500/70 dark:border-red-400/70"
+            : "border-text/20 dark:border-white/20"
+        }`}
+      />
+    );
+  }
+  return (
+    <CanvasMathInput
+      ariaLabel={ariaLabel}
+      keyboardLabel={keyboardLabel}
+      value={value}
+      onChange={onChange}
+      placeholder={placeholder}
+      hasError={hasError}
+      compact={true}
+    />
+  );
+}
 
 export type Plot2dExprItem =
   | VisualizationItem
@@ -31,12 +92,7 @@ export type Plot2dExprItem =
   | SvgQuiverFieldItem;
 
 export type Plot2dAddKind =
-  | "function"
-  | "polar"
-  | "parametric"
-  | "contour"
-  | "quiver"
-  | "heatmap";
+  "function" | "polar" | "parametric" | "contour" | "quiver" | "heatmap";
 
 export interface CompiledExprEntry {
   tex?: string;
@@ -84,6 +140,7 @@ interface PlotExpressionsSectionProps {
   supportsHeatmap?: boolean;
   supportsColormapRamps?: boolean;
   legendById?: Map<string, CodomainLegendMeta>;
+  params?: ParameterStoreController;
 }
 
 export default function PlotExpressionsSection({
@@ -107,7 +164,9 @@ export default function PlotExpressionsSection({
   supportsHeatmap = false,
   supportsColormapRamps = false,
   legendById,
+  params,
 }: PlotExpressionsSectionProps) {
+  const [inputMode, setInputMode] = useState<ExprInputMode>("canvas");
   const angleStep = angleUnit === "deg" ? 15 : 0.25;
 
   const addOptions: Array<{ kind: Plot2dAddKind; label: string }> = [
@@ -129,6 +188,31 @@ export default function PlotExpressionsSection({
       summary={items.length}
       right={<PlotAddMenu options={addOptions} onSelect={onAddItem} />}
     >
+      <div className="flex items-center justify-between gap-2 pb-0.5">
+        <span className="text-[10.5px] font-medium text-text/55">
+          Input mode
+        </span>
+        <PlotSegmented<ExprInputMode>
+          size="xs"
+          fullWidth={false}
+          ariaLabel="Expression input mode"
+          value={inputMode}
+          onChange={setInputMode}
+          options={[
+            {
+              value: "canvas",
+              label: "Canvas",
+              title: "Interactive 2D mathematical canvas editor",
+            },
+            {
+              value: "raw",
+              label: "Raw",
+              title: "Plain text mathjs expression input",
+            },
+          ]}
+        />
+      </div>
+
       {items.length === 0 && (
         <p className="text-[11px] text-text/55">
           No expressions yet. Use + Add to plot a curve or field.
@@ -144,6 +228,9 @@ export default function PlotExpressionsSection({
 
         if (item.kind === "function") {
           const compiled = realCompiledMap.get(item.id);
+          const rowParams = params
+            ? extractParametersFromExpression(item.expression, "real2d")
+            : [];
           return (
             <div
               key={item.id}
@@ -158,15 +245,16 @@ export default function PlotExpressionsSection({
                 <span className="shrink-0 font-mono text-[11px] text-text/65">
                   {item.name}(x)=
                 </span>
-                <input
-                  type="text"
-                  aria-label={`${item.name}(x) expression`}
+                <ExpressionField
+                  mode={inputMode}
+                  ariaLabel={`${item.name}(x) expression`}
+                  keyboardLabel={`${item.name}(x)`}
                   value={item.expression}
-                  onChange={(e) =>
-                    onUpdateItem(item.id, { expression: e.target.value })
+                  onChange={(expression) =>
+                    onUpdateItem(item.id, { expression })
                   }
-                  placeholder="e.g. sin(x)"
-                  className="min-w-0 flex-1 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 font-mono text-xs text-text focus-visible:border-secondary focus-visible:outline-none"
+                  placeholder="e.g. a*sin(x)"
+                  hasError={Boolean(compiled?.error)}
                 />
                 <PlotVisibilityButton
                   visible={item.visible}
@@ -186,16 +274,17 @@ export default function PlotExpressionsSection({
                   {compiled.error}
                 </p>
               ) : (
-                (compiled?.tex || onAddTangent || onAddIntegral) && (
+                ((inputMode === "raw" && compiled?.tex) ||
+                  onAddTangent ||
+                  onAddIntegral) && (
                   <div className="flex items-center justify-between gap-2 pl-6 text-xs text-text/80">
-                    <div className="min-w-0 overflow-x-auto">
-                      {compiled?.tex && (
-                        <Tex
-                          math={`${item.name}(x) = ${compiled.tex}`}
-                          errorColor="#dc2626"
-                        />
-                      )}
-                    </div>
+                    {inputMode === "raw" && compiled?.tex ? (
+                      <div className="min-w-0 overflow-x-auto text-[11px] text-text/75">
+                        <Tex math={compiled.tex} errorColor="#dc2626" />
+                      </div>
+                    ) : (
+                      <span />
+                    )}
                     {(onAddTangent || onAddIntegral) && (
                       <div className="flex items-center gap-2 shrink-0">
                         {onAddTangent && (
@@ -221,12 +310,24 @@ export default function PlotExpressionsSection({
                   </div>
                 )
               )}
+
+              {params && rowParams.length > 0 && (
+                <div className="pl-6">
+                  <InlineParameterSliders
+                    paramNames={rowParams}
+                    params={params}
+                  />
+                </div>
+              )}
             </div>
           );
         }
 
         if (item.kind === "polar") {
           const compiled = polarCompiledMap.get(item.id);
+          const rowParams = params
+            ? extractParametersFromExpression(item.expression, "polar2d")
+            : [];
           return (
             <div
               key={item.id}
@@ -241,15 +342,16 @@ export default function PlotExpressionsSection({
                 <span className="shrink-0 font-mono text-[11px] text-text/65">
                   {item.name}=
                 </span>
-                <input
-                  type="text"
-                  aria-label={`${item.name}(θ) expression`}
+                <ExpressionField
+                  mode={inputMode}
+                  ariaLabel={`${item.name}(θ) expression`}
+                  keyboardLabel={`${item.name}(θ)`}
                   value={item.expression}
-                  onChange={(e) =>
-                    onUpdateItem(item.id, { expression: e.target.value })
+                  onChange={(expression) =>
+                    onUpdateItem(item.id, { expression })
                   }
-                  placeholder="e.g. 2*cos(3*theta)"
-                  className="min-w-0 flex-1 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 font-mono text-xs text-text focus-visible:border-secondary focus-visible:outline-none"
+                  placeholder="e.g. a*cos(3*theta)"
+                  hasError={Boolean(compiled?.error)}
                 />
                 <PlotExpandButton
                   expanded={open}
@@ -275,16 +377,17 @@ export default function PlotExpressionsSection({
                   {compiled.error}
                 </p>
               ) : (
-                (compiled?.tex || onAddTangent || onAddIntegral) && (
+                ((inputMode === "raw" && compiled?.tex) ||
+                  onAddTangent ||
+                  onAddIntegral) && (
                   <div className="flex items-center justify-between gap-2 pl-6 text-xs text-text/80">
-                    <div className="min-w-0 overflow-x-auto">
-                      {compiled?.tex && (
-                        <Tex
-                          math={`${item.name}(\\theta) = ${compiled.tex}`}
-                          errorColor="#dc2626"
-                        />
-                      )}
-                    </div>
+                    {inputMode === "raw" && compiled?.tex ? (
+                      <div className="min-w-0 overflow-x-auto text-[11px] text-text/75">
+                        <Tex math={compiled.tex} errorColor="#dc2626" />
+                      </div>
+                    ) : (
+                      <span />
+                    )}
                     {(onAddTangent || onAddIntegral) && (
                       <div className="flex items-center gap-2 shrink-0">
                         {onAddTangent && (
@@ -311,6 +414,15 @@ export default function PlotExpressionsSection({
                 )
               )}
 
+              {params && rowParams.length > 0 && (
+                <div className="pl-6">
+                  <InlineParameterSliders
+                    paramNames={rowParams}
+                    params={params}
+                  />
+                </div>
+              )}
+
               {open && (
                 <div className="flex gap-2 pl-6 pt-0.5">
                   <PlotNumField
@@ -333,6 +445,12 @@ export default function PlotExpressionsSection({
 
         if (item.kind === "parametric") {
           const compiled = paramCompiledMap.get(item.id);
+          const rowParams = params
+            ? extractParametersFromExpressions([
+                { expr: item.xExpr, context: "parametric2d" },
+                { expr: item.yExpr, context: "parametric2d" },
+              ])
+            : [];
           return (
             <div
               key={item.id}
@@ -374,6 +492,7 @@ export default function PlotExpressionsSection({
                   {compiled.error}
                 </p>
               ) : (
+                !open &&
                 compiled?.xTex &&
                 compiled?.yTex && (
                   <div className="overflow-x-auto pl-6 text-[11px] text-text/75">
@@ -385,34 +504,39 @@ export default function PlotExpressionsSection({
                 )
               )}
 
+              {params && rowParams.length > 0 && (
+                <div className="pl-6">
+                  <InlineParameterSliders
+                    paramNames={rowParams}
+                    params={params}
+                  />
+                </div>
+              )}
+
               {open && (
                 <div className="flex flex-col gap-1.5 pl-6">
                   <div className="flex items-center gap-1.5">
                     <span className="w-7 shrink-0 font-mono text-[10.5px] text-text/60">
                       x(t)
                     </span>
-                    <input
-                      type="text"
-                      aria-label={`${item.name} x(t)`}
+                    <ExpressionField
+                      mode={inputMode}
+                      ariaLabel={`${item.name} x(t)`}
+                      keyboardLabel={`${item.name} x(t)`}
                       value={item.xExpr}
-                      onChange={(e) =>
-                        onUpdateItem(item.id, { xExpr: e.target.value })
-                      }
-                      className="min-w-0 flex-1 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 font-mono text-xs text-text focus-visible:border-secondary focus-visible:outline-none"
+                      onChange={(xExpr) => onUpdateItem(item.id, { xExpr })}
                     />
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="w-7 shrink-0 font-mono text-[10.5px] text-text/60">
                       y(t)
                     </span>
-                    <input
-                      type="text"
-                      aria-label={`${item.name} y(t)`}
+                    <ExpressionField
+                      mode={inputMode}
+                      ariaLabel={`${item.name} y(t)`}
+                      keyboardLabel={`${item.name} y(t)`}
                       value={item.yExpr}
-                      onChange={(e) =>
-                        onUpdateItem(item.id, { yExpr: e.target.value })
-                      }
-                      className="min-w-0 flex-1 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 font-mono text-xs text-text focus-visible:border-secondary focus-visible:outline-none"
+                      onChange={(yExpr) => onUpdateItem(item.id, { yExpr })}
                     />
                   </div>
                   <div className="flex gap-2">
@@ -459,6 +583,9 @@ export default function PlotExpressionsSection({
           const rampId: RampId = item.rampId ?? "viridis";
           const rampDef = getRampDef(rampId);
           const legend = legendById?.get(item.id);
+          const rowParams = params
+            ? extractParametersFromExpression(item.expression, "scalar2d")
+            : [];
 
           return (
             <div
@@ -500,31 +627,44 @@ export default function PlotExpressionsSection({
                   {compiled.error}
                 </p>
               ) : (
+                !open &&
                 compiled?.tex && (
                   <div className="overflow-x-auto pl-6 text-[11px] text-text/75">
-                    <Tex math={`f(x,y) = ${compiled.tex}`} errorColor="#dc2626" />
+                    <Tex
+                      math={`f(x,y) = ${compiled.tex}`}
+                      errorColor="#dc2626"
+                    />
                   </div>
                 )
               )}
 
               {supportsColormapRamps && useColormap && (
-                  <div className="pl-6 flex flex-col gap-0.5">
-                    <div
-                      aria-hidden="true"
-                      className="h-1.5 rounded-[0.15rem] opacity-90"
-                      style={{ background: rampCss(rampDef) }}
-                    />
-                    {legend && (
-                      <div className="flex justify-between font-mono text-[10px] tabular-nums text-text/60">
-                        <span>
-                          [{formatValue(legend.min, 3)},{" "}
-                          {formatValue(legend.max, 3)}]
-                        </span>
-                        <span>{rampDef.name}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
+                <div className="pl-6 flex flex-col gap-0.5">
+                  <div
+                    aria-hidden="true"
+                    className="h-1.5 rounded-[0.15rem] opacity-90"
+                    style={{ background: rampCss(rampDef) }}
+                  />
+                  {legend && (
+                    <div className="flex justify-between font-mono text-[10px] tabular-nums text-text/60">
+                      <span>
+                        [{formatValue(legend.min, 3)},{" "}
+                        {formatValue(legend.max, 3)}]
+                      </span>
+                      <span>{rampDef.name}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {params && rowParams.length > 0 && (
+                <div className="pl-6">
+                  <InlineParameterSliders
+                    paramNames={rowParams}
+                    params={params}
+                  />
+                </div>
+              )}
 
               {open && (
                 <div className="flex flex-col gap-2 pl-6">
@@ -532,14 +672,15 @@ export default function PlotExpressionsSection({
                     <span className="shrink-0 font-mono text-[10.5px] text-text/60">
                       f=
                     </span>
-                    <input
-                      type="text"
-                      aria-label={`Contour scalar field for ${item.name}`}
+                    <ExpressionField
+                      mode={inputMode}
+                      ariaLabel={`Contour scalar field for ${item.name}`}
+                      keyboardLabel={`Contour ${item.name}`}
                       value={item.expression}
-                      onChange={(e) =>
-                        onUpdateItem(item.id, { expression: e.target.value })
+                      onChange={(expression) =>
+                        onUpdateItem(item.id, { expression })
                       }
-                      className="min-w-0 flex-1 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 font-mono text-xs text-text focus-visible:border-secondary focus-visible:outline-none"
+                      hasError={Boolean(compiled?.error)}
                     />
                   </div>
 
@@ -620,6 +761,12 @@ export default function PlotExpressionsSection({
           const rampId: RampId = item.rampId ?? "plasma";
           const rampDef = getRampDef(rampId);
           const legend = legendById?.get(item.id);
+          const rowParams = params
+            ? extractParametersFromExpressions([
+                { expr: item.pExpr, context: "scalar2d" },
+                { expr: item.qExpr, context: "scalar2d" },
+              ])
+            : [];
 
           return (
             <div
@@ -661,6 +808,7 @@ export default function PlotExpressionsSection({
                   {compiled.error}
                 </p>
               ) : (
+                !open &&
                 compiled?.pTex &&
                 compiled?.qTex && (
                   <div className="overflow-x-auto pl-6 text-[11px] text-text/75">
@@ -673,51 +821,60 @@ export default function PlotExpressionsSection({
               )}
 
               {supportsColormapRamps && item.colorByMagnitude && (
-                  <div className="pl-6 flex flex-col gap-0.5">
-                    <div
-                      aria-hidden="true"
-                      className="h-1.5 rounded-[0.15rem] opacity-90"
-                      style={{ background: rampCss(rampDef) }}
-                    />
-                    {legend && (
-                      <div className="flex justify-between font-mono text-[10px] tabular-nums text-text/60">
-                        <span>
-                          ‖F‖ [{formatValue(legend.min, 3)},{" "}
-                          {formatValue(legend.max, 3)}]
-                        </span>
-                        <span>{rampDef.name}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
+                <div className="pl-6 flex flex-col gap-0.5">
+                  <div
+                    aria-hidden="true"
+                    className="h-1.5 rounded-[0.15rem] opacity-90"
+                    style={{ background: rampCss(rampDef) }}
+                  />
+                  {legend && (
+                    <div className="flex justify-between font-mono text-[10px] tabular-nums text-text/60">
+                      <span>
+                        ‖F‖ [{formatValue(legend.min, 3)},{" "}
+                        {formatValue(legend.max, 3)}]
+                      </span>
+                      <span>{rampDef.name}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {params && rowParams.length > 0 && (
+                <div className="pl-6">
+                  <InlineParameterSliders
+                    paramNames={rowParams}
+                    params={params}
+                  />
+                </div>
+              )}
 
               {open && (
                 <div className="flex flex-col gap-2 pl-6">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <label className="text-[10.5px] text-text/70 space-y-0.5">
-                      <span>P(x, y)</span>
-                      <input
-                        type="text"
-                        aria-label={`Quiver P(x,y) for ${item.name}`}
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-6 shrink-0 font-mono text-[10.5px] text-text/70">
+                        P=
+                      </span>
+                      <ExpressionField
+                        mode={inputMode}
+                        ariaLabel={`Quiver P(x,y) for ${item.name}`}
+                        keyboardLabel={`${item.name} P(x,y)`}
                         value={item.pExpr}
-                        onChange={(e) =>
-                          onUpdateItem(item.id, { pExpr: e.target.value })
-                        }
-                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 font-mono text-xs text-text focus-visible:border-secondary focus-visible:outline-none"
+                        onChange={(pExpr) => onUpdateItem(item.id, { pExpr })}
                       />
-                    </label>
-                    <label className="text-[10.5px] text-text/70 space-y-0.5">
-                      <span>Q(x, y)</span>
-                      <input
-                        type="text"
-                        aria-label={`Quiver Q(x,y) for ${item.name}`}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-6 shrink-0 font-mono text-[10.5px] text-text/70">
+                        Q=
+                      </span>
+                      <ExpressionField
+                        mode={inputMode}
+                        ariaLabel={`Quiver Q(x,y) for ${item.name}`}
+                        keyboardLabel={`${item.name} Q(x,y)`}
                         value={item.qExpr}
-                        onChange={(e) =>
-                          onUpdateItem(item.id, { qExpr: e.target.value })
-                        }
-                        className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 font-mono text-xs text-text focus-visible:border-secondary focus-visible:outline-none"
+                        onChange={(qExpr) => onUpdateItem(item.id, { qExpr })}
                       />
-                    </label>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-[10.5px] text-text/70">
@@ -796,6 +953,9 @@ export default function PlotExpressionsSection({
             : (getRampDef(item.colormap).id as RampId);
         const heatmapRampDef = getRampDef(heatmapRampId);
         const heatmapLegend = legendById?.get(item.id);
+        const heatmapParams = params
+          ? extractParametersFromExpression(item.expression, "scalar2d")
+          : [];
         return (
           <div
             key={item.id}
@@ -841,6 +1001,7 @@ export default function PlotExpressionsSection({
                 {compiled.error}
               </p>
             ) : (
+              !open &&
               compiled?.tex && (
                 <div className="overflow-x-auto pl-6 text-[11px] text-text/75">
                   <Tex math={`f(x,y) = ${compiled.tex}`} errorColor="#dc2626" />
@@ -867,20 +1028,30 @@ export default function PlotExpressionsSection({
               </div>
             )}
 
+            {params && heatmapParams.length > 0 && (
+              <div className="pl-6">
+                <InlineParameterSliders
+                  paramNames={heatmapParams}
+                  params={params}
+                />
+              </div>
+            )}
+
             {open && (
               <div className="flex flex-col gap-2 pl-6">
                 <div className="flex items-center gap-1.5">
                   <span className="shrink-0 font-mono text-[10.5px] text-text/60">
                     f=
                   </span>
-                  <input
-                    type="text"
-                    aria-label={`Heatmap scalar field for ${item.name}`}
+                  <ExpressionField
+                    mode={inputMode}
+                    ariaLabel={`Heatmap scalar field for ${item.name}`}
+                    keyboardLabel={`Heatmap ${item.name}`}
                     value={item.expression}
-                    onChange={(e) =>
-                      onUpdateItem(item.id, { expression: e.target.value })
+                    onChange={(expression) =>
+                      onUpdateItem(item.id, { expression })
                     }
-                    className="min-w-0 flex-1 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 font-mono text-xs text-text focus-visible:border-secondary focus-visible:outline-none"
+                    hasError={Boolean(compiled?.error)}
                   />
                 </div>
                 <RampSelect

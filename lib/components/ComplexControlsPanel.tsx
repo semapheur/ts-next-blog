@@ -1,8 +1,19 @@
 "use client"
 
 import { useState } from "react"
+import CanvasMathInput from "lib/components/math/CanvasMathInput"
+import InlineParameterSliders from "lib/components/math/InlineParameterSliders"
+import { PlotSegmented } from "lib/components/plot/PlotUiPrimitives"
 import Slider from "lib/components/Slider"
 import Tex from "lib/components/Tex"
+import {
+  getMeshResolutionRange3D,
+  snapPowerOf2Exp3D,
+} from "lib/graphing/plot3dMath"
+import {
+  extractParametersFromExpression,
+  type ParameterStoreController,
+} from "lib/mathEditor/mathParameters"
 import {
   cAbs,
   cArg,
@@ -91,6 +102,7 @@ interface ComplexControlsPanelProps {
   activeBounds3d?: Bounds3D
   onChangeDomainMode3d?: (mode: DomainMode3D) => void
   onUpdateBounds3d?: (patch: Partial<Bounds3D>) => void
+  params?: ParameterStoreController
 }
 
 function Section({
@@ -265,7 +277,12 @@ export default function ComplexControlsPanel({
   activeBounds3d = DEFAULT_BOUNDS_3D,
   onChangeDomainMode3d,
   onUpdateBounds3d,
+  params,
 }: ComplexControlsPanelProps) {
+  const [exprInputMode, setExprInputMode] = useState<"canvas" | "raw">("canvas")
+  const complexParamNames = params
+    ? extractParametersFromExpression(expression, "complex")
+    : []
   const prec = inspectionConfig.precision
   const selectedFeature =
     features.find((f) => f.id === selectedFeatureId) ?? null
@@ -289,17 +306,58 @@ export default function ComplexControlsPanel({
       {/* 1. Complex Expression & Presets */}
       <Section title="Complex Function" defaultOpen={true} summary="f(z)">
         <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5 border border-text/20 dark:border-white/20 rounded-sm px-2 py-1 bg-primary focus-within:border-secondary">
-            <span className="text-xs font-mono text-text/60 shrink-0">f(z) =</span>
-            <input
-              type="text"
-              value={expression}
-              onChange={(e) => onExpressionChange(e.target.value)}
-              spellCheck={false}
-              aria-label="Complex function expression"
-              className="w-full min-w-0 bg-transparent text-xs font-mono text-text focus:outline-none"
-              placeholder="(z^2 - 1) / (z^2 + 1)"
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10.5px] font-medium text-text/55">
+              Input mode
+            </span>
+            <PlotSegmented<"canvas" | "raw">
+              size="xs"
+              fullWidth={false}
+              ariaLabel="Complex expression input mode"
+              value={exprInputMode}
+              onChange={setExprInputMode}
+              options={[
+                {
+                  value: "canvas",
+                  label: "Canvas",
+                  title: "Interactive 2D mathematical canvas editor",
+                },
+                {
+                  value: "raw",
+                  label: "Raw",
+                  title: "Plain text mathjs expression input",
+                },
+              ]}
             />
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs font-mono text-text/60 shrink-0">f(z) =</span>
+            {exprInputMode === "canvas" ? (
+              <CanvasMathInput
+                ariaLabel="Complex function expression"
+                keyboardLabel="f(z)"
+                value={expression}
+                onChange={onExpressionChange}
+                placeholder="(z^2 - 1) / (z^2 + 1)"
+                hasError={Boolean(compiled.error)}
+                compact={true}
+              />
+            ) : (
+              <input
+                type="text"
+                value={expression}
+                onChange={(e) => onExpressionChange(e.target.value)}
+                spellCheck={false}
+                aria-label="Complex function expression"
+                className={`w-full min-w-0 rounded-sm border bg-primary px-2 py-1 text-xs font-mono text-text focus:border-secondary focus:outline-none ${
+                  compiled.error
+                    ? "border-red-500/70 dark:border-red-400/70"
+                    : "border-text/20 dark:border-white/20"
+                }`}
+                placeholder="(z^2 - 1) / (z^2 + 1)"
+              />
+            )}
           </div>
 
           {compiled.error ? (
@@ -307,11 +365,19 @@ export default function ComplexControlsPanel({
               {compiled.error}
             </p>
           ) : (
+            exprInputMode === "raw" &&
             compiled.tex && (
               <div className="overflow-x-auto py-1 text-xs text-text/85">
                 <Tex errorColor="#ef4444">{`f(z) = ${compiled.tex}`}</Tex>
               </div>
             )
+          )}
+
+          {params && complexParamNames.length > 0 && (
+            <InlineParameterSliders
+              paramNames={complexParamNames}
+              params={params}
+            />
           )}
 
           {compiled.ok && compiled.meta.usesNonHolomorphic && (
@@ -417,16 +483,36 @@ export default function ComplexControlsPanel({
             format={(v) => `±${v.toFixed(2)}`}
             onChange={(v) => onUpdateComplex3d({ clampMax: v })}
           />
-          <SliderRow
-            label="Mesh resolution"
-            value={complex3dConfig.resolution}
-            defaultValue={DEFAULT_COMPLEX_3D_CONFIG.resolution}
-            min={24}
-            max={96}
-            step={4}
-            format={(v) => `${Math.round(v)}×${Math.round(v)}`}
-            onChange={(v) => onUpdateComplex3d({ resolution: Math.round(v) })}
-          />
+          {(() => {
+            const resRange = getMeshResolutionRange3D(activeBounds3d)
+            const expValue = snapPowerOf2Exp3D(
+              complex3dConfig.resolution,
+              resRange.minExp,
+              resRange.maxExp,
+            )
+            const defaultExp = snapPowerOf2Exp3D(
+              resRange.recommended,
+              resRange.minExp,
+              resRange.maxExp,
+            )
+            return (
+              <SliderRow
+                label="Mesh resolution"
+                value={expValue}
+                defaultValue={defaultExp}
+                min={resRange.minExp}
+                max={resRange.maxExp}
+                step={1}
+                format={(exp) => {
+                  const n = 1 << Math.round(exp)
+                  return `${n}×${n}`
+                }}
+                onChange={(exp) =>
+                  onUpdateComplex3d({ resolution: 1 << Math.round(exp) })
+                }
+              />
+            )
+          })()}
           <SliderRow
             label="Surface opacity"
             value={complex3dConfig.opacity}

@@ -136,6 +136,30 @@ test("compileComplexExpression validates AST and emits WGSL/GLSL parity", () => 
   assert.ok(badFn.error?.includes("Unsupported"))
 })
 
+test("compileComplexExpression supports scoped dynamic parameters for CPU and WGSL/GLSL", () => {
+  const withoutScope = compileComplexExpression("a * z + b")
+  assert.equal(withoutScope.ok, false)
+  assert.ok(withoutScope.error?.includes("Unknown symbol"))
+
+  const withScope = compileComplexExpression("a * z + b", { a: 2, b: -1.5 })
+  assert.equal(withScope.ok, true)
+  assert.ok(withScope.evaluator)
+  const val = withScope.evaluator({ re: 3, im: 4 })
+  assertNear(val.re, 4.5, 1e-12)
+  assertNear(val.im, 8, 1e-12)
+  assert.ok(withScope.wgslExpr.includes("vec2f(2.0, 0.0)"))
+  assert.ok(withScope.wgslExpr.includes("vec2f(-1.5, 0.0)"))
+  assert.ok(withScope.glslExpr.includes("vec2(2.0, 0.0)"))
+  assert.ok(withScope.glslExpr.includes("vec2(-1.5, 0.0)"))
+  assert.ok(withScope.tex.includes("a"))
+  assert.ok(withScope.tex.includes("b"))
+
+  const wgsl2d = buildComplexWgslShader(withScope.wgslExpr)
+  const glsl2d = buildComplexGlslFragment(withScope.glslExpr)
+  assert.ok(wgsl2d.includes(withScope.wgslExpr))
+  assert.ok(glsl2d.includes(withScope.glslExpr))
+})
+
 test("color conversions stay in [0,1]^3 and OKLCH holds perceptual lightness", () => {
   const relLum = (rgb: [number, number, number]) =>
     0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]

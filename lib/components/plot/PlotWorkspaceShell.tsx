@@ -20,6 +20,7 @@ interface PlotWorkspaceShellProps {
   viewportHint?: string;
   sidebar: ReactNode;
   viewport: ReactNode;
+  dockedBottom?: ReactNode;
   initialSidebarWidth?: number;
   minSidebarWidth?: number;
   maxSidebarWidth?: number;
@@ -37,6 +38,7 @@ export default function PlotWorkspaceShell({
   viewportHint,
   sidebar,
   viewport,
+  dockedBottom,
   initialSidebarWidth = 336,
   minSidebarWidth = 250,
   maxSidebarWidth = 560,
@@ -208,77 +210,80 @@ export default function PlotWorkspaceShell({
           </>
         )}
 
-        {/* Viewport stays stably mounted regardless of sidebar/toolbar collapse */}
-        <section
-          key="viewport"
-          aria-label="Interactive graph viewport"
-          className="relative flex-1 min-w-0 min-h-[260px] h-full overflow-hidden bg-primary"
-        >
-          {viewport}
+        {/* Right column: viewport + optional docked bottom tray (math keyboard) */}
+        <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden bg-primary">
+          <section
+            key="viewport"
+            aria-label="Interactive graph viewport"
+            className="relative flex-1 min-w-0 min-h-[220px] overflow-hidden bg-primary"
+          >
+            {viewport}
 
-          {/* Top-left viewport overlay: collapsed Toolbar toggle + mode hint banner */}
-          {((toolbar && !toolbarOpen) || viewportHint) && (
-            <div className="pointer-events-none absolute top-2.5 left-2.5 right-2.5 z-30 flex flex-wrap items-center gap-2">
-              {toolbar && !toolbarOpen && (
+            {/* Top-left viewport overlay: collapsed Toolbar toggle + mode hint banner */}
+            {((toolbar && !toolbarOpen) || viewportHint) && (
+              <div className="pointer-events-none absolute top-2.5 left-2.5 right-2.5 z-30 flex flex-wrap items-center gap-2">
+                {toolbar && !toolbarOpen && (
+                  <button
+                    type="button"
+                    onClick={onToggleToolbar}
+                    aria-expanded={false}
+                    aria-label="Show top toolbar"
+                    title="Show top toolbar"
+                    className="pointer-events-auto inline-flex items-center gap-1.5 rounded-sm border border-text/20 dark:border-white/20 bg-primary/92 px-2.5 py-1 text-xs font-medium text-text/85 shadow-sm backdrop-blur-sm hover:bg-primary hover:text-text whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-secondary"
+                  >
+                    <svg
+                      aria-hidden="true"
+                      viewBox="0 0 12 12"
+                      className="h-3 w-3 shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M2.5 4.5 6 8l3.5-3.5" />
+                    </svg>
+                    <span>Toolbar</span>
+                  </button>
+                )}
+                {viewportHint && (
+                  <div className="pointer-events-none max-w-[min(28rem,calc(100%-1.5rem))] rounded-sm border border-text/15 dark:border-white/15 bg-primary/88 px-2.5 py-1 text-[11.5px] text-text/85 shadow-xs backdrop-blur-sm">
+                    {viewportHint}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Reopen handle when sidebar is collapsed */}
+            {!panelOpen && (
+              <div className="absolute left-2.5 bottom-2.5 z-30 flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={onToggleToolbar}
+                  onClick={onTogglePanel}
                   aria-expanded={false}
-                  aria-label="Show top toolbar"
-                  title="Show top toolbar"
-                  className="pointer-events-auto inline-flex items-center gap-1.5 rounded-sm border border-text/20 dark:border-white/20 bg-primary/92 px-2.5 py-1 text-xs font-medium text-text/85 shadow-sm backdrop-blur-sm hover:bg-primary hover:text-text whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-secondary"
+                  aria-label="Expand controls panel"
+                  className="flex items-center gap-1.5 rounded-sm border border-text/20 dark:border-white/20 bg-primary/92 px-2.5 py-1 text-xs font-medium text-text/85 shadow-sm backdrop-blur-sm hover:bg-primary hover:text-text cursor-pointer focus-visible:outline-2 focus-visible:outline-secondary"
                 >
                   <svg
                     aria-hidden="true"
-                    viewBox="0 0 12 12"
-                    className="h-3 w-3 shrink-0"
+                    viewBox="0 0 16 16"
+                    className="h-3.5 w-3.5"
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth="1.6"
+                    strokeWidth="1.5"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   >
-                    <path d="M2.5 4.5 6 8l3.5-3.5" />
+                    <path d="M6.5 3.5 11 8l-4.5 4.5" />
+                    <path d="M3.5 3.5 8 8l-4.5 4.5" />
                   </svg>
-                  <span>Toolbar</span>
+                  <span>Controls</span>
                 </button>
-              )}
-              {viewportHint && (
-                <div className="pointer-events-none max-w-[min(28rem,calc(100%-1.5rem))] rounded-sm border border-text/15 dark:border-white/15 bg-primary/88 px-2.5 py-1 text-[11.5px] text-text/85 shadow-xs backdrop-blur-sm">
-                  {viewportHint}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Reopen handle when sidebar is collapsed */}
-          {!panelOpen && (
-            <div className="absolute left-2.5 bottom-2.5 z-30 flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={onTogglePanel}
-                aria-expanded={false}
-                aria-label="Expand controls panel"
-                className="flex items-center gap-1.5 rounded-sm border border-text/20 dark:border-white/20 bg-primary/92 px-2.5 py-1 text-xs font-medium text-text/85 shadow-sm backdrop-blur-sm hover:bg-primary hover:text-text cursor-pointer focus-visible:outline-2 focus-visible:outline-secondary"
-              >
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 16 16"
-                  className="h-3.5 w-3.5"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M6.5 3.5 11 8l-4.5 4.5" />
-                  <path d="M3.5 3.5 8 8l-4.5 4.5" />
-                </svg>
-                <span>Controls</span>
-              </button>
-            </div>
-          )}
-        </section>
+              </div>
+            )}
+          </section>
+          {dockedBottom}
+        </div>
       </div>
     </main>
   );

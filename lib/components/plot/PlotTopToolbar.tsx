@@ -4,6 +4,7 @@ import {
   PLOT_EXPORT_FORMATS,
   type PlotExportFormat,
 } from "lib/graphing/plotExport";
+import type { ProjectionMode3D } from "lib/graphing/plot3dTypes";
 import type { AngleUnit, AxisLayout } from "lib/graphing/types";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PlotSegmented } from "./PlotUiPrimitives";
@@ -25,6 +26,8 @@ interface PlotTopToolbarProps {
   onModeChange: (mode: string) => void;
   axisLayout?: AxisLayout;
   onAxisLayoutChange?: (layout: AxisLayout) => void;
+  projectionMode?: ProjectionMode3D;
+  onProjectionModeChange?: (mode: ProjectionMode3D) => void;
   angleUnit?: AngleUnit;
   onAngleUnitChange?: (unit: AngleUnit) => void;
   showCrosshair?: boolean;
@@ -49,6 +52,8 @@ export default function PlotTopToolbar({
   onModeChange,
   axisLayout,
   onAxisLayoutChange,
+  projectionMode,
+  onProjectionModeChange,
   angleUnit,
   onAngleUnitChange,
   showCrosshair,
@@ -143,6 +148,29 @@ export default function PlotTopToolbar({
             options={[
               { value: "cross", label: "Cross axis" },
               { value: "border", label: "Border axis" },
+            ]}
+          />
+        )}
+
+        {projectionMode && onProjectionModeChange && (
+          <PlotSegmented<ProjectionMode3D>
+            ariaLabel="3D projection mode"
+            value={projectionMode}
+            onChange={onProjectionModeChange}
+            size="xs"
+            variant="subtle"
+            fullWidth={false}
+            options={[
+              {
+                value: "orthographic",
+                label: "Ortho",
+                title: "Orthographic projection (default)",
+              },
+              {
+                value: "perspective",
+                label: "Persp",
+                title: "Perspective projection",
+              },
             ]}
           />
         )}

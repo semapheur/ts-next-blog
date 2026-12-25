@@ -151,7 +151,10 @@ function toFiniteReal(val: unknown): number {
   return Number.NaN
 }
 
-function validateThetaVariables(ast: MathNode): string | null {
+function validateThetaVariables(
+  ast: MathNode,
+  paramValues?: Record<string, number>,
+): string | null {
   let unknown: string | null = null
   const fnNames = new Set<string>()
   ast.traverse((node, _path, parent) => {
@@ -171,7 +174,8 @@ function validateThetaVariables(ast: MathNode): string | null {
       if (
         name !== "theta" &&
         !ALLOWED_CONSTANTS.has(name) &&
-        !fnNames.has(name)
+        !fnNames.has(name) &&
+        !(paramValues && Object.prototype.hasOwnProperty.call(paramValues, name))
       ) {
         unknown = name
       }
@@ -188,6 +192,7 @@ function validateThetaVariables(ast: MathNode): string | null {
  */
 export function compilePolarFunction(
   expression: string,
+  paramValues?: Record<string, number>,
 ): CompiledResult<ScalarEvaluator> {
   const normalized = expression.trim().replaceAll("θ", "theta")
   if (!normalized) {
@@ -195,7 +200,7 @@ export function compilePolarFunction(
   }
   try {
     const ast = parse(normalized)
-    const varError = validateThetaVariables(ast)
+    const varError = validateThetaVariables(ast, paramValues)
     if (varError) {
       return { ok: false, evaluator: null, tex: "", error: varError }
     }
@@ -206,7 +211,7 @@ export function compilePolarFunction(
     } catch {
       tex = normalized
     }
-    const scope = { theta: 0 }
+    const scope: Record<string, number> = { ...(paramValues ?? {}), theta: 0 }
     const evaluator: ScalarEvaluator = (thetaRad: number) => {
       scope.theta = thetaRad
       try {

@@ -373,6 +373,7 @@ function emptyMeta(): ComplexFunctionMeta {
 
 export function compileComplexExpression(
   expression: string,
+  paramValues?: Record<string, number>,
 ): CompiledComplexExpression {
   const trimmed = expression.trim()
   const baseMeta = emptyMeta()
@@ -466,6 +467,16 @@ export function compileComplexExpression(
             wgsl: `vec2f(${re}, ${im})`,
             glsl: `vec2(${re}, ${im})`,
             evalFn: () => c,
+          }
+        }
+        if (paramValues && Object.prototype.hasOwnProperty.call(paramValues, name)) {
+          const raw = paramValues[name]
+          const val = Number.isFinite(raw) ? raw : 0
+          const f = fmtFloat(val)
+          return {
+            wgsl: `vec2f(${f}, 0.0)`,
+            glsl: `vec2(${f}, 0.0)`,
+            evalFn: () => ({ re: val, im: 0 }),
           }
         }
         throw new Error(`Unknown symbol "${name}" (use z, x, y, i, pi, e, tau, phi)`)
