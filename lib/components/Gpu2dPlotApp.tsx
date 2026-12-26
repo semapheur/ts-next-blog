@@ -4677,12 +4677,19 @@ export default function Gpu2dPlotApp() {
     const plot = plotRef.current;
     if (!plot) return;
 
-    const showInspectProjections = mode3d === "inspect" && Boolean(hoverHit3d);
+    const hoverWorld = hoverHit3d?.world;
+    const isValidHover = Boolean(
+      hoverWorld &&
+      Number.isFinite(hoverWorld.x) &&
+      Number.isFinite(hoverWorld.y) &&
+      Number.isFinite(hoverWorld.z),
+    );
+    const showInspectProjections = mode3d === "inspect" && isValidHover;
     let inspectLineVertices: Float32Array | undefined;
     let markers = scene3dContent.sceneBase.screenMarkers;
 
-    if (hoverHit3d) {
-      const p = hoverHit3d.world;
+    if (isValidHover && hoverWorld) {
+      const p = hoverWorld;
       const hoverMarker = {
         world: p,
         radius: 5.5,
@@ -4692,92 +4699,146 @@ export default function Gpu2dPlotApp() {
         shape: 0 as const,
       };
       if (showInspectProjections) {
-        const { eye } = getCameraBasis(displayCamera3d);
-        const walls = selectBackWalls3D(effectiveBounds3d, eye);
-        const xyProj: Vec3 = { x: p.x, y: p.y, z: walls.zWall };
-        const xzProj: Vec3 = { x: p.x, y: walls.yWall, z: p.z };
-        const zyProj: Vec3 = { x: walls.xWall, y: p.y, z: p.z };
-        const cXY: [number, number, number, number] = [0.22, 0.48, 0.96, 0.88];
-        const cXZ: [number, number, number, number] = [0.06, 0.67, 0.45, 0.88];
-        const cZY: [number, number, number, number] = [0.88, 0.24, 0.26, 0.88];
-        inspectLineVertices = new Float32Array([
-          // Projection onto XY plane (along Z)
-          p.x,
-          p.y,
-          p.z,
-          cXY[0],
-          cXY[1],
-          cXY[2],
-          cXY[3],
-          xyProj.x,
-          xyProj.y,
-          xyProj.z,
-          cXY[0],
-          cXY[1],
-          cXY[2],
-          cXY[3],
-          // Projection onto XZ plane (along Y)
-          p.x,
-          p.y,
-          p.z,
-          cXZ[0],
-          cXZ[1],
-          cXZ[2],
-          cXZ[3],
-          xzProj.x,
-          xzProj.y,
-          xzProj.z,
-          cXZ[0],
-          cXZ[1],
-          cXZ[2],
-          cXZ[3],
-          // Projection onto ZY plane (along X)
-          p.x,
-          p.y,
-          p.z,
-          cZY[0],
-          cZY[1],
-          cZY[2],
-          cZY[3],
-          zyProj.x,
-          zyProj.y,
-          zyProj.z,
-          cZY[0],
-          cZY[1],
-          cZY[2],
-          cZY[3],
-        ]);
-        const dotStroke: [number, number, number, number] = [
-          0.08, 0.08, 0.1, 0.85,
-        ];
-        markers = [
-          ...scene3dContent.sceneBase.screenMarkers,
-          {
-            world: xyProj,
-            radius: 3.6,
-            fill: cXY,
-            stroke: dotStroke,
-            strokeWidth: 1,
-            shape: 0 as const,
-          },
-          {
-            world: xzProj,
-            radius: 3.6,
-            fill: cXZ,
-            stroke: dotStroke,
-            strokeWidth: 1,
-            shape: 0 as const,
-          },
-          {
-            world: zyProj,
-            radius: 3.6,
-            fill: cZY,
-            stroke: dotStroke,
-            strokeWidth: 1,
-            shape: 0 as const,
-          },
-          hoverMarker,
-        ];
+        const b = effectiveBounds3d;
+        const hasValidBounds =
+          Number.isFinite(b.xMin) &&
+          Number.isFinite(b.xMax) &&
+          Number.isFinite(b.yMin) &&
+          Number.isFinite(b.yMax) &&
+          Number.isFinite(b.zMin) &&
+          Number.isFinite(b.zMax) &&
+          b.xMax >= b.xMin &&
+          b.yMax >= b.yMin &&
+          b.zMax >= b.zMin;
+
+        if (hasValidBounds) {
+          const { eye } = getCameraBasis(displayCamera3d);
+          const walls = selectBackWalls3D(b, eye);
+          const clamp = (v: number, lo: number, hi: number) =>
+            Math.max(lo, Math.min(hi, v));
+          const px = clamp(p.x, b.xMin, b.xMax);
+          const py = clamp(p.y, b.yMin, b.yMax);
+          const pz = clamp(p.z, b.zMin, b.zMax);
+
+          const xyProj: Vec3 = { x: px, y: py, z: walls.zWall };
+          const xzProj: Vec3 = { x: px, y: walls.yWall, z: pz };
+          const zyProj: Vec3 = { x: walls.xWall, y: py, z: pz };
+
+          type Rgba = [number, number, number, number];
+          const cXY: Rgba = [0.22, 0.48, 0.96, 0.88];
+          const cXZ: Rgba = [0.06, 0.67, 0.45, 0.88];
+          const cZY: Rgba = [0.88, 0.24, 0.26, 0.88];
+          const gXY: Rgba = [0.22, 0.48, 0.96, 0.48];
+          const gXZ: Rgba = [0.06, 0.67, 0.45, 0.48];
+          const gZY: Rgba = [0.88, 0.24, 0.26, 0.48];
+
+          const verts: number[] = [];
+          const pushSeg = (a: Vec3, c: Vec3, col: Rgba) => {
+            verts.push(
+              a.x,
+              a.y,
+              a.z,
+              col[0],
+              col[1],
+              col[2],
+              col[3],
+              c.x,
+              c.y,
+              c.z,
+              col[0],
+              col[1],
+              col[2],
+              col[3],
+            );
+          };
+
+          // Orthogonal drop lines from hovered point onto the 3 back coordinate planes
+          pushSeg(p, xyProj, cXY);
+          pushSeg(p, xzProj, cXZ);
+          pushSeg(p, zyProj, cZY);
+
+          // Intersection lines of the 3 axis-aligned planes through p with the back walls:
+          // XY plane through p (z = pz) ∩ back XZ wall (y = yWall) & back YZ wall (x = xWall)
+          if (b.xMax > b.xMin) {
+            pushSeg(
+              { x: b.xMin, y: walls.yWall, z: pz },
+              { x: b.xMax, y: walls.yWall, z: pz },
+              gXY,
+            );
+          }
+          if (b.yMax > b.yMin) {
+            pushSeg(
+              { x: walls.xWall, y: b.yMin, z: pz },
+              { x: walls.xWall, y: b.yMax, z: pz },
+              gXY,
+            );
+          }
+
+          // XZ plane through p (y = py) ∩ back XY wall (z = zWall) & back YZ wall (x = xWall)
+          if (b.xMax > b.xMin) {
+            pushSeg(
+              { x: b.xMin, y: py, z: walls.zWall },
+              { x: b.xMax, y: py, z: walls.zWall },
+              gXZ,
+            );
+          }
+          if (b.zMax > b.zMin) {
+            pushSeg(
+              { x: walls.xWall, y: py, z: b.zMin },
+              { x: walls.xWall, y: py, z: b.zMax },
+              gXZ,
+            );
+          }
+
+          // YZ plane through p (x = px) ∩ back XY wall (z = zWall) & back XZ wall (y = yWall)
+          if (b.yMax > b.yMin) {
+            pushSeg(
+              { x: px, y: b.yMin, z: walls.zWall },
+              { x: px, y: b.yMax, z: walls.zWall },
+              gZY,
+            );
+          }
+          if (b.zMax > b.zMin) {
+            pushSeg(
+              { x: px, y: walls.yWall, z: b.zMin },
+              { x: px, y: walls.yWall, z: b.zMax },
+              gZY,
+            );
+          }
+
+          inspectLineVertices = new Float32Array(verts);
+          const dotStroke: Rgba = [0.08, 0.08, 0.1, 0.85];
+          markers = [
+            ...scene3dContent.sceneBase.screenMarkers,
+            {
+              world: xyProj,
+              radius: 3.6,
+              fill: cXY,
+              stroke: dotStroke,
+              strokeWidth: 1,
+              shape: 0 as const,
+            },
+            {
+              world: xzProj,
+              radius: 3.6,
+              fill: cXZ,
+              stroke: dotStroke,
+              strokeWidth: 1,
+              shape: 0 as const,
+            },
+            {
+              world: zyProj,
+              radius: 3.6,
+              fill: cZY,
+              stroke: dotStroke,
+              strokeWidth: 1,
+              shape: 0 as const,
+            },
+            hoverMarker,
+          ];
+        } else {
+          markers = [...scene3dContent.sceneBase.screenMarkers, hoverMarker];
+        }
       } else {
         markers = [...scene3dContent.sceneBase.screenMarkers, hoverMarker];
       }
