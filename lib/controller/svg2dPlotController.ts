@@ -19,6 +19,7 @@ import {
   getWorldBounds,
   niceGridUnit,
   sampleParametricCurve,
+  sampleQuiverVectors,
   sampleRealFunction,
   scaleTransformAxisAtPoint,
   screenToWorld,
@@ -27,6 +28,11 @@ import {
   type Scalar2DEvaluator,
   type ScalarEvaluator,
 } from "lib/graphing/mathEngine";
+import {
+  DEFAULT_QUIVER_SETTINGS,
+  DEFAULT_STREAMLINE_SETTINGS,
+  computeStreamlines,
+} from "lib/graphing/streamlines";
 import {
   buildPolarSectorTriangles,
   cartesianToPolar,
@@ -122,6 +128,7 @@ export interface SvgSceneState {
   extrema: ExtremumItem[];
   polarExtrema: ExtremumItem[];
   paramValues?: Record<string, number>;
+  drawOrder?: string[];
 }
 
 export interface SvgPlotCallbacks {
@@ -473,19 +480,31 @@ function scopeForExpr(
 export function compileSvgSceneItems(state: SvgSceneState) {
   const pv = state.paramValues;
   const real: CompiledRealEntry[] = state.realFunctions.map((item) => {
-    const res = compileRealFunction(item.expression, scopeForExpr(item.expression, "real2d", pv));
+    const res = compileRealFunction(
+      item.expression,
+      scopeForExpr(item.expression, "real2d", pv),
+    );
     return { item, fn: res.evaluator, tex: res.tex, error: res.error };
   });
 
   const polar: CompiledPolarEntry[] = state.polarFunctions.map((item) => {
-    const res = compilePolarFunction(item.expression, scopeForExpr(item.expression, "polar2d", pv));
+    const res = compilePolarFunction(
+      item.expression,
+      scopeForExpr(item.expression, "polar2d", pv),
+    );
     return { item, fn: res.evaluator, tex: res.tex, error: res.error };
   });
 
   const parametric: CompiledParametricEntry[] = state.parametricCurves.map(
     (item) => {
-      const rx = compileParametricFunction(item.xExpr, scopeForExpr(item.xExpr, "parametric2d", pv));
-      const ry = compileParametricFunction(item.yExpr, scopeForExpr(item.yExpr, "parametric2d", pv));
+      const rx = compileParametricFunction(
+        item.xExpr,
+        scopeForExpr(item.xExpr, "parametric2d", pv),
+      );
+      const ry = compileParametricFunction(
+        item.yExpr,
+        scopeForExpr(item.yExpr, "parametric2d", pv),
+      );
       const err = rx.error
         ? `x(t): ${rx.error}`
         : ry.error
@@ -503,13 +522,22 @@ export function compileSvgSceneItems(state: SvgSceneState) {
   );
 
   const contours: CompiledContourEntry[] = state.contourPlots.map((item) => {
-    const res = compileScalarField(item.expression, scopeForExpr(item.expression, "scalar2d", pv));
+    const res = compileScalarField(
+      item.expression,
+      scopeForExpr(item.expression, "scalar2d", pv),
+    );
     return { item, fn: res.evaluator, tex: res.tex, error: res.error };
   });
 
   const quivers: CompiledQuiverEntry[] = state.quiverFields.map((item) => {
-    const rp = compileScalarField(item.pExpr, scopeForExpr(item.pExpr, "scalar2d", pv));
-    const rq = compileScalarField(item.qExpr, scopeForExpr(item.qExpr, "scalar2d", pv));
+    const rp = compileScalarField(
+      item.pExpr,
+      scopeForExpr(item.pExpr, "scalar2d", pv),
+    );
+    const rq = compileScalarField(
+      item.qExpr,
+      scopeForExpr(item.qExpr, "scalar2d", pv),
+    );
     const err = rp.error
       ? `P: ${rp.error}`
       : rq.error
@@ -688,10 +716,7 @@ function sampleContourField(
         probeCount++;
         const cellMin = Math.min(v00, v10, v01, v11);
         const cellMax = Math.max(v00, v10, v01, v11);
-        if (
-          vMid < cellMin - spanZ * 0.08 ||
-          vMid > cellMax + spanZ * 0.08
-        ) {
+        if (vMid < cellMin - spanZ * 0.08 || vMid > cellMax + spanZ * 0.08) {
           aliasCount++;
         }
       }
@@ -741,7 +766,13 @@ export function buildColoredContourBatches(
   rampId: RampId,
   quality: ContourQuality = "high",
 ): Array<{ d: string; stroke: string; strokeWidth: number }> {
-  const initialSample = sampleContourField(fn, transform, width, height, quality);
+  const initialSample = sampleContourField(
+    fn,
+    transform,
+    width,
+    height,
+    quality,
+  );
   if (!initialSample) return [];
 
   const numLevels = Math.max(2, Math.min(28, Math.round(levels)));
@@ -777,7 +808,11 @@ export function buildColoredContourBatches(
         }
         const cellMin = Math.min(vTL, vTR, vBR, vBL);
         const cellMax = Math.max(vTL, vTR, vBR, vBL);
-        if (cellMax >= firstLevel && cellMin <= lastLevel && cellMax > cellMin) {
+        if (
+          cellMax >= firstLevel &&
+          cellMin <= lastLevel &&
+          cellMax > cellMin
+        ) {
           if (c < cMin) cMin = c;
           if (c > cMax) cMax = c;
           if (r < rMin) rMin = r;
@@ -905,14 +940,20 @@ export function buildColoredContourBatches(
 
         if (bTL !== bTR) {
           const d = vTR - vTL;
-          const t = Math.abs(d) < 1e-12 ? 0.5 : Math.max(0, Math.min(1, (level - vTL) / d));
+          const t =
+            Math.abs(d) < 1e-12
+              ? 0.5
+              : Math.max(0, Math.min(1, (level - vTL) / d));
           p0x = x0 + t * cellW;
           p0y = y0;
           pCount = 1;
         }
         if (bTR !== bBR) {
           const d = vBR - vTR;
-          const t = Math.abs(d) < 1e-12 ? 0.5 : Math.max(0, Math.min(1, (level - vTR) / d));
+          const t =
+            Math.abs(d) < 1e-12
+              ? 0.5
+              : Math.max(0, Math.min(1, (level - vTR) / d));
           const px = x1;
           const py = y0 + t * cellH;
           if (pCount === 0) {
@@ -926,7 +967,10 @@ export function buildColoredContourBatches(
         }
         if (bBR !== bBL) {
           const d = vBR - vBL;
-          const t = Math.abs(d) < 1e-12 ? 0.5 : Math.max(0, Math.min(1, (level - vBL) / d));
+          const t =
+            Math.abs(d) < 1e-12
+              ? 0.5
+              : Math.max(0, Math.min(1, (level - vBL) / d));
           const px = x0 + t * cellW;
           const py = y1;
           if (pCount === 0) {
@@ -943,7 +987,10 @@ export function buildColoredContourBatches(
         }
         if (bBL !== bTL) {
           const d = vBL - vTL;
-          const t = Math.abs(d) < 1e-12 ? 0.5 : Math.max(0, Math.min(1, (level - vTL) / d));
+          const t =
+            Math.abs(d) < 1e-12
+              ? 0.5
+              : Math.max(0, Math.min(1, (level - vTL) / d));
           const px = x0;
           const py = y0 + t * cellH;
           if (pCount === 1) {
@@ -968,7 +1015,7 @@ export function buildColoredContourBatches(
             Math.abs(denom) > 1e-12
               ? (vTL * vBR - vTR * vBL) / denom
               : 0.25 * (vTL + vTR + vBR + vBL);
-          if ((fSaddle < level) === bTL) {
+          if (fSaddle < level === bTL) {
             bucket.push(p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y);
           } else {
             bucket.push(p0x, p0y, p3x, p3y, p1x, p1y, p2x, p2y);
@@ -1025,97 +1072,185 @@ export function buildColoredContourBatches(
   return batches;
 }
 
-function sampleQuiverVectors(
-  pFn: Scalar2DEvaluator,
-  qFn: Scalar2DEvaluator,
-  transform: ViewTransform,
-  width: number,
-  height: number,
-  density: number,
-): {
-  cols: number;
-  rows: number;
-  vectors: Array<{ sx: number; sy: number; vx: number; vy: number; mag: number }>;
-  maxMag: number;
-} | null {
-  const bounds = getWorldBounds(transform, width, height);
-  const cols = Math.max(4, Math.min(36, Math.round(density)));
-  const aspect = width > 0 ? height / width : 0.7;
-  const rows = Math.max(4, Math.min(28, Math.round(cols * aspect)));
-  const vectors: Array<{ sx: number; sy: number; vx: number; vy: number; mag: number }> = [];
-  let maxMag = 0;
-
-  for (let r = 0; r < rows; r++) {
-    const wy = bounds.yMax - ((bounds.yMax - bounds.yMin) * (r + 0.5)) / rows;
-    for (let c = 0; c < cols; c++) {
-      const wx = bounds.xMin + ((bounds.xMax - bounds.xMin) * (c + 0.5)) / cols;
-      const vx = pFn(wx, wy);
-      const vy = qFn(wx, wy);
-      if (!Number.isFinite(vx) || !Number.isFinite(vy)) continue;
-      const mag = Math.hypot(vx, vy);
-      if (mag < 1e-8) continue;
-      const p = worldToScreen(wx, wy, transform);
-      vectors.push({ sx: p.x, sy: p.y, vx, vy, mag });
-      if (mag > maxMag) maxMag = mag;
-    }
-  }
-  if (maxMag === 0) return null;
-  return { cols, rows, vectors, maxMag };
-}
-
 function buildColoredQuiverBatches(
   pFn: Scalar2DEvaluator,
   qFn: Scalar2DEvaluator,
   transform: ViewTransform,
   width: number,
   height: number,
-  density: number,
-  scaleFactor: number,
-  color: string,
-  colorByMagnitude: boolean,
-  rampId: RampId,
-): Array<{ d: string; stroke: string }> {
-  if (!colorByMagnitude) {
+  item: SvgQuiverFieldItem,
+): Array<{ d: string; stroke: string; strokeWidth: number }> {
+  const vfMode = item.mode ?? "quiver";
+  if (vfMode === "streamlines") {
+    const colorByMag =
+      item.streamColorByMagnitude ??
+      DEFAULT_STREAMLINE_SETTINGS.streamColorByMagnitude;
+    const strokeWidth = Math.max(
+      0.6,
+      item.streamLineWidth ?? DEFAULT_STREAMLINE_SETTINGS.streamLineWidth,
+    );
+    const arrowSize =
+      item.streamArrowSize ?? DEFAULT_STREAMLINE_SETTINGS.streamArrowSize;
+    const showArrows =
+      item.streamShowArrows ?? DEFAULT_STREAMLINE_SETTINGS.streamShowArrows;
+    const result = computeStreamlines(pFn, qFn, transform, width, height, {
+      density: item.streamDensity ?? DEFAULT_STREAMLINE_SETTINGS.streamDensity,
+      maxLengthPx:
+        item.streamMaxLength ?? DEFAULT_STREAMLINE_SETTINGS.streamMaxLength,
+      stepSizePx:
+        item.streamStepSize ?? DEFAULT_STREAMLINE_SETTINGS.streamStepSize,
+      direction:
+        item.streamDirection ?? DEFAULT_STREAMLINE_SETTINGS.streamDirection,
+      showArrows,
+      arrowSize,
+      arrowSpacingPx:
+        item.streamArrowSpacing ??
+        DEFAULT_STREAMLINE_SETTINGS.streamArrowSpacing,
+      lineWidth: strokeWidth,
+      colorByMagnitude: colorByMag,
+      rampId: item.rampId,
+    });
+    if (!result) return [];
+
+    const headLen = Math.max(3.5, Math.min(18, 6.5 * arrowSize));
+    const headAngle = 0.54;
+    const cos = Math.cos(headAngle);
+    const sin = Math.sin(headAngle);
+
+    if (!colorByMag) {
+      const parts: string[] = [];
+      for (const curve of result.streamlines) {
+        const pts = curve.points;
+        if (pts.length < 2) continue;
+        let sub = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+        for (let i = 1; i < pts.length; i++) {
+          sub += `L${pts[i].x.toFixed(1)},${pts[i].y.toFixed(1)}`;
+        }
+        parts.push(sub);
+        if (showArrows) {
+          for (const ar of curve.arrows) {
+            const lx = ar.x - headLen * (ar.dx * cos - ar.dy * sin);
+            const ly = ar.y - headLen * (ar.dx * sin + ar.dy * cos);
+            const rx = ar.x - headLen * (ar.dx * cos + ar.dy * sin);
+            const ry = ar.y - headLen * (-ar.dx * sin + ar.dy * cos);
+            parts.push(
+              `M${lx.toFixed(1)},${ly.toFixed(1)}L${ar.x.toFixed(1)},${ar.y.toFixed(1)}L${rx.toFixed(1)},${ry.toFixed(1)}`,
+            );
+          }
+        }
+      }
+      return parts.length > 0
+        ? [{ d: parts.join(""), stroke: item.color, strokeWidth }]
+        : [];
+    }
+
+    const numBuckets = 16;
+    const buckets: Array<
+      Array<{ x1: number; y1: number; x2: number; y2: number }>
+    > = Array.from({ length: numBuckets }, () => []);
+    const rampFn = makeRamp(getRampDef(item.rampId));
+    const invMax = result.maxMag > 0 ? 1 / result.maxMag : 1;
+
+    for (const curve of result.streamlines) {
+      const pts = curve.points;
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1];
+        const b = pts[i];
+        const t = Math.min(1, Math.max(0, 0.5 * (a.mag + b.mag) * invMax));
+        const bIdx = Math.min(numBuckets - 1, Math.floor(t * numBuckets));
+        buckets[bIdx].push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+      }
+      if (showArrows) {
+        for (const ar of curve.arrows) {
+          const t = Math.min(1, Math.max(0, ar.mag * invMax));
+          const bIdx = Math.min(numBuckets - 1, Math.floor(t * numBuckets));
+          buckets[bIdx].push(
+            {
+              x1: ar.x,
+              y1: ar.y,
+              x2: ar.x - headLen * (ar.dx * cos - ar.dy * sin),
+              y2: ar.y - headLen * (ar.dx * sin + ar.dy * cos),
+            },
+            {
+              x1: ar.x,
+              y1: ar.y,
+              x2: ar.x - headLen * (ar.dx * cos + ar.dy * sin),
+              y2: ar.y - headLen * (-ar.dx * sin + ar.dy * cos),
+            },
+          );
+        }
+      }
+    }
+
+    const out: Array<{ d: string; stroke: string; strokeWidth: number }> = [];
+    for (let i = 0; i < numBuckets; i++) {
+      const d = segmentsToPathData(buckets[i]);
+      if (!d) continue;
+      const [rr, gg, bb] = rampFn((i + 0.5) / numBuckets);
+      out.push({ d, stroke: rgbCss(rr, gg, bb, 0.94), strokeWidth });
+    }
+    return out;
+  }
+
+  const quiverOptions = {
+    normalize: item.normalize ?? DEFAULT_QUIVER_SETTINGS.normalize,
+    headSize: item.headSize ?? DEFAULT_QUIVER_SETTINGS.headSize,
+  };
+
+  if (!item.colorByMagnitude) {
     const segs = buildQuiverSegments(
       pFn,
       qFn,
       transform,
       width,
       height,
-      density,
-      scaleFactor,
-      hexToRgba(color, 0.9),
+      item.density,
+      item.scale,
+      hexToRgba(item.color, 0.9),
       false,
+      item.rampId,
+      quiverOptions,
     );
     const d = segmentsToPathData(segs);
-    return d ? [{ d, stroke: color }] : [];
+    return d ? [{ d, stroke: item.color, strokeWidth: 1.35 }] : [];
   }
 
-  const sampled = sampleQuiverVectors(pFn, qFn, transform, width, height, density);
+  const sampled = sampleQuiverVectors(
+    pFn,
+    qFn,
+    transform,
+    width,
+    height,
+    item.density,
+  );
   if (!sampled) return [];
-  const { cols, rows, vectors, maxMag } = sampled;
+  const { vectors, cellSpacingPx, maxMag } = sampled;
 
-  const cellSpacingPx = Math.min(width / cols, height / rows);
-  const maxLenPx = cellSpacingPx * 0.78 * Math.max(0.2, scaleFactor);
+  const safeScale = Math.max(0.2, item.scale);
+  const maxLenPx = cellSpacingPx * 0.78 * safeScale;
+  const normLenPx = Math.max(8, cellSpacingPx * 0.72 * safeScale);
+  const headScale = Math.max(0.25, Math.min(2.5, quiverOptions.headSize));
   const numBuckets = 16;
-  const buckets: Array<Array<{ x1: number; y1: number; x2: number; y2: number }>> =
-    Array.from({ length: numBuckets }, () => []);
-  const rampFn = makeRamp(getRampDef(rampId));
+  const buckets: Array<
+    Array<{ x1: number; y1: number; x2: number; y2: number }>
+  > = Array.from({ length: numBuckets }, () => []);
+  const rampFn = makeRamp(getRampDef(item.rampId));
   const headAngle = 0.52;
   const cos = Math.cos(headAngle);
   const sin = Math.sin(headAngle);
 
   for (const vec of vectors) {
     const normMag = Math.min(1, vec.mag / maxMag);
-    const len = Math.max(6, normMag * maxLenPx);
-    const dx = vec.vx / vec.mag;
-    const dy = -vec.vy / vec.mag;
+    const len = quiverOptions.normalize
+      ? normLenPx
+      : Math.max(6, normMag * maxLenPx);
     const half = len * 0.5;
-    const x1 = vec.sx - dx * half;
-    const y1 = vec.sy - dy * half;
-    const x2 = vec.sx + dx * half;
-    const y2 = vec.sy + dy * half;
-    const headLen = Math.min(7, len * 0.38);
+    const x1 = vec.sx - vec.dx * half;
+    const y1 = vec.sy - vec.dy * half;
+    const x2 = vec.sx + vec.dx * half;
+    const y2 = vec.sy + vec.dy * half;
+    const baseHead = Math.min(8.5, Math.max(4, len * 0.34));
+    const headLen = Math.max(2.5, Math.min(len * 0.65, baseHead * headScale));
 
     const bIdx = Math.min(numBuckets - 1, Math.floor(normMag * numBuckets));
     buckets[bIdx].push(
@@ -1123,24 +1258,24 @@ function buildColoredQuiverBatches(
       {
         x1: x2,
         y1: y2,
-        x2: x2 - headLen * (dx * cos - dy * sin),
-        y2: y2 - headLen * (dx * sin + dy * cos),
+        x2: x2 - headLen * (vec.dx * cos - vec.dy * sin),
+        y2: y2 - headLen * (vec.dx * sin + vec.dy * cos),
       },
       {
         x1: x2,
         y1: y2,
-        x2: x2 - headLen * (dx * cos + dy * sin),
-        y2: y2 - headLen * (-dx * sin + dy * cos),
+        x2: x2 - headLen * (vec.dx * cos + vec.dy * sin),
+        y2: y2 - headLen * (-vec.dx * sin + vec.dy * cos),
       },
     );
   }
 
-  const out: Array<{ d: string; stroke: string }> = [];
+  const out: Array<{ d: string; stroke: string; strokeWidth: number }> = [];
   for (let i = 0; i < numBuckets; i++) {
     const d = segmentsToPathData(buckets[i]);
     if (!d) continue;
     const [rr, gg, bb] = rampFn((i + 0.5) / numBuckets);
-    out.push({ d, stroke: rgbCss(rr, gg, bb, 0.94) });
+    out.push({ d, stroke: rgbCss(rr, gg, bb, 0.94), strokeWidth: 1.35 });
   }
   return out;
 }
@@ -1175,32 +1310,71 @@ export function computeSvgColormapLegends(
   }
 
   for (const entry of compiled.quivers) {
-    if (
-      !entry.item.visible ||
-      !entry.item.colorByMagnitude ||
-      !entry.pFn ||
-      !entry.qFn
-    ) {
-      continue;
+    if (!entry.item.visible || !entry.pFn || !entry.qFn) continue;
+    const vfMode = entry.item.mode ?? "quiver";
+    if (vfMode === "streamlines") {
+      const colorByMag =
+        entry.item.streamColorByMagnitude ??
+        DEFAULT_STREAMLINE_SETTINGS.streamColorByMagnitude;
+      if (!colorByMag) continue;
+      const result = computeStreamlines(
+        entry.pFn,
+        entry.qFn,
+        transform,
+        width,
+        height,
+        {
+          density:
+            entry.item.streamDensity ??
+            DEFAULT_STREAMLINE_SETTINGS.streamDensity,
+          maxLengthPx:
+            entry.item.streamMaxLength ??
+            DEFAULT_STREAMLINE_SETTINGS.streamMaxLength,
+          stepSizePx:
+            entry.item.streamStepSize ??
+            DEFAULT_STREAMLINE_SETTINGS.streamStepSize,
+          direction:
+            entry.item.streamDirection ??
+            DEFAULT_STREAMLINE_SETTINGS.streamDirection,
+          showArrows: false,
+          arrowSize: 1,
+          arrowSpacingPx: 100,
+          lineWidth: 1.4,
+          colorByMagnitude: true,
+          rampId: entry.item.rampId,
+        },
+      );
+      if (!result) continue;
+      legends.push({
+        id: entry.item.id,
+        name: entry.item.name,
+        kind: "quiver",
+        codomainLabel: "‖F(x, y)‖",
+        rampId: entry.item.rampId,
+        min: 0,
+        max: result.maxMag,
+      });
+    } else {
+      if (!entry.item.colorByMagnitude) continue;
+      const sampled = sampleQuiverVectors(
+        entry.pFn,
+        entry.qFn,
+        transform,
+        width,
+        height,
+        entry.item.density,
+      );
+      if (!sampled) continue;
+      legends.push({
+        id: entry.item.id,
+        name: entry.item.name,
+        kind: "quiver",
+        codomainLabel: "‖F(x, y)‖",
+        rampId: entry.item.rampId,
+        min: 0,
+        max: sampled.maxMag,
+      });
     }
-    const sampled = sampleQuiverVectors(
-      entry.pFn,
-      entry.qFn,
-      transform,
-      width,
-      height,
-      entry.item.density,
-    );
-    if (!sampled) continue;
-    legends.push({
-      id: entry.item.id,
-      name: entry.item.name,
-      kind: "quiver",
-      codomainLabel: "‖F(x, y)‖",
-      rampId: entry.item.rampId,
-      min: 0,
-      max: sampled.maxMag,
-    });
   }
 
   return legends;
@@ -1341,7 +1515,11 @@ function drawCallout(
   const anchor =
     alignX === "center" ? "middle" : alignX === "right" ? "end" : "start";
   const tx =
-    alignX === "center" ? rx + w * 0.5 : alignX === "right" ? rx + w - padX : rx + padX;
+    alignX === "center"
+      ? rx + w * 0.5
+      : alignX === "right"
+        ? rx + w - padX
+        : rx + padX;
   const ty = ry + h * 0.5 + fontSize * 0.35;
 
   const el = document.createElementNS(SVG_NS, "text");
@@ -1388,7 +1566,10 @@ export function computeSvgCalculusSummary(
       if (!ig.enabled) continue;
       const entry = fnMap.get(ig.functionId);
       if (!entry?.fn) continue;
-      summary.integrals.set(ig.id, computeDefiniteIntegral(entry.fn, ig.a, ig.b));
+      summary.integrals.set(
+        ig.id,
+        computeDefiniteIntegral(entry.fn, ig.a, ig.b),
+      );
     }
     for (const ex of state.extrema) {
       if (!ex.enabled) continue;
@@ -1436,7 +1617,15 @@ export function computeSvgCalculusSummary(
 }
 
 interface ActiveDragHandle {
-  kind: "pan" | "zoomBox" | "tangent" | "polarTangent" | "integralA" | "integralB" | "polarIntegralA" | "polarIntegralB";
+  kind:
+    | "pan"
+    | "zoomBox"
+    | "tangent"
+    | "polarTangent"
+    | "integralA"
+    | "integralB"
+    | "polarIntegralA"
+    | "polarIntegralB";
   pointerId: number;
   startX: number;
   startY: number;
@@ -1552,10 +1741,7 @@ export class Svg2dPlot {
       "clipPath",
     ) as SVGClipPathElement;
     setAttributes(clipPath, { id: this.#clipId });
-    this.#clipRect = document.createElementNS(
-      SVG_NS,
-      "rect",
-    ) as SVGRectElement;
+    this.#clipRect = document.createElementNS(SVG_NS, "rect") as SVGRectElement;
     setAttributes(this.#clipRect, {
       x: "0",
       y: "0",
@@ -1980,7 +2166,11 @@ export class Svg2dPlot {
     return best;
   }
 
-  #findNearestSnap(sx: number, sy: number, thresholdPx: number): SnapHit | null {
+  #findNearestSnap(
+    sx: number,
+    sy: number,
+    thresholdPx: number,
+  ): SnapHit | null {
     if (!this.#state || !this.#compiled || thresholdPx <= 0) return null;
     let hit: SnapHit | null = null;
 
@@ -1993,7 +2183,13 @@ export class Svg2dPlot {
           color: e.item.color,
           visible: e.item.visible,
         }));
-      hit = findClosestSnapPoint(candidates, sx, sy, this.#transform, thresholdPx);
+      hit = findClosestSnapPoint(
+        candidates,
+        sx,
+        sy,
+        this.#transform,
+        thresholdPx,
+      );
     } else {
       const candidates = this.#compiled.polar
         .filter((e) => e.item.visible && e.fn)
@@ -2074,7 +2270,10 @@ export class Svg2dPlot {
           startTransform: { ...this.#transform },
           moved: false,
         };
-        const zoomPath = document.createElementNS(SVG_NS, "path") as SVGPathElement;
+        const zoomPath = document.createElementNS(
+          SVG_NS,
+          "path",
+        ) as SVGPathElement;
         setAttributes(zoomPath, {
           fill: "rgb(var(--color-secondary) / 0.12)",
           stroke: "rgb(var(--color-secondary) / 0.7)",
@@ -2131,7 +2330,9 @@ export class Svg2dPlot {
         const isPolar = this.#state.coordMode === "polar";
         if (isPolar) {
           const validIds = new Set(
-            this.#compiled.polar.filter((e) => e.item.visible && e.fn).map((e) => e.item.id),
+            this.#compiled.polar
+              .filter((e) => e.item.visible && e.fn)
+              .map((e) => e.item.id),
           );
           const targetId =
             hit && validIds.has(hit.functionId)
@@ -2145,7 +2346,9 @@ export class Svg2dPlot {
           this.#callbacks.onAddOrSelectTangent?.(targetId, polarPt);
         } else {
           const validIds = new Set(
-            this.#compiled.real.filter((e) => e.item.visible && e.fn).map((e) => e.item.id),
+            this.#compiled.real
+              .filter((e) => e.item.visible && e.fn)
+              .map((e) => e.item.id),
           );
           const targetId =
             hit && validIds.has(hit.functionId)
@@ -2162,7 +2365,9 @@ export class Svg2dPlot {
         const isPolar = this.#state.coordMode === "polar";
         if (isPolar) {
           const validIds = new Set(
-            this.#compiled.polar.filter((e) => e.item.visible && e.fn).map((e) => e.item.id),
+            this.#compiled.polar
+              .filter((e) => e.item.visible && e.fn)
+              .map((e) => e.item.id),
           );
           const targetId =
             hit && validIds.has(hit.functionId)
@@ -2173,7 +2378,8 @@ export class Svg2dPlot {
             hit && hit.theta !== undefined
               ? hit.theta
               : cartesianToPolar(world.x, world.y, this.#state.angleUnit).theta;
-          const defaultSpan = this.#state.angleUnit === "deg" ? 60 : Math.PI / 3;
+          const defaultSpan =
+            this.#state.angleUnit === "deg" ? 60 : Math.PI / 3;
           this.#callbacks.onAddOrUpdateIntegral?.(
             targetId,
             startTheta,
@@ -2181,7 +2387,9 @@ export class Svg2dPlot {
           );
         } else {
           const validIds = new Set(
-            this.#compiled.real.filter((e) => e.item.visible && e.fn).map((e) => e.item.id),
+            this.#compiled.real
+              .filter((e) => e.item.visible && e.fn)
+              .map((e) => e.item.id),
           );
           const targetId =
             hit && validIds.has(hit.functionId)
@@ -2190,7 +2398,11 @@ export class Svg2dPlot {
           if (!targetId) return;
           const startX = hit && validIds.has(hit.functionId) ? hit.x : world.x;
           const step = Math.max(0.5, niceGridUnit(68 / this.#transform.scaleX));
-          this.#callbacks.onAddOrUpdateIntegral?.(targetId, startX, startX + step * 2);
+          this.#callbacks.onAddOrUpdateIntegral?.(
+            targetId,
+            startX,
+            startX + step * 2,
+          );
         }
         return;
       }
@@ -2256,7 +2468,10 @@ export class Svg2dPlot {
           this.#callbacks.onUpdateTangent?.(this.#activeDrag.itemId, world.x);
           return;
         }
-        if (this.#activeDrag.kind === "polarTangent" && this.#activeDrag.itemId) {
+        if (
+          this.#activeDrag.kind === "polarTangent" &&
+          this.#activeDrag.itemId
+        ) {
           const p = cartesianToPolar(world.x, world.y, this.#state.angleUnit);
           this.#callbacks.onUpdateTangent?.(this.#activeDrag.itemId, p.theta);
           return;
@@ -2267,10 +2482,14 @@ export class Svg2dPlot {
           this.#activeDrag.itemId &&
           this.#activeDrag.functionId
         ) {
-          const ig = this.#state.integrals.find((it) => it.id === this.#activeDrag!.itemId);
+          const ig = this.#state.integrals.find(
+            (it) => it.id === this.#activeDrag!.itemId,
+          );
           if (ig) {
-            const nextA = this.#activeDrag.kind === "integralA" ? world.x : ig.a;
-            const nextB = this.#activeDrag.kind === "integralB" ? world.x : ig.b;
+            const nextA =
+              this.#activeDrag.kind === "integralA" ? world.x : ig.a;
+            const nextB =
+              this.#activeDrag.kind === "integralB" ? world.x : ig.b;
             this.#callbacks.onAddOrUpdateIntegral?.(
               ig.functionId,
               nextA,
@@ -2437,11 +2656,27 @@ export class Svg2dPlot {
       this.#renderAxisScaleIndicator();
     };
 
-    this.#eventListeners.storeEventListener("pointerdown", this.#svg, onPointerDown);
-    this.#eventListeners.storeEventListener("pointermove", this.#svg, onPointerMove);
+    this.#eventListeners.storeEventListener(
+      "pointerdown",
+      this.#svg,
+      onPointerDown,
+    );
+    this.#eventListeners.storeEventListener(
+      "pointermove",
+      this.#svg,
+      onPointerMove,
+    );
     this.#eventListeners.storeEventListener("pointerup", this.#svg, endDrag);
-    this.#eventListeners.storeEventListener("pointercancel", this.#svg, endDrag);
-    this.#eventListeners.storeEventListener("pointerleave", this.#svg, onPointerLeave);
+    this.#eventListeners.storeEventListener(
+      "pointercancel",
+      this.#svg,
+      endDrag,
+    );
+    this.#eventListeners.storeEventListener(
+      "pointerleave",
+      this.#svg,
+      onPointerLeave,
+    );
 
     // Non-passive native wheel listener guarantees preventDefault() blocks browser zoom on Ctrl+Scroll
     this.#svg.addEventListener("wheel", onWheel, { passive: false });
@@ -2507,9 +2742,13 @@ export class Svg2dPlot {
     }
 
     this.#renderIntegrals();
-    this.#renderContours();
-    this.#renderQuivers();
-    this.#renderCurves();
+    if (this.#state.drawOrder && this.#state.drawOrder.length > 0) {
+      this.#renderPlotsInOrder(this.#state.drawOrder);
+    } else {
+      this.#renderContours();
+      this.#renderQuivers();
+      this.#renderCurves();
+    }
     this.#renderTangents();
     this.#renderCriticalPoints();
     this.#renderCrosshair();
@@ -2842,61 +3081,217 @@ export class Svg2dPlot {
     }
   }
 
+  #renderPlotsInOrder(drawOrder: string[]) {
+    if (!this.#state || !this.#compiled) return;
+    const contourMap = new Map(
+      this.#compiled.contours.map((e) => [e.item.id, e]),
+    );
+    const quiverMap = new Map(
+      this.#compiled.quivers.map((e) => [e.item.id, e]),
+    );
+    const realMap = new Map(this.#compiled.real.map((e) => [e.item.id, e]));
+    const polarMap = new Map(this.#compiled.polar.map((e) => [e.item.id, e]));
+    const paramMap = new Map(
+      this.#compiled.parametric.map((e) => [e.item.id, e]),
+    );
+    const seen = new Set<string>();
+    const target = this.#curveGroup;
+
+    const renderId = (id: string) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      const contour = contourMap.get(id);
+      if (contour) {
+        this.#renderContourEntry(contour, target);
+        return;
+      }
+      const quiver = quiverMap.get(id);
+      if (quiver) {
+        this.#renderQuiverEntry(quiver, target);
+        return;
+      }
+      if (this.#state!.coordMode === "cartesian") {
+        const real = realMap.get(id);
+        if (real) {
+          this.#renderRealEntry(real, target);
+          return;
+        }
+      } else {
+        const polar = polarMap.get(id);
+        if (polar) {
+          this.#renderPolarEntry(polar, target);
+          return;
+        }
+      }
+      const param = paramMap.get(id);
+      if (param) {
+        this.#renderParametricEntry(param, target);
+      }
+    };
+
+    for (const id of drawOrder) {
+      renderId(id);
+    }
+    for (const e of this.#compiled.contours) renderId(e.item.id);
+    for (const e of this.#compiled.quivers) renderId(e.item.id);
+    if (this.#state.coordMode === "cartesian") {
+      for (const e of this.#compiled.real) renderId(e.item.id);
+    } else {
+      for (const e of this.#compiled.polar) renderId(e.item.id);
+    }
+    for (const e of this.#compiled.parametric) renderId(e.item.id);
+  }
+
+  #renderContourEntry(
+    entry: ReturnType<typeof compileSvgSceneItems>["contours"][number],
+    target: SVGGElement,
+  ) {
+    if (!entry.item.visible || !entry.fn) return;
+    const batches = buildColoredContourBatches(
+      entry.fn,
+      this.#transform,
+      this.#width,
+      this.#height,
+      entry.item.levels,
+      entry.item.lineWidth,
+      entry.item.color,
+      entry.item.useColormap,
+      entry.item.rampId,
+      this.#contourQuality,
+    );
+    for (const b of batches) {
+      addChildElement(target, "path", {
+        d: b.d,
+        fill: "none",
+        stroke: b.stroke,
+        "stroke-width": b.strokeWidth.toFixed(2),
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      });
+    }
+  }
+
+  #renderQuiverEntry(
+    entry: ReturnType<typeof compileSvgSceneItems>["quivers"][number],
+    target: SVGGElement,
+  ) {
+    if (!entry.item.visible || !entry.pFn || !entry.qFn) return;
+    const batches = buildColoredQuiverBatches(
+      entry.pFn,
+      entry.qFn,
+      this.#transform,
+      this.#width,
+      this.#height,
+      entry.item,
+    );
+    for (const b of batches) {
+      addChildElement(target, "path", {
+        d: b.d,
+        fill: "none",
+        stroke: b.stroke,
+        "stroke-width": b.strokeWidth.toFixed(2),
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      });
+    }
+  }
+
+  #renderRealEntry(
+    entry: ReturnType<typeof compileSvgSceneItems>["real"][number],
+    target: SVGGElement,
+  ) {
+    if (!entry.item.visible || !entry.fn) return;
+    const segs = sampleRealFunction(
+      entry.fn,
+      this.#transform,
+      this.#width,
+      this.#height,
+      hexToRgba(entry.item.color, 1),
+      1.2,
+      1.5,
+    );
+    const d = segmentsToPathData(segs);
+    if (d) {
+      addChildElement(target, "path", {
+        d,
+        fill: "none",
+        stroke: entry.item.color,
+        "stroke-width": "2.2",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      });
+    }
+  }
+
+  #renderPolarEntry(
+    entry: ReturnType<typeof compileSvgSceneItems>["polar"][number],
+    target: SVGGElement,
+  ) {
+    if (!this.#state || !entry.item.visible || !entry.fn) return;
+    const t0 = toRadians(entry.item.thetaMin, this.#state.angleUnit);
+    const t1 = toRadians(entry.item.thetaMax, this.#state.angleUnit);
+    const segs = samplePolarCurve(
+      entry.fn,
+      t0,
+      t1,
+      this.#transform,
+      this.#width,
+      this.#height,
+      hexToRgba(entry.item.color, 1),
+      1.2,
+    );
+    const d = segmentsToPathData(segs);
+    if (d) {
+      addChildElement(target, "path", {
+        d,
+        fill: "none",
+        stroke: entry.item.color,
+        "stroke-width": "2.2",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      });
+    }
+  }
+
+  #renderParametricEntry(
+    entry: ReturnType<typeof compileSvgSceneItems>["parametric"][number],
+    target: SVGGElement,
+  ) {
+    if (!entry.item.visible || !entry.xFn || !entry.yFn) return;
+    const segs = sampleParametricCurve(
+      entry.xFn,
+      entry.yFn,
+      entry.item.tMin,
+      entry.item.tMax,
+      entry.item.samples,
+      this.#transform,
+      hexToRgba(entry.item.color, 1),
+      1.2,
+    );
+    const d = segmentsToPathData(segs);
+    if (d) {
+      addChildElement(target, "path", {
+        d,
+        fill: "none",
+        stroke: entry.item.color,
+        "stroke-width": "2.2",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      });
+    }
+  }
+
   #renderContours() {
     if (!this.#compiled) return;
     for (const entry of this.#compiled.contours) {
-      if (!entry.item.visible || !entry.fn) continue;
-      const batches = buildColoredContourBatches(
-        entry.fn,
-        this.#transform,
-        this.#width,
-        this.#height,
-        entry.item.levels,
-        entry.item.lineWidth,
-        entry.item.color,
-        entry.item.useColormap,
-        entry.item.rampId,
-        this.#contourQuality,
-      );
-      for (const b of batches) {
-        addChildElement(this.#contourGroup, "path", {
-          d: b.d,
-          fill: "none",
-          stroke: b.stroke,
-          "stroke-width": b.strokeWidth.toFixed(2),
-          "stroke-linecap": "round",
-          "stroke-linejoin": "round",
-        });
-      }
+      this.#renderContourEntry(entry, this.#contourGroup);
     }
   }
 
   #renderQuivers() {
     if (!this.#compiled) return;
     for (const entry of this.#compiled.quivers) {
-      if (!entry.item.visible || !entry.pFn || !entry.qFn) continue;
-      const batches = buildColoredQuiverBatches(
-        entry.pFn,
-        entry.qFn,
-        this.#transform,
-        this.#width,
-        this.#height,
-        entry.item.density,
-        entry.item.scale,
-        entry.item.color,
-        entry.item.colorByMagnitude,
-        entry.item.rampId,
-      );
-      for (const b of batches) {
-        addChildElement(this.#quiverGroup, "path", {
-          d: b.d,
-          fill: "none",
-          stroke: b.stroke,
-          "stroke-width": "1.35",
-          "stroke-linecap": "round",
-          "stroke-linejoin": "round",
-        });
-      }
+      this.#renderQuiverEntry(entry, this.#quiverGroup);
     }
   }
 
@@ -2905,81 +3300,17 @@ export class Svg2dPlot {
 
     if (this.#state.coordMode === "cartesian") {
       for (const entry of this.#compiled.real) {
-        if (!entry.item.visible || !entry.fn) continue;
-        const segs = sampleRealFunction(
-          entry.fn,
-          this.#transform,
-          this.#width,
-          this.#height,
-          hexToRgba(entry.item.color, 1),
-          1.2,
-          1.5,
-        );
-        const d = segmentsToPathData(segs);
-        if (d) {
-          addChildElement(this.#curveGroup, "path", {
-            d,
-            fill: "none",
-            stroke: entry.item.color,
-            "stroke-width": "2.2",
-            "stroke-linecap": "round",
-            "stroke-linejoin": "round",
-          });
-        }
+        this.#renderRealEntry(entry, this.#curveGroup);
       }
     } else {
       for (const entry of this.#compiled.polar) {
-        if (!entry.item.visible || !entry.fn) continue;
-        const t0 = toRadians(entry.item.thetaMin, this.#state.angleUnit);
-        const t1 = toRadians(entry.item.thetaMax, this.#state.angleUnit);
-        const segs = samplePolarCurve(
-          entry.fn,
-          t0,
-          t1,
-          this.#transform,
-          this.#width,
-          this.#height,
-          hexToRgba(entry.item.color, 1),
-          1.2,
-        );
-        const d = segmentsToPathData(segs);
-        if (d) {
-          addChildElement(this.#curveGroup, "path", {
-            d,
-            fill: "none",
-            stroke: entry.item.color,
-            "stroke-width": "2.2",
-            "stroke-linecap": "round",
-            "stroke-linejoin": "round",
-          });
-        }
+        this.#renderPolarEntry(entry, this.#curveGroup);
       }
     }
 
     // Parametric curves render in both Cartesian and Polar views
     for (const entry of this.#compiled.parametric) {
-      if (!entry.item.visible || !entry.xFn || !entry.yFn) continue;
-      const segs = sampleParametricCurve(
-        entry.xFn,
-        entry.yFn,
-        entry.item.tMin,
-        entry.item.tMax,
-        entry.item.samples,
-        this.#transform,
-        hexToRgba(entry.item.color, 1),
-        1.2,
-      );
-      const d = segmentsToPathData(segs);
-      if (d) {
-        addChildElement(this.#curveGroup, "path", {
-          d,
-          fill: "none",
-          stroke: entry.item.color,
-          "stroke-width": "2.2",
-          "stroke-linecap": "round",
-          "stroke-linejoin": "round",
-        });
-      }
+      this.#renderParametricEntry(entry, this.#curveGroup);
     }
   }
 
@@ -3009,7 +3340,8 @@ export class Svg2dPlot {
         const posTris: FillTriangleVertex[] = [];
         const negTris: FillTriangleVertex[] = [];
         for (let i = 0; i + 2 < tris.length; i += 3) {
-          if (tris[i].sign >= 0) posTris.push(tris[i], tris[i + 1], tris[i + 2]);
+          if (tris[i].sign >= 0)
+            posTris.push(tris[i], tris[i + 1], tris[i + 2]);
           else negTris.push(tris[i], tris[i + 1], tris[i + 2]);
         }
 
@@ -3301,7 +3633,10 @@ export class Svg2dPlot {
       const pt = worldToScreen(deriv.x, deriv.y, this.#transform);
 
       if (tg.showLine && deriv.differentiable) {
-        const span = Math.max(bounds.xMax - bounds.xMin, bounds.yMax - bounds.yMin);
+        const span = Math.max(
+          bounds.xMax - bounds.xMin,
+          bounds.yMax - bounds.yMin,
+        );
         if (deriv.vertical) {
           const p1 = worldToScreen(deriv.x, bounds.yMin, this.#transform);
           const p2 = worldToScreen(deriv.x, bounds.yMax, this.#transform);
@@ -3316,8 +3651,16 @@ export class Svg2dPlot {
           });
         } else if (deriv.slope !== null) {
           const dx = span * 0.6;
-          const p1 = worldToScreen(deriv.x - dx, deriv.y - deriv.slope * dx, this.#transform);
-          const p2 = worldToScreen(deriv.x + dx, deriv.y + deriv.slope * dx, this.#transform);
+          const p1 = worldToScreen(
+            deriv.x - dx,
+            deriv.y - deriv.slope * dx,
+            this.#transform,
+          );
+          const p2 = worldToScreen(
+            deriv.x + dx,
+            deriv.y + deriv.slope * dx,
+            this.#transform,
+          );
           addChildElement(this.#tangentGroup, "line", {
             x1: p1.x.toFixed(1),
             y1: p1.y.toFixed(1),
@@ -3437,7 +3780,12 @@ export class Svg2dPlot {
       const pts = findPolarExtrema(entry.fn, t0, t1, this.#state.angleUnit);
       for (const pt of pts) {
         const s = worldToScreen(pt.x, pt.y, this.#transform);
-        if (s.x < -12 || s.x > this.#width + 12 || s.y < -12 || s.y > this.#height + 12) {
+        if (
+          s.x < -12 ||
+          s.x > this.#width + 12 ||
+          s.y < -12 ||
+          s.y > this.#height + 12
+        ) {
           continue;
         }
         const color = pt.kind === "max" ? "#d97706" : "#059669";

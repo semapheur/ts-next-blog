@@ -62,6 +62,7 @@ export interface PolarControlsPanelProps {
   onAddVis: (kind: PolarVisualizationItem["kind"]) => void;
   onUpdateVis: (id: string, patch: Partial<PolarVisualizationItem>) => void;
   onRemoveVis: (id: string) => void;
+  onMoveVis?: (id: string, direction: "up" | "down") => void;
   onAddTangent: (functionId: string) => void;
   onUpdateTangent: (id: string, patch: Partial<PolarTangentItem>) => void;
   onRemoveTangent: (id: string) => void;
@@ -97,6 +98,7 @@ export default function PolarControlsPanel({
   onAddVis,
   onUpdateVis,
   onRemoveVis,
+  onMoveVis,
   onAddTangent,
   onUpdateTangent,
   onRemoveTangent,
@@ -170,6 +172,7 @@ export default function PolarControlsPanel({
           onUpdateVis(id, patch as Partial<PolarVisualizationItem>)
         }
         onRemoveItem={onRemoveVis}
+        onMoveItem={onMoveVis}
         onAddTangent={onAddTangent}
         onAddIntegral={onAddIntegral}
         visibleHeatmapIds={visibleHeatmapIds}

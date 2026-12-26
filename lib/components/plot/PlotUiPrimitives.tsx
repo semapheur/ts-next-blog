@@ -1,12 +1,7 @@
 "use client";
 
 import { CrossIcon } from "lib/utils/icons";
-import {
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 export function PlotSection({
   title,
@@ -211,6 +206,75 @@ export function PlotRemoveButton({
     >
       <CrossIcon className="h-3.5 w-3.5 stroke-current" />
     </button>
+  );
+}
+
+export function PlotMoveButtons({
+  canMoveUp,
+  canMoveDown,
+  onMoveUp,
+  onMoveDown,
+  label,
+}: {
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+  label: string;
+}) {
+  return (
+    <div className="flex shrink-0 items-center">
+      <button
+        type="button"
+        onClick={onMoveUp}
+        disabled={!canMoveUp}
+        aria-label={`Move ${label} up (draw earlier)`}
+        title="Move up (draw earlier / underneath)"
+        className={`flex h-6 w-4.5 shrink-0 items-center justify-center rounded-sm transition-colors focus-visible:outline-2 focus-visible:outline-secondary ${
+          canMoveUp
+            ? "cursor-pointer text-text/55 hover:bg-text/10 hover:text-text dark:hover:bg-white/10"
+            : "cursor-not-allowed text-text/20 dark:text-white/20"
+        }`}
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 12 12"
+          className="h-3 w-3"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M2.5 7.5 6 4l3.5 3.5" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        onClick={onMoveDown}
+        disabled={!canMoveDown}
+        aria-label={`Move ${label} down (draw later)`}
+        title="Move down (draw later / on top)"
+        className={`flex h-6 w-4.5 shrink-0 items-center justify-center rounded-sm transition-colors focus-visible:outline-2 focus-visible:outline-secondary ${
+          canMoveDown
+            ? "cursor-pointer text-text/55 hover:bg-text/10 hover:text-text dark:hover:bg-white/10"
+            : "cursor-not-allowed text-text/20 dark:text-white/20"
+        }`}
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 12 12"
+          className="h-3 w-3"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M2.5 4.5 6 8l3.5-3.5" />
+        </svg>
+      </button>
+    </div>
   );
 }
 

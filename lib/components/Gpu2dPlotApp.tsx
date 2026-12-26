@@ -10,8 +10,13 @@ import {
 } from "react";
 import { Gpu2dPlot } from "lib/controller/gpu2dPlotController";
 import ComplexControlsPanel from "lib/components/ComplexControlsPanel";
-import Plot3dControlsPanel from "lib/components/Plot3dControlsPanel";
 import PolarControlsPanel from "lib/components/PolarControlsPanel";
+import CanvasMathInput from "lib/components/math/CanvasMathInput";
+import InlineParameterSliders from "lib/components/math/InlineParameterSliders";
+import RampSelect from "lib/components/RampSelect";
+import Slider from "lib/components/Slider";
+import Tex from "lib/components/Tex";
+import { parse as parseMathExpr } from "mathjs";
 import {
   PlotCriticalPointsSection,
   PlotIntegralsSection,
@@ -25,16 +30,31 @@ import PlotExpressionsSection, {
 import PlotTopToolbar, {
   type ToolbarModeOption,
 } from "lib/components/plot/PlotTopToolbar";
-import { PlotSegmented } from "lib/components/plot/PlotUiPrimitives";
+import {
+  PlotAddMenu,
+  PlotColorSwatch,
+  PlotExpandButton,
+  PlotMoveButtons,
+  PlotNumField,
+  PlotRemoveButton,
+  PlotSection,
+  PlotSegmented,
+  PlotVisibilityButton,
+} from "lib/components/plot/PlotUiPrimitives";
 import { PlotColormapLegendOverlay } from "lib/components/plot/PlotViewportOverlays";
 import { MathKeyboardProvider } from "lib/components/math/MathKeyboardContext";
 import MathKeyboardTray from "lib/components/math/MathKeyboardTray";
 import PlotWorkspaceShell from "lib/components/plot/PlotWorkspaceShell";
-import type { PlotExportFormat } from "lib/graphing/plotExport";
+import {
+  PLOT_EXPORT_FORMATS,
+  type PlotExportFormat,
+} from "lib/graphing/plotExport";
 import {
   DEFAULT_PARAM_CONFIG,
   extractParametersFromExpression,
+  extractParametersFromExpressions,
   useExpressionParameters,
+  type ParameterStoreController,
 } from "lib/mathEditor/mathParameters";
 import type { MathExprContextKind } from "lib/mathEditor/mathCatalog";
 import {
@@ -75,6 +95,7 @@ import {
   fromNativeCoords3D,
   getAxisSegments3D,
   getCameraBasis,
+  getMeshResolutionRange3D,
   getViewProjectionMatrix,
   orbitCamera3D,
   panCamera3D,
@@ -83,13 +104,14 @@ import {
   projectWorldToScreen,
   scaleBoundsAlongAxis,
   screenToRay3D,
+  snapPowerOf2Exp3D,
   v3Add,
   v3Normalize,
   v3Scale,
   zoomCamera3D,
   type Axis3D,
 } from "lib/graphing/plot3dMath";
-import { getRampDef } from "lib/graphing/ramp";
+import { getRampDef, rampCss } from "lib/graphing/ramp";
 import {
   DEFAULT_BOUNDS_3D,
   DEFAULT_CAMERA_3D,
@@ -99,12 +121,14 @@ import {
   DEFAULT_SURFACE_INTEGRAL_CONFIG,
   DEFAULT_VECTOR_CALC_CONFIG,
   INITIAL_PLOT3D_ITEMS,
+  PLOT3D_PRESETS,
   type AxisLayout3D,
   type Bounds3D,
   type Camera3D,
   type Complex3DConfig,
   type ComplexDimension,
   type CoordSystem3D,
+  type CriticalPoint3D,
   type DifferentialAnalysisConfig,
   type DifferentialProbeResult,
   type DivergenceProbeResult,
@@ -121,6 +145,7 @@ import {
   type ProjectionMode3D,
   type SurfaceColormap3D,
   type SurfaceIntegralConfig,
+  type SurfaceRenderStyle3D,
   type Vec3,
   type VectorCalculusConfig,
   type VectorField3DItem,
@@ -220,6 +245,11 @@ import {
   unwrapAngleNear,
   type CompiledPolarCurve,
 } from "lib/graphing/polarMath";
+import {
+  DEFAULT_QUIVER_SETTINGS,
+  DEFAULT_STREAMLINE_SETTINGS,
+  buildStreamlineSegmentsWithRange,
+} from "lib/graphing/streamlines";
 import {
   DARK_THEME_PALETTE,
   DEFAULT_CURVE_COLORS,
@@ -569,6 +599,2207 @@ function drawIndicatorArrow(
         fill={color}
       />
     </g>
+  );
+}
+
+type ExprInputMode3D = "canvas" | "raw";
+
+function tryExprToTex(expr: string): string | null {
+  const trimmed = expr.trim();
+  if (!trimmed) return null;
+  try {
+    return parseMathExpr(trimmed).toTex({ parenthesis: "auto" });
+  } catch {
+    return null;
+  }
+}
+
+function kindTag3D(kind: Plot3DItem["kind"]): string {
+  switch (kind) {
+    case "surface":
+      return "Surface";
+    case "parametricSurface":
+      return "Param surf";
+    case "curve":
+      return "Curve 3D";
+    case "quiver":
+      return "Vector field";
+  }
+}
+
+function ExpressionField3D({
+  mode,
+  value,
+  onChange,
+  ariaLabel,
+  keyboardLabel,
+  placeholder,
+  hasError = false,
+}: {
+  mode: ExprInputMode3D;
+  value: string;
+  onChange: (next: string) => void;
+  ariaLabel: string;
+  keyboardLabel: string;
+  placeholder?: string;
+  hasError?: boolean;
+}) {
+  if (mode === "raw") {
+    return (
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        aria-label={ariaLabel}
+        placeholder={placeholder}
+        spellCheck={false}
+        autoComplete="off"
+        autoCorrect="off"
+        autoCapitalize="off"
+        className={`min-w-0 flex-1 rounded-sm border bg-primary px-2 py-1 font-mono text-xs text-text focus:border-secondary focus:outline-none transition-colors ${
+          hasError
+            ? "border-red-500/70 dark:border-red-400/70"
+            : "border-text/20 dark:border-white/20"
+        }`}
+      />
+    );
+  }
+  return (
+    <CanvasMathInput
+      ariaLabel={ariaLabel}
+      keyboardLabel={keyboardLabel}
+      value={value}
+      onChange={onChange}
+      placeholder={placeholder}
+      hasError={hasError}
+      compact={true}
+    />
+  );
+}
+
+function SliderRow3D({
+  label,
+  value,
+  defaultValue,
+  min,
+  max,
+  step,
+  format,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  defaultValue: number;
+  min: number;
+  max: number;
+  step: number;
+  format?: (v: number) => string;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <label className="flex flex-col gap-0.5 text-[10.5px] text-text/70">
+      <span className="flex justify-between">
+        <span>{label}</span>
+        <span className="font-mono tabular-nums text-text/85">
+          {format ? format(value) : value.toFixed(2)}
+        </span>
+      </span>
+      <Slider
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        defaultValue={defaultValue}
+        onValueChange={onChange}
+      />
+    </label>
+  );
+}
+
+function CheckRow3D({
+  label,
+  checked,
+  onChange,
+  count,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  count?: number;
+}) {
+  return (
+    <label className="flex cursor-pointer items-center justify-between gap-2 text-xs text-text/80 select-none">
+      <span className="flex items-center gap-2 min-w-0">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+          className="accent-secondary shrink-0"
+        />
+        <span className="truncate">{label}</span>
+      </span>
+      {count !== undefined && count > 0 && (
+        <span className="font-mono text-[10.5px] tabular-nums text-text/55 shrink-0">
+          {count}
+        </span>
+      )}
+    </label>
+  );
+}
+
+interface Plot3dSidebarProps {
+  coordSystem3d: CoordSystem3D;
+  angleUnit: AngleUnit;
+  axisLayout3d: AxisLayout3D;
+  onAxisLayoutChange: (layout: AxisLayout3D) => void;
+  projection3d: ProjectionMode3D;
+  onProjectionChange: (mode: ProjectionMode3D) => void;
+  showColormapLegend: boolean;
+  onToggleColormapLegend: (show: boolean) => void;
+  colormapLegends: ColormapLegendEntry[];
+  onExport: (format: PlotExportFormat) => void | Promise<void>;
+  domainMode: DomainMode3D;
+  bounds: Bounds3D;
+  activeBounds: Bounds3D;
+  items: Plot3DItem[];
+  selectedItemId: string | null;
+  expandedIds: Set<string>;
+  onToggleExpanded: (id: string) => void;
+  itemErrors: Map<string, string>;
+  diffConfig: DifferentialAnalysisConfig;
+  diffProbe: DifferentialProbeResult | null;
+  criticalPoints: CriticalPoint3D[];
+  lineIntConfig: LineIntegralConfig;
+  lineIntResult: IntegralResult3D | null;
+  surfIntConfig: SurfaceIntegralConfig;
+  surfIntResult: IntegralResult3D | null;
+  vecCalcConfig: VectorCalculusConfig;
+  fluxResult: IntegralResult3D | null;
+  divergenceProbe: DivergenceProbeResult | null;
+  pins: PinnedPoint3D[];
+  onChangeDomainMode: (mode: DomainMode3D) => void;
+  onUpdateBounds: (patch: Partial<Bounds3D>) => void;
+  onSelectItem: (id: string | null) => void;
+  onAddItem: (kind: Plot3DItem["kind"]) => void;
+  onUpdateItem: (id: string, patch: Record<string, unknown>) => void;
+  onRemoveItem: (id: string) => void;
+  onMoveItem?: (id: string, direction: "up" | "down") => void;
+  onUpdateDiffConfig: (patch: Partial<DifferentialAnalysisConfig>) => void;
+  onUpdateLineIntConfig: (patch: Partial<LineIntegralConfig>) => void;
+  onAddLineVertex: () => void;
+  onRemoveLineVertex: (idx: number) => void;
+  onUpdateLineVertex: (idx: number, axis: "x" | "y" | "z", val: number) => void;
+  onUpdateSurfIntConfig: (patch: Partial<SurfaceIntegralConfig>) => void;
+  onUpdateVecCalcConfig: (patch: Partial<VectorCalculusConfig>) => void;
+  onRemovePin: (id: string) => void;
+  onClearPins: () => void;
+  params: ParameterStoreController;
+}
+
+function SurfaceStyleAndContours3D({
+  item,
+  activeBounds,
+  onUpdateItem,
+}: {
+  item: ExplicitSurface3DItem | ParametricSurface3DItem;
+  activeBounds: Bounds3D;
+  onUpdateItem: (id: string, patch: Record<string, unknown>) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2 pt-1.5 border-t border-text/10 dark:border-white/10">
+      <div className="flex flex-col gap-1">
+        <span className="text-[10.5px] text-text/65">Surface style</span>
+        <PlotSegmented<SurfaceRenderStyle3D>
+          ariaLabel={`Render style for ${item.name}`}
+          value={item.renderStyle}
+          onChange={(renderStyle) => onUpdateItem(item.id, { renderStyle })}
+          size="xs"
+          variant="solid"
+          options={[
+            { value: "colormap", label: "Colormap" },
+            { value: "solid", label: "Solid" },
+            { value: "wireframe", label: "Wireframe" },
+          ]}
+        />
+      </div>
+
+      {item.renderStyle === "colormap" && (
+        <div className="flex flex-col gap-1.5">
+          <RampSelect
+            value={item.colormap}
+            reverse={Boolean(item.reverseColormap)}
+            onChange={(colormap) => onUpdateItem(item.id, { colormap })}
+          />
+          <CheckRow3D
+            label="Reverse ramp"
+            checked={Boolean(item.reverseColormap)}
+            onChange={(reverseColormap) =>
+              onUpdateItem(item.id, { reverseColormap })
+            }
+          />
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-2">
+        <SliderRow3D
+          label="Opacity"
+          value={item.opacity}
+          defaultValue={0.9}
+          min={0.15}
+          max={1}
+          step={0.02}
+          format={(v) => `${Math.round(v * 100)}%`}
+          onChange={(opacity) => onUpdateItem(item.id, { opacity })}
+        />
+        {item.kind === "surface" &&
+          (() => {
+            const resRange = getMeshResolutionRange3D(activeBounds);
+            const expValue = snapPowerOf2Exp3D(
+              item.resolution,
+              resRange.minExp,
+              resRange.maxExp,
+            );
+            const defaultExp = snapPowerOf2Exp3D(
+              resRange.recommended,
+              resRange.minExp,
+              resRange.maxExp,
+            );
+            return (
+              <SliderRow3D
+                label="Resolution"
+                value={expValue}
+                defaultValue={defaultExp}
+                min={resRange.minExp}
+                max={resRange.maxExp}
+                step={1}
+                format={(exp) => {
+                  const n = 1 << Math.round(exp);
+                  return `${n}×${n}`;
+                }}
+                onChange={(exp) =>
+                  onUpdateItem(item.id, { resolution: 1 << Math.round(exp) })
+                }
+              />
+            );
+          })()}
+      </div>
+
+      <div className="flex flex-col gap-1.5 pt-1 border-t border-text/10 dark:border-white/10">
+        <CheckRow3D
+          label="Surface contours"
+          checked={item.surfaceContours.enabled}
+          onChange={(enabled) =>
+            onUpdateItem(item.id, {
+              surfaceContours: { ...item.surfaceContours, enabled },
+            })
+          }
+        />
+        {item.surfaceContours.enabled && (
+          <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
+            <SliderRow3D
+              label="Interval"
+              value={item.surfaceContours.interval}
+              defaultValue={0.4}
+              min={0.1}
+              max={2.0}
+              step={0.05}
+              onChange={(interval) =>
+                onUpdateItem(item.id, {
+                  surfaceContours: { ...item.surfaceContours, interval },
+                })
+              }
+            />
+            <CheckRow3D
+              label="Use colormap ramp"
+              checked={Boolean(item.surfaceContours.useColormap)}
+              onChange={(useColormap) =>
+                onUpdateItem(item.id, {
+                  surfaceContours: {
+                    ...item.surfaceContours,
+                    useColormap,
+                    colormap: item.surfaceContours.colormap ?? item.colormap,
+                  },
+                })
+              }
+            />
+            {item.surfaceContours.useColormap ? (
+              <div className="flex flex-col gap-1.5">
+                <RampSelect
+                  label="Contour ramp"
+                  value={item.surfaceContours.colormap ?? item.colormap}
+                  reverse={Boolean(item.surfaceContours.reverseColormap)}
+                  onChange={(colormap) =>
+                    onUpdateItem(item.id, {
+                      surfaceContours: { ...item.surfaceContours, colormap },
+                    })
+                  }
+                />
+                <CheckRow3D
+                  label="Reverse ramp"
+                  checked={Boolean(item.surfaceContours.reverseColormap)}
+                  onChange={(reverseColormap) =>
+                    onUpdateItem(item.id, {
+                      surfaceContours: {
+                        ...item.surfaceContours,
+                        reverseColormap,
+                      },
+                    })
+                  }
+                />
+              </div>
+            ) : (
+              <div className="flex items-center justify-between text-[11px] text-text/75">
+                <span>Contour color</span>
+                <PlotColorSwatch
+                  color={item.surfaceContours.color}
+                  label={`Surface contour color for ${item.name}`}
+                  onChange={(color) =>
+                    onUpdateItem(item.id, {
+                      surfaceContours: { ...item.surfaceContours, color },
+                    })
+                  }
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        <span className="text-[10.5px] text-text/65 pt-0.5">
+          Projected contours
+        </span>
+        <div className="grid grid-cols-3 gap-1">
+          {(["xy", "xz", "yz"] as const).map((plane) => {
+            const active = item.projectedContours[plane];
+            return (
+              <button
+                key={plane}
+                type="button"
+                aria-pressed={active}
+                onClick={() =>
+                  onUpdateItem(item.id, {
+                    projectedContours: {
+                      ...item.projectedContours,
+                      [plane]: !active,
+                    },
+                  })
+                }
+                className={`py-1 text-[11px] font-mono uppercase rounded-sm border transition-colors cursor-pointer ${
+                  active
+                    ? "border-secondary bg-secondary/12 text-secondary font-semibold dark:border-indigo-400/70 dark:text-indigo-200 dark:bg-indigo-500/20"
+                    : "border-text/15 dark:border-white/15 text-text/65 hover:bg-text/5"
+                }`}
+              >
+                {plane}
+              </button>
+            );
+          })}
+        </div>
+        {(item.projectedContours.xy ||
+          item.projectedContours.xz ||
+          item.projectedContours.yz) && (
+          <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
+            <SliderRow3D
+              label="Proj. interval"
+              value={item.projectedContours.interval}
+              defaultValue={0.4}
+              min={0.1}
+              max={2.0}
+              step={0.05}
+              onChange={(interval) =>
+                onUpdateItem(item.id, {
+                  projectedContours: { ...item.projectedContours, interval },
+                })
+              }
+            />
+            <CheckRow3D
+              label="Use colormap ramp"
+              checked={Boolean(item.projectedContours.useColormap)}
+              onChange={(useColormap) =>
+                onUpdateItem(item.id, {
+                  projectedContours: {
+                    ...item.projectedContours,
+                    useColormap,
+                    colormap: item.projectedContours.colormap ?? item.colormap,
+                  },
+                })
+              }
+            />
+            {item.projectedContours.useColormap ? (
+              <div className="flex flex-col gap-1.5">
+                <RampSelect
+                  label="Proj. contour ramp"
+                  value={item.projectedContours.colormap ?? item.colormap}
+                  reverse={Boolean(item.projectedContours.reverseColormap)}
+                  onChange={(colormap) =>
+                    onUpdateItem(item.id, {
+                      projectedContours: {
+                        ...item.projectedContours,
+                        colormap,
+                      },
+                    })
+                  }
+                />
+                <CheckRow3D
+                  label="Reverse ramp"
+                  checked={Boolean(item.projectedContours.reverseColormap)}
+                  onChange={(reverseColormap) =>
+                    onUpdateItem(item.id, {
+                      projectedContours: {
+                        ...item.projectedContours,
+                        reverseColormap,
+                      },
+                    })
+                  }
+                />
+              </div>
+            ) : (
+              <div className="flex items-center justify-between text-[11px] text-text/75">
+                <span>Proj. color</span>
+                <PlotColorSwatch
+                  color={item.projectedContours.color}
+                  label={`Projected contour color for ${item.name}`}
+                  onChange={(color) =>
+                    onUpdateItem(item.id, {
+                      projectedContours: { ...item.projectedContours, color },
+                    })
+                  }
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Plot3dSidebar({
+  coordSystem3d,
+  angleUnit,
+  axisLayout3d,
+  onAxisLayoutChange,
+  projection3d,
+  onProjectionChange,
+  showColormapLegend,
+  onToggleColormapLegend,
+  colormapLegends,
+  onExport,
+  domainMode,
+  bounds,
+  activeBounds,
+  items,
+  selectedItemId,
+  expandedIds,
+  onToggleExpanded,
+  itemErrors,
+  diffConfig,
+  diffProbe,
+  criticalPoints,
+  lineIntConfig,
+  lineIntResult,
+  surfIntConfig,
+  surfIntResult,
+  vecCalcConfig,
+  fluxResult,
+  divergenceProbe,
+  pins,
+  onChangeDomainMode,
+  onUpdateBounds,
+  onSelectItem,
+  onAddItem,
+  onUpdateItem,
+  onRemoveItem,
+  onMoveItem,
+  onUpdateDiffConfig,
+  onUpdateLineIntConfig,
+  onAddLineVertex,
+  onRemoveLineVertex,
+  onUpdateLineVertex,
+  onUpdateSurfIntConfig,
+  onUpdateVecCalcConfig,
+  onRemovePin,
+  onClearPins,
+  params,
+}: Plot3dSidebarProps) {
+  const [inputMode, setInputMode] = useState<ExprInputMode3D>("canvas");
+
+  const legend3dById = useMemo(() => {
+    const map = new Map<string, ColormapLegendEntry>();
+    for (const entry of colormapLegends) {
+      map.set(entry.id, entry);
+    }
+    return map;
+  }, [colormapLegends]);
+
+  const explicitSurfaces = items.filter(
+    (it): it is ExplicitSurface3DItem => it.kind === "surface",
+  );
+  const surfacesAll = items.filter(
+    (it): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
+      it.kind === "surface" || it.kind === "parametricSurface",
+  );
+  const vectorFields = items.filter(
+    (it): it is VectorField3DItem => it.kind === "quiver",
+  );
+
+  const coordLabels =
+    coordSystem3d === "cylindrical"
+      ? { c1: "r", c2: "θ", c3: "z", surfaceAdd: "Surface z(r, θ)" }
+      : coordSystem3d === "spherical"
+        ? { c1: "ρ", c2: "θ", c3: "φ", surfaceAdd: "Surface ρ(θ, φ)" }
+        : { c1: "x", c2: "y", c3: "z", surfaceAdd: "Surface z(x, y)" };
+
+  const presets = PLOT3D_PRESETS[coordSystem3d];
+  const addOptions: Array<{ kind: Plot3DItem["kind"]; label: string }> = [
+    { kind: "surface", label: coordLabels.surfaceAdd },
+    { kind: "parametricSurface", label: "Parametric surface" },
+    { kind: "curve", label: "Curve 3D (t)" },
+    { kind: "quiver", label: "Vector field (P, Q, R)" },
+  ];
+
+  const handleToggleItemExpanded = (id: string) => {
+    onToggleExpanded(id);
+    if (!expandedIds.has(id) || selectedItemId !== id) {
+      onSelectItem(id);
+    }
+  };
+
+  return (
+    <div className="text-text">
+      {/* 1. Display section (mirrors 2D Display & Snapping) */}
+      <PlotSection title="Display" defaultOpen={true}>
+        <div className="flex flex-col gap-1">
+          <span className="text-[11px] text-text/70">Axes layout</span>
+          <PlotSegmented<AxisLayout3D>
+            ariaLabel="3D axes layout"
+            value={axisLayout3d}
+            onChange={onAxisLayoutChange}
+            size="xs"
+            options={[
+              { value: "cross", label: "Cross axis" },
+              { value: "border", label: "Border axis" },
+            ]}
+          />
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <span className="text-[11px] text-text/70">Projection</span>
+          <PlotSegmented<ProjectionMode3D>
+            ariaLabel="3D projection mode"
+            value={projection3d}
+            onChange={onProjectionChange}
+            size="xs"
+            options={[
+              { value: "orthographic", label: "Orthographic" },
+              { value: "perspective", label: "Perspective" },
+            ]}
+          />
+        </div>
+
+        <div className="flex flex-col gap-1.5 text-xs">
+          <CheckRow3D
+            label="Colormap legend & codomain"
+            checked={showColormapLegend}
+            onChange={onToggleColormapLegend}
+            count={colormapLegends.length}
+          />
+          {showColormapLegend && colormapLegends.length === 0 && (
+            <p className="pl-5 text-[10.5px] leading-snug text-text/50">
+              Use a colormap surface or vector field ramp to display its live
+              codomain range.
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
+          <span className="text-[11px] text-text/70">Axes bounds</span>
+          <PlotSegmented<DomainMode3D>
+            ariaLabel="3D plot domain mode"
+            value={domainMode}
+            onChange={onChangeDomainMode}
+            size="xs"
+            options={[
+              { value: "dynamic", label: "Dynamic" },
+              { value: "custom", label: "Custom" },
+            ]}
+          />
+          {domainMode === "dynamic" ? (
+            <div className="flex flex-col gap-1.5">
+              <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono tabular-nums text-text/80">
+                <div>
+                  <div className="text-text/50">x</div>
+                  <div>
+                    [{activeBounds.xMin.toFixed(1)},{" "}
+                    {activeBounds.xMax.toFixed(1)}]
+                  </div>
+                </div>
+                <div>
+                  <div className="text-text/50">y</div>
+                  <div>
+                    [{activeBounds.yMin.toFixed(1)},{" "}
+                    {activeBounds.yMax.toFixed(1)}]
+                  </div>
+                </div>
+                <div>
+                  <div className="text-text/50">z</div>
+                  <div>
+                    [{activeBounds.zMin.toFixed(1)},{" "}
+                    {activeBounds.zMax.toFixed(1)}]
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateBounds(activeBounds);
+                  onChangeDomainMode("custom");
+                }}
+                className="self-start text-[11px] font-medium text-secondary dark:text-indigo-300 hover:underline cursor-pointer"
+              >
+                Lock current bounds as custom
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
+                <PlotNumField
+                  label="x min"
+                  value={bounds.xMin}
+                  step={0.5}
+                  onChange={(v) =>
+                    onUpdateBounds({ xMin: Math.min(v, bounds.xMax - 0.5) })
+                  }
+                />
+                <PlotNumField
+                  label="x max"
+                  value={bounds.xMax}
+                  step={0.5}
+                  onChange={(v) =>
+                    onUpdateBounds({ xMax: Math.max(v, bounds.xMin + 0.5) })
+                  }
+                />
+                <PlotNumField
+                  label="y min"
+                  value={bounds.yMin}
+                  step={0.5}
+                  onChange={(v) =>
+                    onUpdateBounds({ yMin: Math.min(v, bounds.yMax - 0.5) })
+                  }
+                />
+                <PlotNumField
+                  label="y max"
+                  value={bounds.yMax}
+                  step={0.5}
+                  onChange={(v) =>
+                    onUpdateBounds({ yMax: Math.max(v, bounds.yMin + 0.5) })
+                  }
+                />
+                <PlotNumField
+                  label="z min"
+                  value={bounds.zMin}
+                  step={0.5}
+                  onChange={(v) =>
+                    onUpdateBounds({ zMin: Math.min(v, bounds.zMax - 0.5) })
+                  }
+                />
+                <PlotNumField
+                  label="z max"
+                  value={bounds.zMax}
+                  step={0.5}
+                  onChange={(v) =>
+                    onUpdateBounds({ zMax: Math.max(v, bounds.zMin + 0.5) })
+                  }
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => onUpdateBounds(DEFAULT_BOUNDS_3D)}
+                className="self-start text-[11px] font-medium text-secondary dark:text-indigo-300 hover:underline cursor-pointer"
+              >
+                Reset default bounds
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
+          <span className="text-[11px] text-text/70">Export plot view</span>
+          <div className="grid grid-cols-4 gap-1">
+            {PLOT_EXPORT_FORMATS.map((item) => (
+              <button
+                key={item.format}
+                type="button"
+                onClick={() => void onExport(item.format)}
+                title={`Export current plot as .${item.extension}`}
+                className="rounded-sm border border-text/20 dark:border-white/20 px-1.5 py-1 text-[11px] font-mono font-medium text-text/80 hover:bg-text/5 hover:text-text dark:hover:bg-white/10 whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-secondary"
+              >
+                .{item.extension}
+              </button>
+            ))}
+          </div>
+        </div>
+      </PlotSection>
+
+      {/* 2. Plots section (mirrors 2D PlotExpressionsSection layout) */}
+      <PlotSection
+        title="Plots"
+        defaultOpen={true}
+        summary={items.length}
+        right={<PlotAddMenu options={addOptions} onSelect={onAddItem} />}
+      >
+        <div className="flex items-center justify-between gap-2 pb-0.5">
+          <span className="text-[10.5px] font-medium text-text/55">
+            Input mode
+          </span>
+          <PlotSegmented<ExprInputMode3D>
+            size="xs"
+            fullWidth={false}
+            ariaLabel="3D expression input mode"
+            value={inputMode}
+            onChange={setInputMode}
+            options={[
+              {
+                value: "canvas",
+                label: "Canvas",
+                title: "Interactive 2D mathematical canvas editor",
+              },
+              {
+                value: "raw",
+                label: "Raw",
+                title: "Plain text mathjs expression input",
+              },
+            ]}
+          />
+        </div>
+
+        {items.length === 0 && (
+          <p className="text-[11px] text-text/55">
+            No plots yet. Use + Add to plot a surface, curve, or vector field.
+          </p>
+        )}
+
+        {items.map((item, idx) => {
+          const open = expandedIds.has(item.id);
+          const canMoveUp = idx > 0;
+          const canMoveDown = idx < items.length - 1;
+          const err = itemErrors.get(item.id);
+          const legend = legend3dById.get(item.id);
+
+          if (item.kind === "surface") {
+            const lhs =
+              coordSystem3d === "cylindrical" &&
+              item.cylindricalSolveFor === "r"
+                ? "r="
+                : coordSystem3d === "spherical"
+                  ? "ρ="
+                  : "z=";
+            const ctx: MathExprContextKind =
+              coordSystem3d === "cylindrical"
+                ? item.cylindricalSolveFor === "r"
+                  ? "surface3d_cylindrical_r"
+                  : "surface3d_cylindrical_z"
+                : coordSystem3d === "spherical"
+                  ? "surface3d_spherical"
+                  : "surface3d_cartesian";
+            const rowParams = extractParametersFromExpression(
+              item.expression,
+              ctx,
+            );
+            const rawTex =
+              inputMode === "raw" ? tryExprToTex(item.expression) : null;
+            const rampDef = getRampDef(item.colormap);
+
+            return (
+              <div
+                key={item.id}
+                className="flex flex-col gap-1.5 border-b border-text/10 dark:border-white/10 pb-2.5 last:border-b-0 last:pb-0"
+              >
+                <div className="flex items-center gap-1.5">
+                  <PlotColorSwatch
+                    color={item.color}
+                    label={`Color for ${item.name}`}
+                    onChange={(color) => onUpdateItem(item.id, { color })}
+                  />
+                  <span
+                    title={item.name}
+                    className="shrink-0 font-mono text-[11px] text-text/65"
+                  >
+                    {lhs}
+                  </span>
+                  <ExpressionField3D
+                    mode={inputMode}
+                    ariaLabel={`Surface ${item.name} expression`}
+                    keyboardLabel={`3D ${item.name}`}
+                    value={item.expression}
+                    onChange={(expression) =>
+                      onUpdateItem(item.id, { expression })
+                    }
+                    placeholder="e.g. 0.2*(x^2 - y^2)"
+                    hasError={Boolean(err)}
+                  />
+                  {onMoveItem && (
+                    <PlotMoveButtons
+                      canMoveUp={canMoveUp}
+                      canMoveDown={canMoveDown}
+                      onMoveUp={() => onMoveItem(item.id, "up")}
+                      onMoveDown={() => onMoveItem(item.id, "down")}
+                      label={item.name}
+                    />
+                  )}
+                  <PlotExpandButton
+                    expanded={open}
+                    onToggle={() => handleToggleItemExpanded(item.id)}
+                  />
+                  <PlotVisibilityButton
+                    visible={item.visible}
+                    label={`Toggle ${item.name} visibility`}
+                    onToggle={() =>
+                      onUpdateItem(item.id, { visible: !item.visible })
+                    }
+                  />
+                  <PlotRemoveButton
+                    onClick={() => onRemoveItem(item.id)}
+                    label={`Remove ${item.name}`}
+                  />
+                </div>
+
+                {err ? (
+                  <p className="pl-6 text-[11px] text-red-600 dark:text-red-400">
+                    {err}
+                  </p>
+                ) : (
+                  inputMode === "raw" &&
+                  rawTex && (
+                    <div className="overflow-x-auto pl-6 text-[11px] text-text/75">
+                      <Tex math={rawTex} errorColor="#dc2626" />
+                    </div>
+                  )
+                )}
+
+                {item.renderStyle === "colormap" && (
+                  <div className="pl-6 flex flex-col gap-0.5">
+                    <div
+                      aria-hidden="true"
+                      className="h-1.5 rounded-[0.15rem] opacity-90"
+                      style={{
+                        background: rampCss(
+                          legend ? getRampDef(legend.rampId) : rampDef,
+                        ),
+                      }}
+                    />
+                    {legend && (
+                      <div className="flex justify-between font-mono text-[10px] tabular-nums text-text/60">
+                        <span>
+                          [{formatValue(legend.min, 3)},{" "}
+                          {formatValue(legend.max, 3)}]
+                        </span>
+                        <span>{getRampDef(legend.rampId).name}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {rowParams.length > 0 && (
+                  <div className="pl-6">
+                    <InlineParameterSliders
+                      paramNames={rowParams}
+                      params={params}
+                    />
+                  </div>
+                )}
+
+                {open && (
+                  <div className="flex flex-col gap-2 pl-6">
+                    {coordSystem3d === "cylindrical" && (
+                      <PlotSegmented<"z" | "r">
+                        ariaLabel={`Cylindrical solve for ${item.name}`}
+                        value={item.cylindricalSolveFor ?? "z"}
+                        onChange={(cylindricalSolveFor) =>
+                          onUpdateItem(item.id, { cylindricalSolveFor })
+                        }
+                        size="xs"
+                        variant="solid"
+                        options={[
+                          { value: "z", label: "z = f(r, θ)" },
+                          { value: "r", label: "r = f(θ, z)" },
+                        ]}
+                      />
+                    )}
+
+                    <div className="grid grid-cols-2 gap-1">
+                      {presets.map((p) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          onClick={() =>
+                            onUpdateItem(item.id, {
+                              expression: p.expr,
+                              ...("solveFor" in p
+                                ? { cylindricalSolveFor: p.solveFor }
+                                : {}),
+                            })
+                          }
+                          className="px-2 py-1 text-[10px] font-mono rounded-sm border border-text/15 dark:border-white/15 text-left truncate text-text/80 hover:bg-text/5 dark:hover:bg-white/10 cursor-pointer"
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <PlotNumField
+                        label={
+                          coordSystem3d === "cylindrical"
+                            ? item.cylindricalSolveFor === "r"
+                              ? "θ min"
+                              : "r min"
+                            : coordSystem3d === "spherical"
+                              ? "θ min"
+                              : "x min"
+                        }
+                        value={item.uMin}
+                        step={0.5}
+                        onChange={(uMin) => onUpdateItem(item.id, { uMin })}
+                      />
+                      <PlotNumField
+                        label={
+                          coordSystem3d === "cylindrical"
+                            ? item.cylindricalSolveFor === "r"
+                              ? "θ max"
+                              : "r max"
+                            : coordSystem3d === "spherical"
+                              ? "θ max"
+                              : "x max"
+                        }
+                        value={item.uMax}
+                        step={0.5}
+                        onChange={(uMax) => onUpdateItem(item.id, { uMax })}
+                      />
+                      <PlotNumField
+                        label={
+                          coordSystem3d === "cylindrical"
+                            ? item.cylindricalSolveFor === "r"
+                              ? "z min"
+                              : "θ min"
+                            : coordSystem3d === "spherical"
+                              ? "φ min"
+                              : "y min"
+                        }
+                        value={item.vMin}
+                        step={0.5}
+                        onChange={(vMin) => onUpdateItem(item.id, { vMin })}
+                      />
+                      <PlotNumField
+                        label={
+                          coordSystem3d === "cylindrical"
+                            ? item.cylindricalSolveFor === "r"
+                              ? "z max"
+                              : "θ max"
+                            : coordSystem3d === "spherical"
+                              ? "φ max"
+                              : "y max"
+                        }
+                        value={item.vMax}
+                        step={0.5}
+                        onChange={(vMax) => onUpdateItem(item.id, { vMax })}
+                      />
+                    </div>
+
+                    <SurfaceStyleAndContours3D
+                      item={item}
+                      activeBounds={activeBounds}
+                      onUpdateItem={onUpdateItem}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          if (item.kind === "parametricSurface") {
+            const rowParams = extractParametersFromExpressions([
+              { expr: item.comp1Expr, context: "parametric3d_surface" },
+              { expr: item.comp2Expr, context: "parametric3d_surface" },
+              { expr: item.comp3Expr, context: "parametric3d_surface" },
+            ]);
+            const t1 = tryExprToTex(item.comp1Expr);
+            const t2 = tryExprToTex(item.comp2Expr);
+            const t3 = tryExprToTex(item.comp3Expr);
+            const rampDef = getRampDef(item.colormap);
+
+            return (
+              <div
+                key={item.id}
+                className="flex flex-col gap-1.5 border-b border-text/10 dark:border-white/10 pb-2.5 last:border-b-0 last:pb-0"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <PlotColorSwatch
+                      color={item.color}
+                      label={`Color for ${item.name}`}
+                      onChange={(color) => onUpdateItem(item.id, { color })}
+                    />
+                    <span className="truncate text-xs font-medium text-text/90">
+                      {item.name}(u,v)
+                    </span>
+                    <span className="text-[10.5px] text-text/50 shrink-0">
+                      Parametric
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {onMoveItem && (
+                      <PlotMoveButtons
+                        canMoveUp={canMoveUp}
+                        canMoveDown={canMoveDown}
+                        onMoveUp={() => onMoveItem(item.id, "up")}
+                        onMoveDown={() => onMoveItem(item.id, "down")}
+                        label={item.name}
+                      />
+                    )}
+                    <PlotExpandButton
+                      expanded={open}
+                      onToggle={() => handleToggleItemExpanded(item.id)}
+                    />
+                    <PlotVisibilityButton
+                      visible={item.visible}
+                      label={`Toggle ${item.name} visibility`}
+                      onToggle={() =>
+                        onUpdateItem(item.id, { visible: !item.visible })
+                      }
+                    />
+                    <PlotRemoveButton
+                      onClick={() => onRemoveItem(item.id)}
+                      label={`Remove ${item.name}`}
+                    />
+                  </div>
+                </div>
+
+                {err ? (
+                  <p className="pl-6 text-[11px] text-red-600 dark:text-red-400">
+                    {err}
+                  </p>
+                ) : (
+                  !open &&
+                  t1 &&
+                  t2 &&
+                  t3 && (
+                    <div className="overflow-x-auto pl-6 text-[11px] text-text/75">
+                      <Tex
+                        math={`(${t1},\\; ${t2},\\; ${t3})`}
+                        errorColor="#dc2626"
+                      />
+                    </div>
+                  )
+                )}
+
+                {item.renderStyle === "colormap" && (
+                  <div className="pl-6 flex flex-col gap-0.5">
+                    <div
+                      aria-hidden="true"
+                      className="h-1.5 rounded-[0.15rem] opacity-90"
+                      style={{
+                        background: rampCss(
+                          legend ? getRampDef(legend.rampId) : rampDef,
+                        ),
+                      }}
+                    />
+                    {legend && (
+                      <div className="flex justify-between font-mono text-[10px] tabular-nums text-text/60">
+                        <span>
+                          [{formatValue(legend.min, 3)},{" "}
+                          {formatValue(legend.max, 3)}]
+                        </span>
+                        <span>{getRampDef(legend.rampId).name}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {rowParams.length > 0 && (
+                  <div className="pl-6">
+                    <InlineParameterSliders
+                      paramNames={rowParams}
+                      params={params}
+                    />
+                  </div>
+                )}
+
+                {open && (
+                  <div className="flex flex-col gap-2 pl-6">
+                    <div className="flex flex-col gap-1.5">
+                      {(
+                        [
+                          { key: "comp1Expr", label: `${coordLabels.c1}(u,v)` },
+                          { key: "comp2Expr", label: `${coordLabels.c2}(u,v)` },
+                          { key: "comp3Expr", label: `${coordLabels.c3}(u,v)` },
+                        ] as const
+                      ).map((row) => (
+                        <div
+                          key={row.key}
+                          className="flex items-center gap-1.5"
+                        >
+                          <span className="w-12 shrink-0 font-mono text-[10.5px] text-text/60">
+                            {row.label}
+                          </span>
+                          <ExpressionField3D
+                            mode={inputMode}
+                            ariaLabel={`${item.name} ${row.label}`}
+                            keyboardLabel={`${item.name} ${row.label}`}
+                            value={item[row.key]}
+                            onChange={(val) =>
+                              onUpdateItem(item.id, { [row.key]: val })
+                            }
+                            hasError={Boolean(err)}
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <PlotNumField
+                        label="u min"
+                        value={item.uMin}
+                        step={0.5}
+                        onChange={(uMin) => onUpdateItem(item.id, { uMin })}
+                      />
+                      <PlotNumField
+                        label="u max"
+                        value={item.uMax}
+                        step={0.5}
+                        onChange={(uMax) => onUpdateItem(item.id, { uMax })}
+                      />
+                      <PlotNumField
+                        label="v min"
+                        value={item.vMin}
+                        step={0.5}
+                        onChange={(vMin) => onUpdateItem(item.id, { vMin })}
+                      />
+                      <PlotNumField
+                        label="v max"
+                        value={item.vMax}
+                        step={0.5}
+                        onChange={(vMax) => onUpdateItem(item.id, { vMax })}
+                      />
+                    </div>
+
+                    <CheckRow3D
+                      label="Flip normal orientation"
+                      checked={item.flipNormal}
+                      onChange={(flipNormal) =>
+                        onUpdateItem(item.id, { flipNormal })
+                      }
+                    />
+
+                    <SurfaceStyleAndContours3D
+                      item={item}
+                      activeBounds={activeBounds}
+                      onUpdateItem={onUpdateItem}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          if (item.kind === "curve") {
+            const rowParams = extractParametersFromExpressions([
+              { expr: item.comp1Expr, context: "parametric3d_curve" },
+              { expr: item.comp2Expr, context: "parametric3d_curve" },
+              { expr: item.comp3Expr, context: "parametric3d_curve" },
+            ]);
+            const t1 = tryExprToTex(item.comp1Expr);
+            const t2 = tryExprToTex(item.comp2Expr);
+            const t3 = tryExprToTex(item.comp3Expr);
+
+            return (
+              <div
+                key={item.id}
+                className="flex flex-col gap-1.5 border-b border-text/10 dark:border-white/10 pb-2.5 last:border-b-0 last:pb-0"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <PlotColorSwatch
+                      color={item.color}
+                      label={`Color for ${item.name}`}
+                      onChange={(color) => onUpdateItem(item.id, { color })}
+                    />
+                    <span className="truncate text-xs font-medium text-text/90">
+                      {item.name}(t)
+                    </span>
+                    <span className="text-[10.5px] text-text/50 shrink-0">
+                      Curve 3D
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {onMoveItem && (
+                      <PlotMoveButtons
+                        canMoveUp={canMoveUp}
+                        canMoveDown={canMoveDown}
+                        onMoveUp={() => onMoveItem(item.id, "up")}
+                        onMoveDown={() => onMoveItem(item.id, "down")}
+                        label={item.name}
+                      />
+                    )}
+                    <PlotExpandButton
+                      expanded={open}
+                      onToggle={() => handleToggleItemExpanded(item.id)}
+                    />
+                    <PlotVisibilityButton
+                      visible={item.visible}
+                      label={`Toggle ${item.name} visibility`}
+                      onToggle={() =>
+                        onUpdateItem(item.id, { visible: !item.visible })
+                      }
+                    />
+                    <PlotRemoveButton
+                      onClick={() => onRemoveItem(item.id)}
+                      label={`Remove ${item.name}`}
+                    />
+                  </div>
+                </div>
+
+                {err ? (
+                  <p className="pl-6 text-[11px] text-red-600 dark:text-red-400">
+                    {err}
+                  </p>
+                ) : (
+                  !open &&
+                  t1 &&
+                  t2 &&
+                  t3 && (
+                    <div className="overflow-x-auto pl-6 text-[11px] text-text/75">
+                      <Tex
+                        math={`(${t1},\\; ${t2},\\; ${t3})`}
+                        errorColor="#dc2626"
+                      />
+                    </div>
+                  )
+                )}
+
+                {rowParams.length > 0 && (
+                  <div className="pl-6">
+                    <InlineParameterSliders
+                      paramNames={rowParams}
+                      params={params}
+                    />
+                  </div>
+                )}
+
+                {open && (
+                  <div className="flex flex-col gap-2 pl-6">
+                    <div className="flex flex-col gap-1.5">
+                      {(
+                        [
+                          { key: "comp1Expr", label: `${coordLabels.c1}(t)` },
+                          { key: "comp2Expr", label: `${coordLabels.c2}(t)` },
+                          { key: "comp3Expr", label: `${coordLabels.c3}(t)` },
+                        ] as const
+                      ).map((row) => (
+                        <div
+                          key={row.key}
+                          className="flex items-center gap-1.5"
+                        >
+                          <span className="w-9 shrink-0 font-mono text-[10.5px] text-text/60">
+                            {row.label}
+                          </span>
+                          <ExpressionField3D
+                            mode={inputMode}
+                            ariaLabel={`${item.name} ${row.label}`}
+                            keyboardLabel={`${item.name} ${row.label}`}
+                            value={item[row.key]}
+                            onChange={(val) =>
+                              onUpdateItem(item.id, { [row.key]: val })
+                            }
+                            hasError={Boolean(err)}
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex gap-2">
+                      <PlotNumField
+                        label="t min"
+                        value={item.tMin}
+                        step={0.5}
+                        onChange={(tMin) => onUpdateItem(item.id, { tMin })}
+                      />
+                      <PlotNumField
+                        label="t max"
+                        value={item.tMax}
+                        step={0.5}
+                        onChange={(tMax) => onUpdateItem(item.id, { tMax })}
+                      />
+                    </div>
+
+                    <SliderRow3D
+                      label="Samples"
+                      value={item.samples}
+                      defaultValue={220}
+                      min={40}
+                      max={600}
+                      step={20}
+                      format={(v) => `${Math.round(v)}`}
+                      onChange={(v) =>
+                        onUpdateItem(item.id, { samples: Math.round(v) })
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          // Vector field ("quiver")
+          const rowParams = extractParametersFromExpressions([
+            { expr: item.pExpr, context: "scalar3d" },
+            { expr: item.qExpr, context: "scalar3d" },
+            { expr: item.rExpr, context: "scalar3d" },
+          ]);
+          const tp = tryExprToTex(item.pExpr);
+          const tq = tryExprToTex(item.qExpr);
+          const tr = tryExprToTex(item.rExpr);
+          const rampDef = getRampDef(
+            item.showDivergenceColors
+              ? "coolwarm"
+              : (item.colormap ?? "plasma"),
+          );
+
+          return (
+            <div
+              key={item.id}
+              className="flex flex-col gap-1.5 border-b border-text/10 dark:border-white/10 pb-2.5 last:border-b-0 last:pb-0"
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <PlotColorSwatch
+                    color={item.color}
+                    label={`Color for ${item.name}`}
+                    onChange={(color) => onUpdateItem(item.id, { color })}
+                  />
+                  <span className="truncate text-xs font-medium text-text/90">
+                    Quiver {item.name}
+                  </span>
+                </div>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  {onMoveItem && (
+                    <PlotMoveButtons
+                      canMoveUp={canMoveUp}
+                      canMoveDown={canMoveDown}
+                      onMoveUp={() => onMoveItem(item.id, "up")}
+                      onMoveDown={() => onMoveItem(item.id, "down")}
+                      label={item.name}
+                    />
+                  )}
+                  <PlotExpandButton
+                    expanded={open}
+                    onToggle={() => handleToggleItemExpanded(item.id)}
+                  />
+                  <PlotVisibilityButton
+                    visible={item.visible}
+                    label={`Toggle ${item.name} visibility`}
+                    onToggle={() =>
+                      onUpdateItem(item.id, { visible: !item.visible })
+                    }
+                  />
+                  <PlotRemoveButton
+                    onClick={() => onRemoveItem(item.id)}
+                    label={`Remove ${item.name}`}
+                  />
+                </div>
+              </div>
+
+              {err ? (
+                <p className="pl-6 text-[11px] text-red-600 dark:text-red-400">
+                  {err}
+                </p>
+              ) : (
+                !open &&
+                tp &&
+                tq &&
+                tr && (
+                  <div className="overflow-x-auto pl-6 text-[11px] text-text/75">
+                    <Tex
+                      math={`\\mathbf{F} = (${tp},\\; ${tq},\\; ${tr})`}
+                      errorColor="#dc2626"
+                    />
+                  </div>
+                )
+              )}
+
+              {(item.colorByMagnitude || item.showDivergenceColors) && (
+                <div className="pl-6 flex flex-col gap-0.5">
+                  <div
+                    aria-hidden="true"
+                    className="h-1.5 rounded-[0.15rem] opacity-90"
+                    style={{
+                      background: rampCss(
+                        legend ? getRampDef(legend.rampId) : rampDef,
+                      ),
+                    }}
+                  />
+                  {legend && (
+                    <div className="flex justify-between font-mono text-[10px] tabular-nums text-text/60">
+                      <span>
+                        {legend.codomainLabel} [{formatValue(legend.min, 3)},{" "}
+                        {formatValue(legend.max, 3)}]
+                      </span>
+                      <span>{getRampDef(legend.rampId).name}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {rowParams.length > 0 && (
+                <div className="pl-6">
+                  <InlineParameterSliders
+                    paramNames={rowParams}
+                    params={params}
+                  />
+                </div>
+              )}
+
+              {open && (
+                <div className="flex flex-col gap-2 pl-6">
+                  <div className="flex flex-col gap-1.5">
+                    {(
+                      [
+                        { key: "pExpr", label: "P=" },
+                        { key: "qExpr", label: "Q=" },
+                        { key: "rExpr", label: "R=" },
+                      ] as const
+                    ).map((row) => (
+                      <div key={row.key} className="flex items-center gap-1.5">
+                        <span className="w-6 shrink-0 font-mono text-[10.5px] text-text/70">
+                          {row.label}
+                        </span>
+                        <ExpressionField3D
+                          mode={inputMode}
+                          ariaLabel={`${item.name} ${row.label}`}
+                          keyboardLabel={`${item.name} ${row.label}`}
+                          value={item[row.key]}
+                          onChange={(val) =>
+                            onUpdateItem(item.id, { [row.key]: val })
+                          }
+                          hasError={Boolean(err)}
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <SliderRow3D
+                      label="Density"
+                      value={item.density}
+                      defaultValue={5}
+                      min={3}
+                      max={9}
+                      step={1}
+                      format={(v) => `${Math.round(v)}³`}
+                      onChange={(v) =>
+                        onUpdateItem(item.id, { density: Math.round(v) })
+                      }
+                    />
+                    <SliderRow3D
+                      label="Arrow scale"
+                      value={item.scale}
+                      defaultValue={0.85}
+                      min={0.2}
+                      max={2.2}
+                      step={0.05}
+                      onChange={(scale) => onUpdateItem(item.id, { scale })}
+                    />
+                  </div>
+
+                  <CheckRow3D
+                    label="Color arrows by magnitude"
+                    checked={item.colorByMagnitude}
+                    onChange={(colorByMagnitude) =>
+                      onUpdateItem(item.id, { colorByMagnitude })
+                    }
+                  />
+                  <CheckRow3D
+                    label="Color by divergence sign"
+                    checked={item.showDivergenceColors}
+                    onChange={(showDivergenceColors) =>
+                      onUpdateItem(item.id, { showDivergenceColors })
+                    }
+                  />
+
+                  {item.colorByMagnitude && !item.showDivergenceColors && (
+                    <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
+                      <RampSelect
+                        label="Magnitude ramp"
+                        value={item.colormap ?? "plasma"}
+                        reverse={Boolean(item.reverseColormap)}
+                        onChange={(colormap) =>
+                          onUpdateItem(item.id, { colormap })
+                        }
+                      />
+                      <CheckRow3D
+                        label="Reverse ramp"
+                        checked={Boolean(item.reverseColormap)}
+                        onChange={(reverseColormap) =>
+                          onUpdateItem(item.id, { reverseColormap })
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </PlotSection>
+
+      {/* 3. Differential Calculus */}
+      <PlotSection
+        title="Differential Calculus"
+        defaultOpen={false}
+        summary={diffConfig.enabled ? "On" : "Off"}
+      >
+        <CheckRow3D
+          label="Enable analysis"
+          checked={diffConfig.enabled}
+          onChange={(enabled) => onUpdateDiffConfig({ enabled })}
+        />
+        {diffConfig.enabled && (
+          <div className="flex flex-col gap-2">
+            {explicitSurfaces.length > 0 && (
+              <label className="block text-[11px] text-text/75">
+                Target surface
+                <select
+                  value={diffConfig.targetSurfaceId ?? explicitSurfaces[0].id}
+                  onChange={(e) =>
+                    onUpdateDiffConfig({ targetSurfaceId: e.target.value })
+                  }
+                  className="mt-0.5 w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text"
+                >
+                  {explicitSurfaces.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}: {s.expression}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <div className="grid grid-cols-2 gap-1.5">
+              <PlotNumField
+                label="probe x"
+                value={diffConfig.probeX}
+                step={0.2}
+                onChange={(probeX) => onUpdateDiffConfig({ probeX })}
+              />
+              <PlotNumField
+                label="probe y"
+                value={diffConfig.probeY}
+                step={0.2}
+                onChange={(probeY) => onUpdateDiffConfig({ probeY })}
+              />
+              <PlotNumField
+                label="dir dx"
+                value={diffConfig.dirX}
+                step={0.2}
+                onChange={(dirX) => onUpdateDiffConfig({ dirX })}
+              />
+              <PlotNumField
+                label="dir dy"
+                value={diffConfig.dirY}
+                step={0.2}
+                onChange={(dirY) => onUpdateDiffConfig({ dirY })}
+              />
+            </div>
+            <CheckRow3D
+              label="Show gradient ∇f"
+              checked={diffConfig.showGradient}
+              onChange={(showGradient) => onUpdateDiffConfig({ showGradient })}
+            />
+            <CheckRow3D
+              label="Show directional D_u f"
+              checked={diffConfig.showDirectional}
+              onChange={(showDirectional) =>
+                onUpdateDiffConfig({ showDirectional })
+              }
+            />
+            <CheckRow3D
+              label="Show tangent plane"
+              checked={diffConfig.showTangentPlane}
+              onChange={(showTangentPlane) =>
+                onUpdateDiffConfig({ showTangentPlane })
+              }
+            />
+            <CheckRow3D
+              label="Detect critical points"
+              checked={diffConfig.detectCriticalPoints}
+              onChange={(detectCriticalPoints) =>
+                onUpdateDiffConfig({ detectCriticalPoints })
+              }
+            />
+
+            {diffProbe?.valid && diffProbe.gradient && (
+              <div className="pt-1.5 border-t border-text/10 dark:border-white/10 space-y-1 text-[11px] font-mono tabular-nums">
+                <div className="flex justify-between">
+                  <span className="text-text/60">∇f</span>
+                  <span>
+                    ({diffProbe.gradient.gx.toFixed(3)},{" "}
+                    {diffProbe.gradient.gy.toFixed(3)})
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-text/60">|∇f|</span>
+                  <span>{diffProbe.gradient.norm.toFixed(4)}</span>
+                </div>
+                {diffProbe.directionalDerivative !== null && (
+                  <div className="flex justify-between">
+                    <span className="text-text/60">D_u f</span>
+                    <span>{diffProbe.directionalDerivative.toFixed(4)}</span>
+                  </div>
+                )}
+                {diffProbe.hessian && (
+                  <div className="flex justify-between">
+                    <span className="text-text/60">det(H)</span>
+                    <span>{diffProbe.hessian.det.toFixed(3)}</span>
+                  </div>
+                )}
+              </div>
+            )}
+            {diffProbe && !diffProbe.valid && diffProbe.note && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                {diffProbe.note}
+              </p>
+            )}
+
+            {diffConfig.detectCriticalPoints && criticalPoints.length > 0 && (
+              <div className="pt-1.5 border-t border-text/10 dark:border-white/10 space-y-1 max-h-40 overflow-y-auto">
+                <div className="text-[10px] uppercase tracking-wider text-text/55">
+                  Critical points ({criticalPoints.length})
+                </div>
+                {criticalPoints.map((cp) => (
+                  <button
+                    key={cp.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdateDiffConfig({ probeX: cp.x, probeY: cp.y })
+                    }
+                    className="w-full flex items-center justify-between text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-sm hover:bg-text/5 dark:hover:bg-white/8 cursor-pointer"
+                  >
+                    <span
+                      className={
+                        cp.kind === "max"
+                          ? "text-emerald-700 dark:text-emerald-300"
+                          : cp.kind === "min"
+                            ? "text-sky-700 dark:text-sky-300"
+                            : cp.kind === "saddle"
+                              ? "text-amber-700 dark:text-amber-300"
+                              : "text-text/60"
+                      }
+                    >
+                      {cp.kind}
+                    </span>
+                    <span className="text-text/80">
+                      ({cp.x.toFixed(2)}, {cp.y.toFixed(2)}, {cp.z.toFixed(2)})
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <SliderRow3D
+              label="Critical search grid"
+              value={diffConfig.criticalGridSize}
+              defaultValue={DEFAULT_DIFF_CONFIG.criticalGridSize}
+              min={8}
+              max={28}
+              step={2}
+              format={(v) => `${Math.round(v)}×${Math.round(v)}`}
+              onChange={(v) =>
+                onUpdateDiffConfig({ criticalGridSize: Math.round(v) })
+              }
+            />
+          </div>
+        )}
+      </PlotSection>
+
+      {/* 4. Integral Calculus */}
+      <PlotSection
+        title="Integral Calculus"
+        defaultOpen={false}
+        summary={lineIntConfig.enabled || surfIntConfig.enabled ? "On" : "Off"}
+      >
+        <CheckRow3D
+          label="Scalar line integral ∫_C f ds"
+          checked={lineIntConfig.enabled}
+          onChange={(enabled) => onUpdateLineIntConfig({ enabled })}
+        />
+        {lineIntConfig.enabled && (
+          <div className="flex flex-col gap-2 pl-2 border-l border-text/12 dark:border-white/12">
+            <PlotSegmented<"polyline" | "parametric">
+              ariaLabel="Line integral path mode"
+              value={lineIntConfig.mode}
+              onChange={(mode) => onUpdateLineIntConfig({ mode })}
+              size="xs"
+              variant="solid"
+              options={[
+                { value: "polyline", label: "Polyline" },
+                { value: "parametric", label: "Parametric" },
+              ]}
+            />
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-mono text-text/60 shrink-0">
+                f=
+              </span>
+              <ExpressionField3D
+                mode={inputMode}
+                ariaLabel="Line integral integrand"
+                keyboardLabel="Line integral f"
+                value={lineIntConfig.integrandExpr}
+                onChange={(integrandExpr) =>
+                  onUpdateLineIntConfig({ integrandExpr })
+                }
+              />
+            </div>
+            {(() => {
+              const rowParams = extractParametersFromExpression(
+                lineIntConfig.integrandExpr,
+                "scalar3d",
+              );
+              return rowParams.length > 0 ? (
+                <InlineParameterSliders
+                  paramNames={rowParams}
+                  params={params}
+                />
+              ) : null;
+            })()}
+
+            {lineIntConfig.mode === "polyline" ? (
+              <div className="flex flex-col gap-1">
+                {lineIntConfig.vertices.map((pt, idx) => (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-[1fr_1fr_1fr_auto] gap-1 items-end"
+                  >
+                    <PlotNumField
+                      label={`P${idx + 1} x`}
+                      value={pt.x}
+                      step={0.2}
+                      onChange={(v) => onUpdateLineVertex(idx, "x", v)}
+                    />
+                    <PlotNumField
+                      label="y"
+                      value={pt.y}
+                      step={0.2}
+                      onChange={(v) => onUpdateLineVertex(idx, "y", v)}
+                    />
+                    <PlotNumField
+                      label="z"
+                      value={pt.z}
+                      step={0.2}
+                      onChange={(v) => onUpdateLineVertex(idx, "z", v)}
+                    />
+                    <button
+                      type="button"
+                      disabled={lineIntConfig.vertices.length <= 2}
+                      onClick={() => onRemoveLineVertex(idx)}
+                      className="pb-1.5 text-xs text-text/45 hover:text-red-500 disabled:opacity-30 cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={onAddLineVertex}
+                  className="self-start text-[11px] font-medium text-secondary dark:text-indigo-300 hover:underline cursor-pointer"
+                >
+                  + Add vertex (or click in Edit mode)
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {(["xExpr", "yExpr", "zExpr"] as const).map((k) => (
+                  <div key={k} className="flex items-center gap-1.5">
+                    <span className="text-[10.5px] font-mono text-text/60 w-9 shrink-0">
+                      {k[0]}(t)
+                    </span>
+                    <ExpressionField3D
+                      mode={inputMode}
+                      ariaLabel={`Line integral path ${k[0]}(t)`}
+                      keyboardLabel={`Path ${k[0]}(t)`}
+                      value={lineIntConfig[k]}
+                      onChange={(val) => onUpdateLineIntConfig({ [k]: val })}
+                    />
+                  </div>
+                ))}
+                {(() => {
+                  const rowParams = extractParametersFromExpressions([
+                    {
+                      expr: lineIntConfig.xExpr,
+                      context: "parametric3d_curve",
+                    },
+                    {
+                      expr: lineIntConfig.yExpr,
+                      context: "parametric3d_curve",
+                    },
+                    {
+                      expr: lineIntConfig.zExpr,
+                      context: "parametric3d_curve",
+                    },
+                  ]);
+                  return rowParams.length > 0 ? (
+                    <InlineParameterSliders
+                      paramNames={rowParams}
+                      params={params}
+                    />
+                  ) : null;
+                })()}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <PlotNumField
+                    label="t min"
+                    value={lineIntConfig.tMin}
+                    step={0.5}
+                    onChange={(tMin) => onUpdateLineIntConfig({ tMin })}
+                  />
+                  <PlotNumField
+                    label="t max"
+                    value={lineIntConfig.tMax}
+                    step={0.5}
+                    onChange={(tMax) => onUpdateLineIntConfig({ tMax })}
+                  />
+                </div>
+              </div>
+            )}
+
+            <SliderRow3D
+              label="Subdivisions"
+              value={lineIntConfig.subdivisions}
+              defaultValue={DEFAULT_LINE_INTEGRAL_CONFIG.subdivisions}
+              min={16}
+              max={256}
+              step={8}
+              format={(v) => `${Math.round(v)}`}
+              onChange={(v) =>
+                onUpdateLineIntConfig({ subdivisions: Math.round(v) })
+              }
+            />
+
+            {lineIntResult?.valid && lineIntResult.value !== null && (
+              <div className="text-[11px] font-mono tabular-nums flex justify-between pt-0.5">
+                <span className="text-text/65">∫_C f ds ≈</span>
+                <span className="text-text font-medium">
+                  {lineIntResult.value.toFixed(5)}
+                  {lineIntResult.errorEstimate !== null && (
+                    <span className="text-text/50 ml-1">
+                      ±{lineIntResult.errorEstimate.toExponential(1)}
+                    </span>
+                  )}
+                </span>
+              </div>
+            )}
+            {lineIntResult?.warning && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                {lineIntResult.warning}
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className="pt-2 border-t border-text/10 dark:border-white/10">
+          <CheckRow3D
+            label="Scalar surface integral ∬_S f dS"
+            checked={surfIntConfig.enabled}
+            onChange={(enabled) => onUpdateSurfIntConfig({ enabled })}
+          />
+        </div>
+        {surfIntConfig.enabled && (
+          <div className="flex flex-col gap-2 pl-2 border-l border-text/12 dark:border-white/12">
+            {surfacesAll.length > 0 && (
+              <select
+                value={surfIntConfig.targetSurfaceId ?? surfacesAll[0].id}
+                onChange={(e) =>
+                  onUpdateSurfIntConfig({ targetSurfaceId: e.target.value })
+                }
+                className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text"
+              >
+                {surfacesAll.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({kindTag3D(s.kind)})
+                  </option>
+                ))}
+              </select>
+            )}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-mono text-text/60 shrink-0">
+                f=
+              </span>
+              <ExpressionField3D
+                mode={inputMode}
+                ariaLabel="Surface integral integrand"
+                keyboardLabel="Surface integral f"
+                value={surfIntConfig.integrandExpr}
+                onChange={(integrandExpr) =>
+                  onUpdateSurfIntConfig({ integrandExpr })
+                }
+              />
+            </div>
+            {(() => {
+              const rowParams = extractParametersFromExpression(
+                surfIntConfig.integrandExpr,
+                "scalar3d",
+              );
+              return rowParams.length > 0 ? (
+                <InlineParameterSliders
+                  paramNames={rowParams}
+                  params={params}
+                />
+              ) : null;
+            })()}
+            <div className="grid grid-cols-2 gap-1.5">
+              <PlotNumField
+                label="u min"
+                value={surfIntConfig.uMin}
+                step={0.5}
+                onChange={(uMin) => onUpdateSurfIntConfig({ uMin })}
+              />
+              <PlotNumField
+                label="u max"
+                value={surfIntConfig.uMax}
+                step={0.5}
+                onChange={(uMax) => onUpdateSurfIntConfig({ uMax })}
+              />
+              <PlotNumField
+                label="v min"
+                value={surfIntConfig.vMin}
+                step={0.5}
+                onChange={(vMin) => onUpdateSurfIntConfig({ vMin })}
+              />
+              <PlotNumField
+                label="v max"
+                value={surfIntConfig.vMax}
+                step={0.5}
+                onChange={(vMax) => onUpdateSurfIntConfig({ vMax })}
+              />
+            </div>
+            <CheckRow3D
+              label="Highlight region on surface"
+              checked={surfIntConfig.showRegionOverlay}
+              onChange={(showRegionOverlay) =>
+                onUpdateSurfIntConfig({ showRegionOverlay })
+              }
+            />
+            <SliderRow3D
+              label="Grid resolution"
+              value={surfIntConfig.resolution}
+              defaultValue={DEFAULT_SURFACE_INTEGRAL_CONFIG.resolution}
+              min={8}
+              max={48}
+              step={2}
+              format={(v) => `${Math.round(v)}×${Math.round(v)}`}
+              onChange={(v) =>
+                onUpdateSurfIntConfig({ resolution: Math.round(v) })
+              }
+            />
+            {surfIntResult?.valid && surfIntResult.value !== null && (
+              <div className="text-[11px] font-mono tabular-nums flex justify-between">
+                <span className="text-text/65">∬_S f dS ≈</span>
+                <span className="text-text font-medium">
+                  {surfIntResult.value.toFixed(5)}
+                  {surfIntResult.errorEstimate !== null && (
+                    <span className="text-text/50 ml-1">
+                      ±{surfIntResult.errorEstimate.toExponential(1)}
+                    </span>
+                  )}
+                </span>
+              </div>
+            )}
+            {surfIntResult?.warning && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                {surfIntResult.warning}
+              </p>
+            )}
+          </div>
+        )}
+      </PlotSection>
+
+      {/* 5. Vector Calculus */}
+      <PlotSection
+        title="Vector Calculus"
+        defaultOpen={false}
+        summary={vecCalcConfig.enabled ? "On" : "Off"}
+      >
+        <CheckRow3D
+          label="Enable divergence & flux"
+          checked={vecCalcConfig.enabled}
+          onChange={(enabled) => onUpdateVecCalcConfig({ enabled })}
+        />
+        {vecCalcConfig.enabled && (
+          <div className="flex flex-col gap-2">
+            {vectorFields.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => onAddItem("quiver")}
+                className="self-start text-[11px] font-medium text-secondary dark:text-indigo-300 hover:underline cursor-pointer"
+              >
+                + Add a vector field to compute divergence &amp; flux
+              </button>
+            ) : (
+              <label className="block text-[11px] text-text/75">
+                Vector field F
+                <select
+                  value={vecCalcConfig.targetFieldId ?? vectorFields[0].id}
+                  onChange={(e) =>
+                    onUpdateVecCalcConfig({ targetFieldId: e.target.value })
+                  }
+                  className="mt-0.5 w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text"
+                >
+                  {vectorFields.map((vf) => (
+                    <option key={vf.id} value={vf.id}>
+                      {vf.name}: ({vf.pExpr}, {vf.qExpr}, {vf.rExpr})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {surfacesAll.length > 0 && (
+              <label className="block text-[11px] text-text/75">
+                Oriented surface S
+                <select
+                  value={vecCalcConfig.targetSurfaceId ?? surfacesAll[0].id}
+                  onChange={(e) =>
+                    onUpdateVecCalcConfig({ targetSurfaceId: e.target.value })
+                  }
+                  className="mt-0.5 w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text"
+                >
+                  {surfacesAll.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({kindTag3D(s.kind)})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <CheckRow3D
+              label="Show surface normals"
+              checked={vecCalcConfig.showNormals}
+              onChange={(showNormals) => onUpdateVecCalcConfig({ showNormals })}
+            />
+            <CheckRow3D
+              label="Flip flux orientation (−n)"
+              checked={vecCalcConfig.flipOrientation}
+              onChange={(flipOrientation) =>
+                onUpdateVecCalcConfig({ flipOrientation })
+              }
+            />
+            <CheckRow3D
+              label="Color surface by ∇·F"
+              checked={vecCalcConfig.showDivergenceOnSurface}
+              onChange={(showDivergenceOnSurface) =>
+                onUpdateVecCalcConfig({ showDivergenceOnSurface })
+              }
+            />
+            {vecCalcConfig.showNormals && (
+              <SliderRow3D
+                label="Normal density"
+                value={vecCalcConfig.normalDensity}
+                defaultValue={DEFAULT_VECTOR_CALC_CONFIG.normalDensity}
+                min={3}
+                max={12}
+                step={1}
+                format={(v) => `${Math.round(v)}×${Math.round(v)}`}
+                onChange={(v) =>
+                  onUpdateVecCalcConfig({ normalDensity: Math.round(v) })
+                }
+              />
+            )}
+            <SliderRow3D
+              label="Flux resolution"
+              value={vecCalcConfig.fluxResolution}
+              defaultValue={DEFAULT_VECTOR_CALC_CONFIG.fluxResolution}
+              min={8}
+              max={40}
+              step={2}
+              format={(v) => `${Math.round(v)}×${Math.round(v)}`}
+              onChange={(v) =>
+                onUpdateVecCalcConfig({ fluxResolution: Math.round(v) })
+              }
+            />
+
+            {fluxResult?.valid && fluxResult.value !== null && (
+              <div className="pt-1.5 border-t border-text/10 dark:border-white/10 text-[11px] font-mono tabular-nums flex justify-between">
+                <span className="text-text/65">Φ = ∬ F·n dS ≈</span>
+                <span className="text-text font-medium">
+                  {fluxResult.value.toFixed(5)}
+                  {fluxResult.errorEstimate !== null && (
+                    <span className="text-text/50 ml-1">
+                      ±{fluxResult.errorEstimate.toExponential(1)}
+                    </span>
+                  )}
+                </span>
+              </div>
+            )}
+            {divergenceProbe?.valid && divergenceProbe.value !== null && (
+              <div className="text-[11px] font-mono tabular-nums flex justify-between">
+                <span className="text-text/65">∇·F at probe</span>
+                <span className="text-text font-medium">
+                  {divergenceProbe.value.toFixed(4)}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+      </PlotSection>
+
+      {/* 6. Pinned Points */}
+      <PlotSection
+        title="Pinned Points"
+        defaultOpen={false}
+        summary={pins.length}
+      >
+        {pins.length === 0 ? (
+          <p className="text-[11px] text-text/55">
+            Switch to Inspect / Pick mode and click a surface or curve to pin
+            coordinates.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            {pins.map((pin) => (
+              <div
+                key={pin.id}
+                className="flex items-start justify-between gap-2 text-[11px] font-mono tabular-nums border-b border-text/8 dark:border-white/8 pb-1.5 last:border-b-0 last:pb-0"
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold text-text/90">
+                    {pin.label}
+                    {pin.plotName && (
+                      <span className="ml-1.5 font-normal text-text/55">
+                        · {pin.plotName}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-text/70 truncate">
+                    {formatCoordReadout3D(pin.world, coordSystem3d, angleUnit)}
+                  </div>
+                  {pin.normal && (
+                    <div className="text-[10px] text-text/50">
+                      n = ({pin.normal.x.toFixed(2)}, {pin.normal.y.toFixed(2)},{" "}
+                      {pin.normal.z.toFixed(2)})
+                    </div>
+                  )}
+                </div>
+                <PlotRemoveButton
+                  onClick={() => onRemovePin(pin.id)}
+                  label={`Remove ${pin.label}`}
+                />
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={onClearPins}
+              className="self-start text-[11px] font-medium text-secondary dark:text-indigo-300 hover:underline cursor-pointer"
+            >
+              Clear all pins
+            </button>
+          </div>
+        )}
+      </PlotSection>
+    </div>
   );
 }
 
@@ -1604,6 +3835,7 @@ export default function Gpu2dPlotApp() {
         heatmap: null,
         contourLayers: [] as ContourGpuLayer[],
         strokes: [] as StrokeSegmentInstance[],
+        strokesById: new Map<string, StrokeSegmentInstance[]>(),
         colormapLegends: [] as ColormapLegendEntry[],
       };
     }
@@ -1612,6 +3844,7 @@ export default function Gpu2dPlotApp() {
     let heatmap: HeatmapGpuData | null = null;
     const contourLayers: ContourGpuLayer[] = [];
     const strokes: StrokeSegmentInstance[] = [];
+    const strokesById = new Map<string, StrokeSegmentInstance[]>();
     const colormapLegends: ColormapLegendEntry[] = [];
 
     for (const item of activeVisualizations) {
@@ -1697,6 +3930,7 @@ export default function Gpu2dPlotApp() {
               useRamp ? { rampId } : undefined,
             );
             if (built) {
+              strokesById.set(item.id, built.segments);
               for (const s of built.segments) strokes.push(s);
               if (useRamp) {
                 colormapLegends.push({
@@ -1716,37 +3950,100 @@ export default function Gpu2dPlotApp() {
         const c = compiled.quiverMap.get(item.id);
         if (c?.pEval && c?.qEval) {
           const rampId = item.rampId ?? "plasma";
-          const built = buildQuiverSegmentsWithRange(
-            c.pEval,
-            c.qEval,
-            transform,
-            width,
-            height,
-            item.density,
-            item.scale,
-            hexToRgba(item.color, 0.9),
-            item.colorByMagnitude,
-            rampId,
-          );
-          if (built) {
-            for (const s of built.segments) strokes.push(s);
-            if (item.colorByMagnitude) {
-              colormapLegends.push({
-                id: item.id,
-                name: item.name,
-                kind: "quiver",
-                codomainLabel: "‖F‖",
+          const vfMode = item.mode ?? "quiver";
+          if (vfMode === "streamlines") {
+            const colorByMag =
+              item.streamColorByMagnitude ??
+              DEFAULT_STREAMLINE_SETTINGS.streamColorByMagnitude;
+            const built = buildStreamlineSegmentsWithRange(
+              c.pEval,
+              c.qEval,
+              transform,
+              width,
+              height,
+              hexToRgba(item.color, 0.92),
+              {
+                density:
+                  item.streamDensity ??
+                  DEFAULT_STREAMLINE_SETTINGS.streamDensity,
+                maxLengthPx:
+                  item.streamMaxLength ??
+                  DEFAULT_STREAMLINE_SETTINGS.streamMaxLength,
+                stepSizePx:
+                  item.streamStepSize ??
+                  DEFAULT_STREAMLINE_SETTINGS.streamStepSize,
+                direction:
+                  item.streamDirection ??
+                  DEFAULT_STREAMLINE_SETTINGS.streamDirection,
+                showArrows:
+                  item.streamShowArrows ??
+                  DEFAULT_STREAMLINE_SETTINGS.streamShowArrows,
+                arrowSize:
+                  item.streamArrowSize ??
+                  DEFAULT_STREAMLINE_SETTINGS.streamArrowSize,
+                arrowSpacingPx:
+                  item.streamArrowSpacing ??
+                  DEFAULT_STREAMLINE_SETTINGS.streamArrowSpacing,
+                lineWidth:
+                  item.streamLineWidth ??
+                  DEFAULT_STREAMLINE_SETTINGS.streamLineWidth,
+                colorByMagnitude: colorByMag,
                 rampId,
-                min: 0,
-                max: built.maxMag,
-              });
+              },
+            );
+            if (built) {
+              strokesById.set(item.id, built.segments);
+              for (const s of built.segments) strokes.push(s);
+              if (colorByMag) {
+                colormapLegends.push({
+                  id: item.id,
+                  name: item.name,
+                  kind: "quiver",
+                  codomainLabel: "‖F‖",
+                  rampId,
+                  min: 0,
+                  max: built.maxMag,
+                });
+              }
+            }
+          } else {
+            const built = buildQuiverSegmentsWithRange(
+              c.pEval,
+              c.qEval,
+              transform,
+              width,
+              height,
+              item.density,
+              item.scale,
+              hexToRgba(item.color, 0.9),
+              item.colorByMagnitude,
+              rampId,
+              {
+                normalize: item.normalize ?? DEFAULT_QUIVER_SETTINGS.normalize,
+                headSize: item.headSize ?? DEFAULT_QUIVER_SETTINGS.headSize,
+              },
+            );
+            if (built) {
+              strokesById.set(item.id, built.segments);
+              for (const s of built.segments) strokes.push(s);
+              if (item.colorByMagnitude) {
+                colormapLegends.push({
+                  id: item.id,
+                  name: item.name,
+                  kind: "quiver",
+                  codomainLabel: "‖F‖",
+                  rampId,
+                  min: 0,
+                  max: built.maxMag,
+                });
+              }
             }
           }
         }
       }
     }
 
-    return { heatmap, contourLayers, strokes, colormapLegends };
+    return { heatmap, contourLayers, strokes, strokesById, colormapLegends };
   }, [
     activeVisualizations,
     compiled.scalarMap,
@@ -1778,7 +4075,7 @@ export default function Gpu2dPlotApp() {
 
     const { width, height } = canvasSize;
     const bounds = getWorldBounds(transform, width, height);
-    const strokes: StrokeSegmentInstance[] = [...fieldSceneData.strokes];
+    const strokes: StrokeSegmentInstance[] = [];
     const markers: CircleMarkerInstance[] = [];
     const integralTriangles: FillTriangleVertex[] = [];
     const labels: TextCallout[] = [];
@@ -2172,40 +4469,43 @@ export default function Gpu2dPlotApp() {
         }
       }
 
-      // 2. Shared parametric curves
+      // 2. Polar plots, parametric curves, and vector/contour strokes in exact list order
       for (const item of activeVisualizations) {
-        if (!item.visible || item.kind !== "parametric") continue;
-        const c = compiled.paramMap.get(item.id);
-        if (!c?.xEval || !c?.yEval) continue;
-        const segs = sampleParametricCurve(
-          c.xEval,
-          c.yEval,
-          item.tMin,
-          item.tMax,
-          item.samples,
-          transform,
-          hexToRgba(item.color, 0.96),
-          1.5,
-        );
-        for (const s of segs) strokes.push(s);
-      }
-
-      // 3. Polar curves r(θ)
-      for (const item of polarFunctions) {
         if (!item.visible) continue;
-        const c = compiled.polarMap.get(item.id);
-        if (!c?.evaluator) continue;
-        const segs = samplePolarCurve(
-          c.evaluator,
-          toRadians(item.thetaMin, angleUnit),
-          toRadians(item.thetaMax, angleUnit),
-          transform,
-          width,
-          height,
-          hexToRgba(item.color, 0.98),
-          1.65,
-        );
-        for (const s of segs) strokes.push(s);
+        if (item.kind === "quiver" || item.kind === "contour") {
+          const itemStrokes = fieldSceneData.strokesById.get(item.id);
+          if (itemStrokes) {
+            for (const s of itemStrokes) strokes.push(s);
+          }
+        } else if (item.kind === "parametric") {
+          const c = compiled.paramMap.get(item.id);
+          if (!c?.xEval || !c?.yEval) continue;
+          const segs = sampleParametricCurve(
+            c.xEval,
+            c.yEval,
+            item.tMin,
+            item.tMax,
+            item.samples,
+            transform,
+            hexToRgba(item.color, 0.96),
+            1.5,
+          );
+          for (const s of segs) strokes.push(s);
+        } else if (item.kind === "polar") {
+          const c = compiled.polarMap.get(item.id);
+          if (!c?.evaluator) continue;
+          const segs = samplePolarCurve(
+            c.evaluator,
+            toRadians(item.thetaMin, angleUnit),
+            toRadians(item.thetaMax, angleUnit),
+            transform,
+            width,
+            height,
+            hexToRgba(item.color, 0.98),
+            1.65,
+          );
+          for (const s of segs) strokes.push(s);
+        }
       }
 
       // 4. Sector boundary rays, handles & area labels
@@ -2471,39 +4771,42 @@ export default function Gpu2dPlotApp() {
         }
       }
 
-      // 2. Parametric curves
+      // 2. Functions, parametric curves, and vector/contour strokes in exact list order
       for (const item of visualizations) {
-        if (!item.visible || item.kind !== "parametric") continue;
-        const c = compiled.paramMap.get(item.id);
-        if (!c?.xEval || !c?.yEval) continue;
-        const segs = sampleParametricCurve(
-          c.xEval,
-          c.yEval,
-          item.tMin,
-          item.tMax,
-          item.samples,
-          transform,
-          hexToRgba(item.color, 0.96),
-          1.5,
-        );
-        for (const s of segs) strokes.push(s);
-      }
-
-      // 3. Real-valued functions
-      for (const item of realFunctions) {
         if (!item.visible) continue;
-        const c = compiled.realMap.get(item.id);
-        if (!c?.evaluator) continue;
-        const segs = sampleRealFunction(
-          c.evaluator,
-          transform,
-          width,
-          height,
-          hexToRgba(item.color, 0.98),
-          1.65,
-          2,
-        );
-        for (const s of segs) strokes.push(s);
+        if (item.kind === "quiver" || item.kind === "contour") {
+          const itemStrokes = fieldSceneData.strokesById.get(item.id);
+          if (itemStrokes) {
+            for (const s of itemStrokes) strokes.push(s);
+          }
+        } else if (item.kind === "parametric") {
+          const c = compiled.paramMap.get(item.id);
+          if (!c?.xEval || !c?.yEval) continue;
+          const segs = sampleParametricCurve(
+            c.xEval,
+            c.yEval,
+            item.tMin,
+            item.tMax,
+            item.samples,
+            transform,
+            hexToRgba(item.color, 0.96),
+            1.5,
+          );
+          for (const s of segs) strokes.push(s);
+        } else if (item.kind === "function") {
+          const c = compiled.realMap.get(item.id);
+          if (!c?.evaluator) continue;
+          const segs = sampleRealFunction(
+            c.evaluator,
+            transform,
+            width,
+            height,
+            hexToRgba(item.color, 0.98),
+            1.65,
+            2,
+          );
+          for (const s of segs) strokes.push(s);
+        }
       }
 
       // 4. Integral boundary drop-lines, draggable handles, and compact canvas readout
@@ -6704,9 +9007,9 @@ export default function Gpu2dPlotApp() {
           name: "V",
           pExpr: "-y",
           qExpr: "x",
-          density: 14,
-          scale: 0.9,
-          colorByMagnitude: true,
+          mode: "quiver",
+          ...DEFAULT_QUIVER_SETTINGS,
+          ...DEFAULT_STREAMLINE_SETTINGS,
           rampId: "plasma",
           color,
           visible: true,
@@ -6736,6 +9039,34 @@ export default function Gpu2dPlotApp() {
         item.id === id ? ({ ...item, ...patch } as VisualizationItem) : item,
       ),
     );
+  };
+
+  const moveItemInList = <T extends { id: string }>(
+    list: T[],
+    id: string,
+    direction: "up" | "down",
+  ): T[] => {
+    const idx = list.findIndex((item) => item.id === id);
+    if (idx === -1) return list;
+    const swapIdx = direction === "up" ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= list.length) return list;
+    const next = list.slice();
+    const tmp = next[idx];
+    next[idx] = next[swapIdx];
+    next[swapIdx] = tmp;
+    return next;
+  };
+
+  const moveVis = (id: string, direction: "up" | "down") => {
+    setVisualizations((prev) => moveItemInList(prev, id, direction));
+  };
+
+  const movePolarVis = (id: string, direction: "up" | "down") => {
+    setPolarVisualizations((prev) => moveItemInList(prev, id, direction));
+  };
+
+  const movePlot3dItem = (id: string, direction: "up" | "down") => {
+    setPlot3dItems((prev) => moveItemInList(prev, id, direction));
   };
 
   const removeVis = (id: string) => {
@@ -6861,9 +9192,9 @@ export default function Gpu2dPlotApp() {
             name: "V",
             pExpr: "-y",
             qExpr: "x",
-            density: 14,
-            scale: 0.9,
-            colorByMagnitude: true,
+            mode: "quiver",
+            ...DEFAULT_QUIVER_SETTINGS,
+            ...DEFAULT_STREAMLINE_SETTINGS,
             rampId: "plasma",
             color,
             visible: true,
@@ -7264,14 +9595,24 @@ export default function Gpu2dPlotApp() {
         }
         sidebar={
           workspaceTab === "3d" ? (
-            <Plot3dControlsPanel
+            <Plot3dSidebar
               coordSystem3d={coordSystem3d}
               angleUnit={angleUnit}
+              axisLayout3d={axisLayout3d}
+              onAxisLayoutChange={setAxisLayout3d}
+              projection3d={projection3d}
+              onProjectionChange={setProjection3d}
+              showColormapLegend={showColormapLegend}
+              onToggleColormapLegend={setShowColormapLegend}
+              colormapLegends={scene3dContent?.colormapLegends ?? []}
+              onExport={handleExport}
               domainMode={domainMode3d}
               bounds={bounds3d}
               activeBounds={activeBounds3d}
               items={plot3dItems}
               selectedItemId={selectedPlot3dId}
+              expandedIds={expandedIds}
+              onToggleExpanded={toggleExpanded}
               itemErrors={compiled3d.errors}
               diffConfig={diffConfig}
               diffProbe={calc3d.diffProbe}
@@ -7436,6 +9777,13 @@ export default function Gpu2dPlotApp() {
                   return [...prev, item];
                 });
                 setSelectedPlot3dId(id);
+                if (kind !== "surface") {
+                  setExpandedIds((prev) => {
+                    const next = new Set(prev);
+                    next.add(id);
+                    return next;
+                  });
+                }
               }}
               onUpdateItem={(id, patch) =>
                 setPlot3dItems((prev) =>
@@ -7448,6 +9796,7 @@ export default function Gpu2dPlotApp() {
                 setPlot3dItems((prev) => prev.filter((it) => it.id !== id));
                 if (selectedPlot3dId === id) setSelectedPlot3dId(null);
               }}
+              onMoveItem={movePlot3dItem}
               onUpdateDiffConfig={(patch) =>
                 setDiffConfig((prev) => ({ ...prev, ...patch }))
               }
@@ -7642,6 +9991,7 @@ export default function Gpu2dPlotApp() {
                 onAddVis={addPolarVis}
                 onUpdateVis={updatePolarVis}
                 onRemoveVis={removePolarVis}
+                onMoveVis={movePolarVis}
                 onAddTangent={addPolarTangentForFn}
                 onUpdateTangent={(id, patch) =>
                   setPolarTangents((prev) =>
@@ -7701,6 +10051,7 @@ export default function Gpu2dPlotApp() {
                   updateVis(id, patch as Partial<VisualizationItem>)
                 }
                 onRemoveItem={removeVis}
+                onMoveItem={moveVis}
                 onAddTangent={addTangentForFn}
                 onAddIntegral={addIntegralForFn}
                 visibleHeatmapIds={visibleHeatmapIds}

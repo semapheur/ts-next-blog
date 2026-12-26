@@ -143,17 +143,35 @@ export interface ContourPlotItem {
   visible: boolean;
 }
 
+export type VectorFieldMode = "quiver" | "streamlines";
+export type StreamlineDirection = "forward" | "backward" | "both";
+
 export interface QuiverFieldItem {
   id: string;
   kind: "quiver";
   name: string;
   pExpr: string;
   qExpr: string;
+  /** Visualization mode; defaults to "quiver" */
+  mode?: VectorFieldMode;
+  // --- Quiver-specific settings ---
   density: number;
   scale: number;
+  normalize?: boolean;
+  headSize?: number;
   colorByMagnitude: boolean;
   rampId?: RampId;
   color: string;
+  // --- Streamline-specific settings (preserved across mode switches) ---
+  streamDensity?: number;
+  streamMaxLength?: number;
+  streamStepSize?: number;
+  streamDirection?: StreamlineDirection;
+  streamShowArrows?: boolean;
+  streamArrowSize?: number;
+  streamArrowSpacing?: number;
+  streamLineWidth?: number;
+  streamColorByMagnitude?: boolean;
   visible: boolean;
 }
 
