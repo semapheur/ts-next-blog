@@ -62,8 +62,7 @@ export function PlotTangentsSection({
   onQuickAdd,
   showOverlayToggles = true,
 }: PlotTangentsSectionProps) {
-  const count =
-    coordMode === "polar" ? polarTangents.length : tangents.length;
+  const count = coordMode === "polar" ? polarTangents.length : tangents.length;
   const angleStep = angleUnit === "deg" ? 5 : 0.1;
 
   return (
@@ -207,7 +206,8 @@ export function PlotTangentsSection({
         )
       ) : polarTangents.length === 0 ? (
         <p className="text-[11px] text-text/55">
-          Switch to Tangent mode and click an r(θ) curve, or use + Tangent above.
+          Switch to Tangent mode and click an r(θ) curve, or use + Tangent
+          above.
         </p>
       ) : (
         <div className="divide-y divide-text/10 dark:divide-white/10">
@@ -358,7 +358,10 @@ interface PlotIntegralsSectionProps {
   polarIntegralResults: Map<string, PolarIntegralResult>;
   onUpdateIntegral: (id: string, patch: Partial<IntegralItem>) => void;
   onRemoveIntegral: (id: string) => void;
-  onUpdatePolarIntegral: (id: string, patch: Partial<PolarIntegralItem>) => void;
+  onUpdatePolarIntegral: (
+    id: string,
+    patch: Partial<PolarIntegralItem>,
+  ) => void;
   onRemovePolarIntegral: (id: string) => void;
   onQuickAdd?: () => void;
   showOverlayToggles?: boolean;
@@ -408,14 +411,14 @@ export function PlotIntegralsSection({
         <span className="inline-flex items-center gap-1">
           <span
             aria-hidden="true"
-            className="inline-block h-2.5 w-2.5 rounded-[2px] bg-emerald-600/45 border border-emerald-700/50"
+            className="inline-block h-2.5 w-2.5 rounded-xs bg-emerald-600/45 border border-emerald-700/50"
           />
           {coordMode === "polar" ? "r ≥ 0" : "Positive"}
         </span>
         <span className="inline-flex items-center gap-1">
           <span
             aria-hidden="true"
-            className="inline-block h-2.5 w-2.5 rounded-[2px] bg-red-600/35 border border-red-700/50"
+            className="inline-block h-2.5 w-2.5 rounded-xs bg-red-600/35 border border-red-700/50"
             style={{
               backgroundImage:
                 "repeating-linear-gradient(-45deg, transparent, transparent 2px, rgba(185,28,28,0.45) 2px, rgba(185,28,28,0.45) 3.5px)",
@@ -705,16 +708,12 @@ interface TrackedCriticalProps {
   onRemoveExtremum: (id: string) => void;
   onUpdateRoot: (id: string, patch: Partial<RootItem>) => void;
   onRemoveRoot: (id: string) => void;
-  onUpdateIntersection: (
-    id: string,
-    patch: Partial<IntersectionItem>,
-  ) => void;
+  onUpdateIntersection: (id: string, patch: Partial<IntersectionItem>) => void;
   onRemoveIntersection: (id: string) => void;
 }
 
 export type PlotCriticalPointsSectionProps =
-  | PerFunctionCriticalProps
-  | TrackedCriticalProps;
+  PerFunctionCriticalProps | TrackedCriticalProps;
 
 export function PlotCriticalPointsSection(
   props: PlotCriticalPointsSectionProps,

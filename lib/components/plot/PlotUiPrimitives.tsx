@@ -77,7 +77,7 @@ export function PlotSegmented<T extends string>({
     <div
       role="group"
       aria-label={ariaLabel}
-      className={`inline-flex items-center gap-0.5 rounded-sm border border-text/15 dark:border-white/15 bg-text/[0.04] dark:bg-white/[0.05] p-0.5 ${
+      className={`inline-flex items-center gap-0.5 rounded-sm border border-text/15 dark:border-white/15 bg-text/4 dark:bg-white/5 p-0.5 ${
         fullWidth ? "w-full" : "shrink-0"
       }`}
     >
@@ -103,7 +103,7 @@ export function PlotSegmented<T extends string>({
             } ${
               active
                 ? activeClasses
-                : "text-text/65 hover:text-text hover:bg-text/[0.04] dark:hover:bg-white/[0.06]"
+                : "text-text/65 hover:text-text hover:bg-text/4 dark:hover:bg-white/6"
             }`}
           >
             {opt.label}
@@ -420,7 +420,7 @@ export function PlotAddMenu<T extends string>({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="whitespace-nowrap rounded-sm border border-text/20 dark:border-white/20 px-2 py-0.5 text-[11px] font-medium text-text/85 hover:border-text/35 hover:bg-text/[0.05] dark:hover:bg-white/10 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-secondary"
+        className="whitespace-nowrap rounded-sm border border-text/20 dark:border-white/20 px-2 py-0.5 text-[11px] font-medium text-text/85 hover:border-text/35 hover:bg-text/5 dark:hover:bg-white/10 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-secondary"
       >
         {buttonLabel}
       </button>

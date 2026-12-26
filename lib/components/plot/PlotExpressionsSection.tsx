@@ -1104,7 +1104,7 @@ function BivariateFunctionRow({
                       key={pt.id}
                       className={`rounded-sm border px-2 py-1.5 transition-colors ${
                         isSel
-                          ? "border-secondary/60 bg-secondary/[0.04] dark:border-indigo-400/50 dark:bg-indigo-500/10"
+                          ? "border-secondary/60 bg-secondary/4 dark:border-indigo-400/50 dark:bg-indigo-500/10"
                           : "border-text/12 dark:border-white/12"
                       }`}
                     >
@@ -1237,7 +1237,7 @@ function BivariateFunctionRow({
                                     </span>
                                   )}
                                 </div>
-                                <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 rounded-sm bg-text/[0.03] dark:bg-white/[0.04] px-2 py-1 text-center">
+                                <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 rounded-sm bg-text/3 dark:bg-white/4 px-2 py-1 text-center">
                                   <span>{formatDiffNum(res.fxx, 3)}</span>
                                   <span>{formatDiffNum(res.fxy, 3)}</span>
                                   <span>{formatDiffNum(res.fxy, 3)}</span>

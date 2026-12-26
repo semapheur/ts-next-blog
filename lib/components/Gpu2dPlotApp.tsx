@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  memo,
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
@@ -2414,7 +2415,7 @@ function Plot3dSidebar({
                             key={pt.id}
                             className={`rounded-sm border px-2 py-1.5 transition-colors ${
                               isSel
-                                ? "border-secondary/60 bg-secondary/[0.04] dark:border-indigo-400/50 dark:bg-indigo-500/10"
+                                ? "border-secondary/60 bg-secondary/4 dark:border-indigo-400/50 dark:bg-indigo-500/10"
                                 : "border-text/12 dark:border-white/12"
                             }`}
                           >
@@ -3419,6 +3420,93 @@ function Plot3dSidebar({
   );
 }
 
+const ComplexHoverHud = memo(function ComplexHoverHud({
+  transform,
+  evaluator,
+  precision,
+  showPolar,
+  showDerivative,
+  angleUnit,
+  subscribePointer,
+}: {
+  transform: ViewTransform;
+  evaluator: ((z: Complex) => Complex) | null;
+  precision: number;
+  showPolar: boolean;
+  showDerivative: boolean;
+  angleUnit: AngleUnit;
+  subscribePointer: (
+    cb: (pos: { x: number; y: number } | null) => void,
+  ) => () => void;
+}) {
+  const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(
+    null,
+  );
+  useEffect(() => subscribePointer(setHoverPos), [subscribePointer]);
+
+  const readout = useMemo(() => {
+    if (!hoverPos) return null;
+    const wPos = screenToWorld(hoverPos.x, hoverPos.y, transform);
+    const z: Complex = { re: wPos.x, im: wPos.y };
+    const fz = evaluator ? evaluator(z) : null;
+    const dfz =
+      evaluator && showDerivative ? evalComplexDerivative(evaluator, z) : null;
+    return { z, fz, dfz };
+  }, [hoverPos, transform, evaluator, showDerivative]);
+
+  if (!readout) return null;
+
+  return (
+    <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
+      <div>
+        <span className="text-text/60">z = </span>
+        {formatComplexRect(readout.z, precision)}
+        <span className="text-text/50 ml-2">
+          |z|=
+          {formatRealFixed(cAbs(readout.z), precision)} arg=
+          {formatComplexAngle(cArg(readout.z), angleUnit, precision)}
+        </span>
+      </div>
+      <div>
+        <span className="text-text/60">f(z) = </span>
+        {readout.fz && cIsFinite(readout.fz) ? (
+          <>
+            {formatComplexRect(readout.fz, precision)}
+            {showPolar && (
+              <span className="text-text/70 ml-2">
+                ({formatComplexPolar(readout.fz, angleUnit, precision)})
+              </span>
+            )}
+          </>
+        ) : (
+          <span className="text-amber-700 dark:text-amber-300">
+            undefined / non-finite
+          </span>
+        )}
+      </div>
+      {showDerivative && (
+        <div>
+          <span className="text-text/60">f&prime;(z) = </span>
+          {readout.dfz && cIsFinite(readout.dfz) ? (
+            <>
+              {formatComplexRect(readout.dfz, precision)}
+              <span className="text-text/60 ml-2">
+                |f&prime;|=
+                {formatRealFixed(cAbs(readout.dfz), precision)} arg=
+                {formatComplexAngle(cArg(readout.dfz), angleUnit, precision)}
+              </span>
+            </>
+          ) : (
+            <span className="text-amber-700 dark:text-amber-300">
+              undefined
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
 export default function Gpu2dPlotApp() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const plotRef = useRef<Gpu2dPlot | null>(null);
@@ -3466,6 +3554,19 @@ export default function Gpu2dPlotApp() {
     shift: false,
     ctrl: false,
   });
+  const modifierKeysRef = useRef(modifierKeys);
+  modifierKeysRef.current = modifierKeys;
+  const syncModifierKeysState = useCallback((shift: boolean, ctrl: boolean) => {
+    if (
+      modifierKeysRef.current.shift === shift &&
+      modifierKeysRef.current.ctrl === ctrl
+    ) {
+      return;
+    }
+    const next = { shift, ctrl };
+    modifierKeysRef.current = next;
+    setModifierKeys(next);
+  }, []);
   const [activeInteraction3d, setActiveInteraction3d] = useState<
     | null
     | { kind: "panZ" }
@@ -3656,7 +3757,53 @@ export default function Gpu2dPlotApp() {
     x: number;
     y: number;
   } | null>(null);
+  const pointerOverlayActiveRef = useRef(false);
+  const updatePointerOverlayScreen = useCallback(
+    (next: { x: number; y: number } | null) => {
+      if (next === null) {
+        if (!pointerOverlayActiveRef.current) return;
+        pointerOverlayActiveRef.current = false;
+        setPointerScreen(null);
+        return;
+      }
+      pointerOverlayActiveRef.current = true;
+      setPointerScreen((prev) =>
+        prev &&
+        Math.abs(prev.x - next.x) < 0.5 &&
+        Math.abs(prev.y - next.y) < 0.5
+          ? prev
+          : next,
+      );
+    },
+    [],
+  );
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const pointerRenderRafRef = useRef<number | null>(null);
+  const push2dSceneRef = useRef<(ptr: { x: number; y: number } | null) => void>(
+    () => {},
+  );
+  const schedule2dPointerRender = useCallback(() => {
+    if (pointerRenderRafRef.current !== null) return;
+    pointerRenderRafRef.current = window.requestAnimationFrame(() => {
+      pointerRenderRafRef.current = null;
+      push2dSceneRef.current(lastPointerRef.current);
+    });
+  }, []);
+  const complexHoverListenerRef = useRef<
+    ((pos: { x: number; y: number } | null) => void) | null
+  >(null);
+  const subscribeComplexPointer = useCallback(
+    (cb: (pos: { x: number; y: number } | null) => void) => {
+      complexHoverListenerRef.current = cb;
+      cb(lastPointerRef.current);
+      return () => {
+        if (complexHoverListenerRef.current === cb) {
+          complexHoverListenerRef.current = null;
+        }
+      };
+    },
+    [],
+  );
   const dragRef = useRef<DragState | null>(null);
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -3728,6 +3875,10 @@ export default function Gpu2dPlotApp() {
 
     return () => {
       active = false;
+      if (pointerRenderRafRef.current !== null) {
+        window.cancelAnimationFrame(pointerRenderRafRef.current);
+        pointerRenderRafRef.current = null;
+      }
       ro.disconnect();
       plot.dispose();
       plotRef.current = null;
@@ -4047,42 +4198,44 @@ export default function Gpu2dPlotApp() {
     ? compiledComplexKey
     : complexValidKeyRef.current;
 
-  const snapHit = useMemo(() => {
-    if (coordSystem === "complex") return null;
-    if (!pointerScreen) return null;
-    if (!snapping.enabled && mode === "pan") return null;
-    const thresh =
-      mode === "pan"
-        ? snapping.thresholdPx
-        : Math.max(snapping.thresholdPx, 28);
-    if (coordSystem === "polar") {
-      return findClosestPolarSnapPoint(
-        eligiblePolarCurves,
-        pointerScreen.x,
-        pointerScreen.y,
-        angleUnit,
+  const computeSnapHit = useCallback(
+    (ptr: { x: number; y: number } | null) => {
+      if (coordSystem === "complex") return null;
+      if (!ptr) return null;
+      if (!snapping.enabled && mode === "pan") return null;
+      const thresh =
+        mode === "pan"
+          ? snapping.thresholdPx
+          : Math.max(snapping.thresholdPx, 28);
+      if (coordSystem === "polar") {
+        return findClosestPolarSnapPoint(
+          eligiblePolarCurves,
+          ptr.x,
+          ptr.y,
+          angleUnit,
+          transform,
+          thresh,
+        );
+      }
+      return findClosestSnapPoint(
+        eligibleRealEvaluators,
+        ptr.x,
+        ptr.y,
         transform,
         thresh,
       );
-    }
-    return findClosestSnapPoint(
+    },
+    [
+      coordSystem,
+      angleUnit,
+      snapping.enabled,
+      snapping.thresholdPx,
+      mode,
       eligibleRealEvaluators,
-      pointerScreen.x,
-      pointerScreen.y,
+      eligiblePolarCurves,
       transform,
-      thresh,
-    );
-  }, [
-    coordSystem,
-    angleUnit,
-    pointerScreen,
-    snapping.enabled,
-    snapping.thresholdPx,
-    mode,
-    eligibleRealEvaluators,
-    eligiblePolarCurves,
-    transform,
-  ]);
+    ],
+  );
 
   // Compute live calculus readouts for tangents and integrals
   const tangentResults = useMemo(() => {
@@ -4268,7 +4421,6 @@ export default function Gpu2dPlotApp() {
     domainMode3d,
     axisScale3d,
     canvasSize,
-    pointerScreen,
   });
   latest3dRef.current = {
     camera3d,
@@ -4279,7 +4431,6 @@ export default function Gpu2dPlotApp() {
     domainMode3d,
     axisScale3d,
     canvasSize,
-    pointerScreen,
   };
 
   const latest2dRef = useRef({
@@ -4301,26 +4452,16 @@ export default function Gpu2dPlotApp() {
       if (e.type === "keydown" && e.repeat) return;
       const nextShift = e.shiftKey;
       const nextCtrl = e.ctrlKey;
-      setModifierKeys((prev) =>
-        prev.shift === nextShift && prev.ctrl === nextCtrl
-          ? prev
-          : { shift: nextShift, ctrl: nextCtrl },
-      );
+      syncModifierKeysState(nextShift, nextCtrl);
       if ((nextShift || nextCtrl) && lastPointerRef.current) {
-        const pos = lastPointerRef.current;
-        setPointerScreen((prev) =>
-          prev &&
-          Math.abs(prev.x - pos.x) < 0.5 &&
-          Math.abs(prev.y - pos.y) < 0.5
-            ? prev
-            : pos,
-        );
+        updatePointerOverlayScreen(lastPointerRef.current);
+      } else if (!nextShift && !nextCtrl) {
+        updatePointerOverlayScreen(null);
       }
     };
     const clearModifiers = () => {
-      setModifierKeys((prev) =>
-        !prev.shift && !prev.ctrl ? prev : { shift: false, ctrl: false },
-      );
+      syncModifierKeysState(false, false);
+      updatePointerOverlayScreen(null);
       if (!drag3dRef.current) setActiveInteraction3d(null);
     };
     window.addEventListener("keydown", syncModifiers);
@@ -4331,7 +4472,7 @@ export default function Gpu2dPlotApp() {
       window.removeEventListener("keyup", syncModifiers);
       window.removeEventListener("blur", clearModifiers);
     };
-  }, []);
+  }, [syncModifierKeysState, updatePointerOverlayScreen]);
 
   const complexSearchXMin =
     complexDim === "3d" ? effectiveBounds3d.xMin : visibleBounds.xMin;
@@ -4440,26 +4581,6 @@ export default function Gpu2dPlotApp() {
     complexContours,
     complexIntegrationConfig,
     complexFeatures,
-  ]);
-
-  // Live hover inspection readout in Complex mode
-  const complexHoverReadout = useMemo(() => {
-    if (coordSystem !== "complex" || !pointerScreen) return null;
-    const wPos = screenToWorld(pointerScreen.x, pointerScreen.y, transform);
-    const z: Complex = { re: wPos.x, im: wPos.y };
-    const ev = activeCompiledComplex?.evaluator ?? null;
-    const fz = ev ? ev(z) : null;
-    const dfz =
-      ev && complexInspectionConfig.showDerivative
-        ? evalComplexDerivative(ev, z)
-        : null;
-    return { z, fz, dfz };
-  }, [
-    coordSystem,
-    pointerScreen,
-    transform,
-    activeCompiledComplex,
-    complexInspectionConfig.showDerivative,
   ]);
 
   const complexHueLegendCss = useMemo(
@@ -4875,508 +4996,822 @@ export default function Gpu2dPlotApp() {
   }, [fieldSceneData.colormapLegends]);
 
   // Assemble full GPU PlotSceneData and push to ShaderPlot2d (skipped while in 3D viewport)
-  useEffect(() => {
-    if (is3DViewport) return;
-    const plot = plotRef.current;
-    if (!plot) return;
+  const push2dScene = useCallback(
+    (ptr: { x: number; y: number } | null) => {
+      if (is3DViewport) return;
+      const plot = plotRef.current;
+      if (!plot) return;
 
-    const { width, height } = canvasSize;
-    const bounds = getWorldBounds(transform, width, height);
-    const strokes: StrokeSegmentInstance[] = [];
-    const markers: CircleMarkerInstance[] = [];
-    const integralTriangles: FillTriangleVertex[] = [];
-    const labels: TextCallout[] = [];
+      const snapHit = computeSnapHit(ptr);
+      const { width, height } = canvasSize;
+      const bounds = getWorldBounds(transform, width, height);
+      const strokes: StrokeSegmentInstance[] = [];
+      const markers: CircleMarkerInstance[] = [];
+      const integralTriangles: FillTriangleVertex[] = [];
+      const labels: TextCallout[] = [];
 
-    const bgContrastRing: [number, number, number, number] =
-      themeMode === "dark"
-        ? [0.11, 0.098, 0.09, 0.95]
-        : [0.99, 0.99, 0.985, 0.95];
+      const bgContrastRing: [number, number, number, number] =
+        themeMode === "dark"
+          ? [0.11, 0.098, 0.09, 0.95]
+          : [0.99, 0.99, 0.985, 0.95];
 
-    if (coordSystem === "complex") {
-      // --- COMPLEX DOMAIN-COLORING SCENE ASSEMBLY (reuses GPU device & overlays) ---
-      // 1. Coordinate axis labels when domain grid is visible
-      if (complexRenderConfig.domainGrid !== "none") {
-        const tickPalette = {
-          ...palette,
-          labelText: [0.98, 0.98, 0.99, 0.94] as [
-            number,
-            number,
-            number,
-            number,
-          ],
-          labelBg: [0.06, 0.07, 0.09, 0.56] as [number, number, number, number],
-        };
-        const { ticks } = computeAxisTicks(transform, width, height, "cross");
-        for (const t of ticks) {
-          labels.push({
-            text: t.axis === "y" && t.value !== 0 ? `${t.text}i` : t.text,
-            x: t.x,
-            y: t.y,
-            alignX: t.alignX,
-            alignY: t.alignY,
-            color: tickPalette.labelText,
-            bg: tickPalette.labelBg,
-            fontSizePx: 11,
-          });
-        }
-      }
-
-      // 2. Editable contours, orientation arrows, vertex/center/radius handles
-      for (const c of complexContours) {
-        if (!c.visible) continue;
-        const isSel = c.id === selectedContourId;
-        const segs = buildContourStrokesAndArrows(c, transform, isSel);
-        for (const s of segs) strokes.push(s);
-        const col = hexToRgba(c.color, 1);
-        if (c.kind === "circle") {
-          const centerSc = worldToScreen(c.center.re, c.center.im, transform);
-          const radSc = worldToScreen(
-            c.center.re + c.radius,
-            c.center.im,
-            transform,
-          );
-          markers.push({
-            cx: centerSc.x,
-            cy: centerSc.y,
-            radius: isSel ? 5.8 : 4.5,
-            fill: col,
-            stroke: bgContrastRing,
-            strokeWidth: 2,
-          });
-          markers.push({
-            cx: radSc.x,
-            cy: radSc.y,
-            radius: isSel ? 5.4 : 4.2,
-            fill: [0.98, 0.98, 0.99, 1],
-            stroke: col,
-            strokeWidth: 2,
-            shape: 4,
-          });
-        } else {
-          for (let vIdx = 0; vIdx < c.vertices.length; vIdx++) {
-            const v = c.vertices[vIdx];
-            const sc = worldToScreen(v.re, v.im, transform);
-            markers.push({
-              cx: sc.x,
-              cy: sc.y,
-              radius: isSel ? 5.4 : 4.2,
-              fill:
-                c.kind === "polyline" &&
-                (vIdx === 0 || vIdx === c.vertices.length - 1)
-                  ? [0.98, 0.98, 0.99, 1]
-                  : col,
-              stroke:
-                c.kind === "polyline" &&
-                (vIdx === 0 || vIdx === c.vertices.length - 1)
-                  ? col
-                  : bgContrastRing,
-              strokeWidth: 2,
+      if (coordSystem === "complex") {
+        // --- COMPLEX DOMAIN-COLORING SCENE ASSEMBLY (reuses GPU device & overlays) ---
+        // 1. Coordinate axis labels when domain grid is visible
+        if (complexRenderConfig.domainGrid !== "none") {
+          const tickPalette = {
+            ...palette,
+            labelText: [0.98, 0.98, 0.99, 0.94] as [
+              number,
+              number,
+              number,
+              number,
+            ],
+            labelBg: [0.06, 0.07, 0.09, 0.56] as [
+              number,
+              number,
+              number,
+              number,
+            ],
+          };
+          const { ticks } = computeAxisTicks(transform, width, height, "cross");
+          for (const t of ticks) {
+            labels.push({
+              text: t.axis === "y" && t.value !== 0 ? `${t.text}i` : t.text,
+              x: t.x,
+              y: t.y,
+              alignX: t.alignX,
+              alignY: t.alignY,
+              color: tickPalette.labelText,
+              bg: tickPalette.labelBg,
+              fontSizePx: 11,
             });
           }
         }
-      }
 
-      // 3. Draft contour preview while creating polyline/polygon/circle
-      if (contourDraftVertices.length > 0) {
-        const draftCol: [number, number, number, number] = [
-          0.22, 0.74, 0.97, 0.92,
-        ];
-        for (let i = 0; i < contourDraftVertices.length; i++) {
-          const p = worldToScreen(
-            contourDraftVertices[i].re,
-            contourDraftVertices[i].im,
+        // 2. Editable contours, orientation arrows, vertex/center/radius handles
+        for (const c of complexContours) {
+          if (!c.visible) continue;
+          const isSel = c.id === selectedContourId;
+          const segs = buildContourStrokesAndArrows(c, transform, isSel);
+          for (const s of segs) strokes.push(s);
+          const col = hexToRgba(c.color, 1);
+          if (c.kind === "circle") {
+            const centerSc = worldToScreen(c.center.re, c.center.im, transform);
+            const radSc = worldToScreen(
+              c.center.re + c.radius,
+              c.center.im,
+              transform,
+            );
+            markers.push({
+              cx: centerSc.x,
+              cy: centerSc.y,
+              radius: isSel ? 5.8 : 4.5,
+              fill: col,
+              stroke: bgContrastRing,
+              strokeWidth: 2,
+            });
+            markers.push({
+              cx: radSc.x,
+              cy: radSc.y,
+              radius: isSel ? 5.4 : 4.2,
+              fill: [0.98, 0.98, 0.99, 1],
+              stroke: col,
+              strokeWidth: 2,
+              shape: 4,
+            });
+          } else {
+            for (let vIdx = 0; vIdx < c.vertices.length; vIdx++) {
+              const v = c.vertices[vIdx];
+              const sc = worldToScreen(v.re, v.im, transform);
+              markers.push({
+                cx: sc.x,
+                cy: sc.y,
+                radius: isSel ? 5.4 : 4.2,
+                fill:
+                  c.kind === "polyline" &&
+                  (vIdx === 0 || vIdx === c.vertices.length - 1)
+                    ? [0.98, 0.98, 0.99, 1]
+                    : col,
+                stroke:
+                  c.kind === "polyline" &&
+                  (vIdx === 0 || vIdx === c.vertices.length - 1)
+                    ? col
+                    : bgContrastRing,
+                strokeWidth: 2,
+              });
+            }
+          }
+        }
+
+        // 3. Draft contour preview while creating polyline/polygon/circle
+        if (contourDraftVertices.length > 0) {
+          const draftCol: [number, number, number, number] = [
+            0.22, 0.74, 0.97, 0.92,
+          ];
+          for (let i = 0; i < contourDraftVertices.length; i++) {
+            const p = worldToScreen(
+              contourDraftVertices[i].re,
+              contourDraftVertices[i].im,
+              transform,
+            );
+            markers.push({
+              cx: p.x,
+              cy: p.y,
+              radius: 4.5,
+              fill: draftCol,
+              stroke: bgContrastRing,
+              strokeWidth: 1.5,
+            });
+            if (i > 0) {
+              const prev = worldToScreen(
+                contourDraftVertices[i - 1].re,
+                contourDraftVertices[i - 1].im,
+                transform,
+              );
+              strokes.push({
+                x1: prev.x,
+                y1: prev.y,
+                x2: p.x,
+                y2: p.y,
+                halfWidth: 1.6,
+                color: draftCol,
+                dashPeriod: 7,
+              });
+            }
+          }
+          if (ptr) {
+            const last = worldToScreen(
+              contourDraftVertices[contourDraftVertices.length - 1].re,
+              contourDraftVertices[contourDraftVertices.length - 1].im,
+              transform,
+            );
+            strokes.push({
+              x1: last.x,
+              y1: last.y,
+              x2: ptr.x,
+              y2: ptr.y,
+              halfWidth: 1.3,
+              color: [0.22, 0.74, 0.97, 0.65],
+              dashPeriod: 5,
+            });
+          }
+        } else if (contourDraftCircleCenter && ptr) {
+          const cSc = worldToScreen(
+            contourDraftCircleCenter.re,
+            contourDraftCircleCenter.im,
             transform,
           );
+          const rW = Math.hypot(
+            screenToWorld(ptr.x, ptr.y, transform).x -
+              contourDraftCircleCenter.re,
+            screenToWorld(ptr.x, ptr.y, transform).y -
+              contourDraftCircleCenter.im,
+          );
+          const draftCol: [number, number, number, number] = [
+            0.22, 0.74, 0.97, 0.85,
+          ];
+          const segs = 48;
+          for (let i = 0; i < segs; i++) {
+            const a1 = (i / segs) * Math.PI * 2;
+            const a2 = ((i + 1) / segs) * Math.PI * 2;
+            const p1 = worldToScreen(
+              contourDraftCircleCenter.re + rW * Math.cos(a1),
+              contourDraftCircleCenter.im + rW * Math.sin(a1),
+              transform,
+            );
+            const p2 = worldToScreen(
+              contourDraftCircleCenter.re + rW * Math.cos(a2),
+              contourDraftCircleCenter.im + rW * Math.sin(a2),
+              transform,
+            );
+            strokes.push({
+              x1: p1.x,
+              y1: p1.y,
+              x2: p2.x,
+              y2: p2.y,
+              halfWidth: 1.5,
+              color: draftCol,
+            });
+          }
           markers.push({
-            cx: p.x,
-            cy: p.y,
+            cx: cSc.x,
+            cy: cSc.y,
             radius: 4.5,
             fill: draftCol,
             stroke: bgContrastRing,
             strokeWidth: 1.5,
           });
-          if (i > 0) {
-            const prev = worldToScreen(
-              contourDraftVertices[i - 1].re,
-              contourDraftVertices[i - 1].im,
-              transform,
-            );
-            strokes.push({
-              x1: prev.x,
-              y1: prev.y,
-              x2: p.x,
-              y2: p.y,
-              halfWidth: 1.6,
-              color: draftCol,
-              dashPeriod: 7,
+        }
+
+        // 4. Detected feature markers (distinct shapes & colors)
+        for (const f of complexFeatures) {
+          const sc = worldToScreen(f.z.re, f.z.im, transform);
+          if (
+            sc.x < -16 ||
+            sc.x > width + 16 ||
+            sc.y < -16 ||
+            sc.y > height + 16
+          )
+            continue;
+          const isSel = f.id === selectedFeatureId;
+          let fill: [number, number, number, number] = [0.06, 0.73, 0.51, 1];
+          let shape: 0 | 1 | 2 | 3 | 4 | 5 = 0;
+          if (f.kind === "pole") {
+            fill = [0.94, 0.27, 0.27, 1];
+            shape = 5;
+          } else if (f.kind === "critical") {
+            fill = [0.96, 0.62, 0.05, 1];
+            shape = 1;
+          } else if (f.kind === "singularity") {
+            fill = [0.66, 0.33, 0.97, 1];
+            shape = 2;
+          } else if (f.kind === "branch") {
+            fill = [0.58, 0.64, 0.72, 1];
+            shape = 4;
+          }
+          markers.push({
+            cx: sc.x,
+            cy: sc.y,
+            radius: isSel ? 8.5 : 6.6,
+            fill,
+            stroke: isSel ? [1, 1, 1, 1] : [0.05, 0.06, 0.08, 0.92],
+            strokeWidth: isSel ? 2.4 : 1.8,
+            shape,
+          });
+          if (isSel) {
+            const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 145);
+            labels.push({
+              text: `${f.kind}${f.order ? `(m=${f.order})` : ""}: ${formatComplexRect(f.z, 2)}`,
+              x: pos.x,
+              y: pos.y,
+              alignX: pos.alignX,
+              alignY: pos.alignY,
+              color: [0.98, 0.98, 0.99, 1],
+              bg: [0.08, 0.09, 0.12, 0.88],
+              fontSizePx: 11,
             });
           }
         }
-        if (pointerScreen) {
-          const last = worldToScreen(
-            contourDraftVertices[contourDraftVertices.length - 1].re,
-            contourDraftVertices[contourDraftVertices.length - 1].im,
-            transform,
-          );
-          strokes.push({
-            x1: last.x,
-            y1: last.y,
-            x2: pointerScreen.x,
-            y2: pointerScreen.y,
-            halfWidth: 1.3,
-            color: [0.22, 0.74, 0.97, 0.65],
-            dashPeriod: 5,
-          });
-        }
-      } else if (contourDraftCircleCenter && pointerScreen) {
-        const cSc = worldToScreen(
-          contourDraftCircleCenter.re,
-          contourDraftCircleCenter.im,
-          transform,
-        );
-        const rW = Math.hypot(
-          screenToWorld(pointerScreen.x, pointerScreen.y, transform).x -
-            contourDraftCircleCenter.re,
-          screenToWorld(pointerScreen.x, pointerScreen.y, transform).y -
-            contourDraftCircleCenter.im,
-        );
-        const draftCol: [number, number, number, number] = [
-          0.22, 0.74, 0.97, 0.85,
-        ];
-        const segs = 48;
-        for (let i = 0; i < segs; i++) {
-          const a1 = (i / segs) * Math.PI * 2;
-          const a2 = ((i + 1) / segs) * Math.PI * 2;
-          const p1 = worldToScreen(
-            contourDraftCircleCenter.re + rW * Math.cos(a1),
-            contourDraftCircleCenter.im + rW * Math.sin(a1),
-            transform,
-          );
-          const p2 = worldToScreen(
-            contourDraftCircleCenter.re + rW * Math.cos(a2),
-            contourDraftCircleCenter.im + rW * Math.sin(a2),
-            transform,
-          );
-          strokes.push({
-            x1: p1.x,
-            y1: p1.y,
-            x2: p2.x,
-            y2: p2.y,
-            halfWidth: 1.5,
-            color: draftCol,
-          });
-        }
-        markers.push({
-          cx: cSc.x,
-          cy: cSc.y,
-          radius: 4.5,
-          fill: draftCol,
-          stroke: bgContrastRing,
-          strokeWidth: 1.5,
-        });
-      }
 
-      // 4. Detected feature markers (distinct shapes & colors)
-      for (const f of complexFeatures) {
-        const sc = worldToScreen(f.z.re, f.z.im, transform);
-        if (sc.x < -16 || sc.x > width + 16 || sc.y < -16 || sc.y > height + 16)
-          continue;
-        const isSel = f.id === selectedFeatureId;
-        let fill: [number, number, number, number] = [0.06, 0.73, 0.51, 1];
-        let shape: 0 | 1 | 2 | 3 | 4 | 5 = 0;
-        if (f.kind === "pole") {
-          fill = [0.94, 0.27, 0.27, 1];
-          shape = 5;
-        } else if (f.kind === "critical") {
-          fill = [0.96, 0.62, 0.05, 1];
-          shape = 1;
-        } else if (f.kind === "singularity") {
-          fill = [0.66, 0.33, 0.97, 1];
-          shape = 2;
-        } else if (f.kind === "branch") {
-          fill = [0.58, 0.64, 0.72, 1];
-          shape = 4;
-        }
-        markers.push({
-          cx: sc.x,
-          cy: sc.y,
-          radius: isSel ? 8.5 : 6.6,
-          fill,
-          stroke: isSel ? [1, 1, 1, 1] : [0.05, 0.06, 0.08, 0.92],
-          strokeWidth: isSel ? 2.4 : 1.8,
-          shape,
-        });
-        if (isSel) {
-          const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 145);
+        // 5. Pinned inspection points
+        for (const pin of complexPins) {
+          const sc = worldToScreen(pin.z.re, pin.z.im, transform);
+          if (
+            sc.x < -16 ||
+            sc.x > width + 16 ||
+            sc.y < -16 ||
+            sc.y > height + 16
+          )
+            continue;
+          markers.push({
+            cx: sc.x,
+            cy: sc.y,
+            radius: 5.8,
+            fill: [0.98, 0.98, 0.99, 1],
+            stroke: [0.26, 0.22, 0.79, 1],
+            strokeWidth: 2.3,
+          });
+          const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 120);
           labels.push({
-            text: `${f.kind}${f.order ? `(m=${f.order})` : ""}: ${formatComplexRect(f.z, 2)}`,
+            text: pin.label,
             x: pos.x,
             y: pos.y,
             alignX: pos.alignX,
             alignY: pos.alignY,
             color: [0.98, 0.98, 0.99, 1],
-            bg: [0.08, 0.09, 0.12, 0.88],
+            bg: [0.12, 0.11, 0.24, 0.88],
             fontSizePx: 11,
           });
         }
-      }
 
-      // 5. Pinned inspection points
-      for (const pin of complexPins) {
-        const sc = worldToScreen(pin.z.re, pin.z.im, transform);
-        if (sc.x < -16 || sc.x > width + 16 || sc.y < -16 || sc.y > height + 16)
-          continue;
-        markers.push({
-          cx: sc.x,
-          cy: sc.y,
-          radius: 5.8,
-          fill: [0.98, 0.98, 0.99, 1],
-          stroke: [0.26, 0.22, 0.79, 1],
-          strokeWidth: 2.3,
-        });
-        const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 120);
-        labels.push({
-          text: pin.label,
-          x: pos.x,
-          y: pos.y,
-          alignX: pos.alignX,
-          alignY: pos.alignY,
-          color: [0.98, 0.98, 0.99, 1],
-          bg: [0.12, 0.11, 0.24, 0.88],
-          fontSizePx: 11,
-        });
-      }
-
-      const scene: PlotSceneData = {
-        transform,
-        coordSystem,
-        angleUnit,
-        axisLayout,
-        theme: palette,
-        showCrosshair,
-        pointerScreen,
-        pointerWorld: pointerScreen
-          ? screenToWorld(pointerScreen.x, pointerScreen.y, transform)
-          : null,
-        snapHit: null,
-        heatmap: null,
-        integralTriangles: [],
-        strokes,
-        markers,
-        labels,
-        complexDomain: activeCompiledComplex
-          ? {
-              exprKey: activeComplexExprKey,
-              wgslExpr: activeCompiledComplex.wgslExpr,
-              glslExpr: activeCompiledComplex.glslExpr,
-              config: complexRenderConfig,
-              knownNonHolomorphic:
-                activeCompiledComplex.meta.usesNonHolomorphic,
-            }
-          : null,
-      };
-      plot.renderScene(scene);
-      return;
-    }
-
-    if (coordSystem === "polar") {
-      // --- POLAR SCENE ASSEMBLY (reuses shared GPU buffers & pipelines) ---
-      // 1. Sector-area fills
-      for (const item of polarIntegrals) {
-        if (!item.enabled) continue;
-        const fnItem = polarFunctions.find((f) => f.id === item.functionId);
-        const c = compiled.polarMap.get(item.functionId);
-        if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
-        const tris = buildPolarSectorTriangles(
-          c.evaluator,
-          item.a,
-          item.b,
-          angleUnit,
+        const scene: PlotSceneData = {
           transform,
-          palette.positiveFill,
-          palette.negativeFill,
-          width,
-          height,
-        );
-        for (const v of tris) integralTriangles.push(v);
+          coordSystem,
+          angleUnit,
+          axisLayout,
+          theme: palette,
+          showCrosshair,
+          pointerScreen: ptr,
+          pointerWorld: ptr ? screenToWorld(ptr.x, ptr.y, transform) : null,
+          snapHit: null,
+          heatmap: null,
+          integralTriangles: [],
+          strokes,
+          markers,
+          labels,
+          complexDomain: activeCompiledComplex
+            ? {
+                exprKey: activeComplexExprKey,
+                wgslExpr: activeCompiledComplex.wgslExpr,
+                glslExpr: activeCompiledComplex.glslExpr,
+                config: complexRenderConfig,
+                knownNonHolomorphic:
+                  activeCompiledComplex.meta.usesNonHolomorphic,
+              }
+            : null,
+        };
+        plot.renderScene(scene);
+        return;
       }
 
-      // Pending polar sector preview
-      if (pendingPolarIntegral && pointerScreen) {
-        const fnItem = polarFunctions.find(
-          (f) => f.id === pendingPolarIntegral.functionId,
-        );
-        const c = compiled.polarMap.get(pendingPolarIntegral.functionId);
-        if (fnItem && fnItem.visible && c?.evaluator) {
-          const ptrWorld = screenToWorld(
-            pointerScreen.x,
-            pointerScreen.y,
-            transform,
-          );
-          const rawAngle = normalizeAngle(
-            fromRadians(Math.atan2(ptrWorld.y, ptrWorld.x), angleUnit),
-            angleUnit,
-          );
-          const previewB =
-            snapHit &&
-            snapHit.functionId === pendingPolarIntegral.functionId &&
-            snapHit.theta !== undefined
-              ? unwrapAngleNear(
-                  snapHit.theta,
-                  pendingPolarIntegral.a,
-                  angleUnit,
-                )
-              : unwrapAngleNear(rawAngle, pendingPolarIntegral.a, angleUnit);
+      if (coordSystem === "polar") {
+        // --- POLAR SCENE ASSEMBLY (reuses shared GPU buffers & pipelines) ---
+        // 1. Sector-area fills
+        for (const item of polarIntegrals) {
+          if (!item.enabled) continue;
+          const fnItem = polarFunctions.find((f) => f.id === item.functionId);
+          const c = compiled.polarMap.get(item.functionId);
+          if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
           const tris = buildPolarSectorTriangles(
             c.evaluator,
-            pendingPolarIntegral.a,
-            previewB,
+            item.a,
+            item.b,
             angleUnit,
             transform,
-            [
-              palette.positiveFill[0],
-              palette.positiveFill[1],
-              palette.positiveFill[2],
-              0.2,
-            ],
-            [
-              palette.negativeFill[0],
-              palette.negativeFill[1],
-              palette.negativeFill[2],
-              0.2,
-            ],
+            palette.positiveFill,
+            palette.negativeFill,
             width,
             height,
           );
           for (const v of tris) integralTriangles.push(v);
+        }
 
-          const rA = c.evaluator(toRadians(pendingPolarIntegral.a, angleUnit));
-          if (Number.isFinite(rA)) {
-            const ptA = polarToCartesian(rA, pendingPolarIntegral.a, angleUnit);
-            const pA = worldToScreen(ptA.x, ptA.y, transform);
-            const pOrigin = worldToScreen(0, 0, transform);
-            strokes.push({
-              x1: pOrigin.x,
-              y1: pOrigin.y,
-              x2: pA.x,
-              y2: pA.y,
-              halfWidth: 1,
-              color: hexToRgba(fnItem.color, 0.75),
-              dashPeriod: 7,
-            });
+        // Pending polar sector preview
+        if (pendingPolarIntegral && ptr) {
+          const fnItem = polarFunctions.find(
+            (f) => f.id === pendingPolarIntegral.functionId,
+          );
+          const c = compiled.polarMap.get(pendingPolarIntegral.functionId);
+          if (fnItem && fnItem.visible && c?.evaluator) {
+            const ptrWorld = screenToWorld(ptr.x, ptr.y, transform);
+            const rawAngle = normalizeAngle(
+              fromRadians(Math.atan2(ptrWorld.y, ptrWorld.x), angleUnit),
+              angleUnit,
+            );
+            const previewB =
+              snapHit &&
+              snapHit.functionId === pendingPolarIntegral.functionId &&
+              snapHit.theta !== undefined
+                ? unwrapAngleNear(
+                    snapHit.theta,
+                    pendingPolarIntegral.a,
+                    angleUnit,
+                  )
+                : unwrapAngleNear(rawAngle, pendingPolarIntegral.a, angleUnit);
+            const tris = buildPolarSectorTriangles(
+              c.evaluator,
+              pendingPolarIntegral.a,
+              previewB,
+              angleUnit,
+              transform,
+              [
+                palette.positiveFill[0],
+                palette.positiveFill[1],
+                palette.positiveFill[2],
+                0.2,
+              ],
+              [
+                palette.negativeFill[0],
+                palette.negativeFill[1],
+                palette.negativeFill[2],
+                0.2,
+              ],
+              width,
+              height,
+            );
+            for (const v of tris) integralTriangles.push(v);
+
+            const rA = c.evaluator(
+              toRadians(pendingPolarIntegral.a, angleUnit),
+            );
+            if (Number.isFinite(rA)) {
+              const ptA = polarToCartesian(
+                rA,
+                pendingPolarIntegral.a,
+                angleUnit,
+              );
+              const pA = worldToScreen(ptA.x, ptA.y, transform);
+              const pOrigin = worldToScreen(0, 0, transform);
+              strokes.push({
+                x1: pOrigin.x,
+                y1: pOrigin.y,
+                x2: pA.x,
+                y2: pA.y,
+                halfWidth: 1,
+                color: hexToRgba(fnItem.color, 0.75),
+                dashPeriod: 7,
+              });
+              markers.push({
+                cx: pA.x,
+                cy: pA.y,
+                radius: 6,
+                fill: hexToRgba(fnItem.color, 1),
+                stroke: bgContrastRing,
+                strokeWidth: 2,
+              });
+            }
+          }
+        }
+
+        // 2. Polar plots, parametric curves, and vector/contour strokes in exact list order
+        for (const item of activeVisualizations) {
+          if (!item.visible) continue;
+          if (item.kind === "quiver" || item.kind === "contour") {
+            const itemStrokes = fieldSceneData.strokesById.get(item.id);
+            if (itemStrokes) {
+              for (const s of itemStrokes) strokes.push(s);
+            }
+          } else if (item.kind === "parametric") {
+            const c = compiled.paramMap.get(item.id);
+            if (!c?.xEval || !c?.yEval) continue;
+            const segs = sampleParametricCurve(
+              c.xEval,
+              c.yEval,
+              item.tMin,
+              item.tMax,
+              item.samples,
+              transform,
+              hexToRgba(item.color, 0.96),
+              1.5,
+            );
+            for (const s of segs) strokes.push(s);
+          } else if (item.kind === "polar") {
+            const c = compiled.polarMap.get(item.id);
+            if (!c?.evaluator) continue;
+            const segs = samplePolarCurve(
+              c.evaluator,
+              toRadians(item.thetaMin, angleUnit),
+              toRadians(item.thetaMax, angleUnit),
+              transform,
+              width,
+              height,
+              hexToRgba(item.color, 0.98),
+              1.65,
+            );
+            for (const s of segs) strokes.push(s);
+          }
+        }
+
+        // 4. Sector boundary rays, handles & area labels
+        const pOrigin = worldToScreen(0, 0, transform);
+        for (const item of polarIntegrals) {
+          if (!item.enabled) continue;
+          const fnItem = polarFunctions.find((f) => f.id === item.functionId);
+          const c = compiled.polarMap.get(item.functionId);
+          if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
+
+          const fnColor = hexToRgba(fnItem.color, 1);
+          for (const angle of [item.a, item.b]) {
+            const r = c.evaluator(toRadians(angle, angleUnit));
+            if (!Number.isFinite(r)) continue;
+            const pt = polarToCartesian(r, angle, angleUnit);
+            const pCurve = worldToScreen(pt.x, pt.y, transform);
+            if (item.showBoundary) {
+              const seg = clipSegmentRect(
+                pOrigin.x,
+                pOrigin.y,
+                pCurve.x,
+                pCurve.y,
+                -20,
+                -20,
+                width + 20,
+                height + 20,
+              );
+              if (seg) {
+                strokes.push({
+                  x1: seg[0],
+                  y1: seg[1],
+                  x2: seg[2],
+                  y2: seg[3],
+                  halfWidth: 1.0,
+                  color: hexToRgba(fnItem.color, 0.72),
+                  dashPeriod: 7,
+                });
+              }
+            }
             markers.push({
-              cx: pA.x,
-              cy: pA.y,
-              radius: 6,
-              fill: hexToRgba(fnItem.color, 1),
+              cx: pCurve.x,
+              cy: pCurve.y,
+              radius: 5.8,
+              fill: fnColor,
               stroke: bgContrastRing,
               strokeWidth: 2,
             });
           }
-        }
-      }
 
-      // 2. Polar plots, parametric curves, and vector/contour strokes in exact list order
-      for (const item of activeVisualizations) {
-        if (!item.visible) continue;
-        if (item.kind === "quiver" || item.kind === "contour") {
-          const itemStrokes = fieldSceneData.strokesById.get(item.id);
-          if (itemStrokes) {
-            for (const s of itemStrokes) strokes.push(s);
+          const res = polarIntegralResults.get(item.id);
+          if (res?.valid && item.showArea && res.area !== null) {
+            const midAngle = 0.5 * (item.a + item.b);
+            const midR = c.evaluator(toRadians(midAngle, angleUnit));
+            if (Number.isFinite(midR)) {
+              const anchor = polarToCartesian(midR * 0.56, midAngle, angleUnit);
+              const midScreen = worldToScreen(anchor.x, anchor.y, transform);
+              if (
+                midScreen.x > 40 &&
+                midScreen.x < width - 40 &&
+                midScreen.y > 24 &&
+                midScreen.y < height - 24
+              ) {
+                labels.push({
+                  text: `A=${formatValue(res.area, 3)}`,
+                  x: midScreen.x,
+                  y: midScreen.y,
+                  alignX: "center",
+                  alignY: "middle",
+                  color: palette.labelText,
+                  bg: palette.labelBg,
+                  fontSizePx: 11,
+                });
+              }
+            }
           }
-        } else if (item.kind === "parametric") {
-          const c = compiled.paramMap.get(item.id);
-          if (!c?.xEval || !c?.yEval) continue;
-          const segs = sampleParametricCurve(
-            c.xEval,
-            c.yEval,
-            item.tMin,
-            item.tMax,
-            item.samples,
-            transform,
-            hexToRgba(item.color, 0.96),
-            1.5,
-          );
-          for (const s of segs) strokes.push(s);
-        } else if (item.kind === "polar") {
-          const c = compiled.polarMap.get(item.id);
-          if (!c?.evaluator) continue;
-          const segs = samplePolarCurve(
-            c.evaluator,
-            toRadians(item.thetaMin, angleUnit),
-            toRadians(item.thetaMax, angleUnit),
-            transform,
-            width,
-            height,
-            hexToRgba(item.color, 0.98),
-            1.65,
-          );
-          for (const s of segs) strokes.push(s);
         }
-      }
 
-      // 4. Sector boundary rays, handles & area labels
-      const pOrigin = worldToScreen(0, 0, transform);
-      for (const item of polarIntegrals) {
-        if (!item.enabled) continue;
-        const fnItem = polarFunctions.find((f) => f.id === item.functionId);
-        const c = compiled.polarMap.get(item.functionId);
-        if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
+        // 5. Polar tangent lines (supports vertical tangents via direction vector)
+        for (const tan of polarTangents) {
+          if (!tan.enabled) continue;
+          const fnItem = polarFunctions.find((f) => f.id === tan.functionId);
+          const deriv = polarTangentResults.get(tan.id);
+          if (!fnItem || !fnItem.visible || !deriv) continue;
 
-        const fnColor = hexToRgba(fnItem.color, 1);
-        for (const angle of [item.a, item.b]) {
-          const r = c.evaluator(toRadians(angle, angleUnit));
-          if (!Number.isFinite(r)) continue;
-          const pt = polarToCartesian(r, angle, angleUnit);
-          const pCurve = worldToScreen(pt.x, pt.y, transform);
-          if (item.showBoundary) {
-            const seg = clipSegmentRect(
-              pOrigin.x,
-              pOrigin.y,
-              pCurve.x,
-              pCurve.y,
-              -20,
-              -20,
-              width + 20,
-              height + 20,
-            );
-            if (seg) {
-              strokes.push({
-                x1: seg[0],
-                y1: seg[1],
-                x2: seg[2],
-                y2: seg[3],
-                halfWidth: 1.0,
-                color: hexToRgba(fnItem.color, 0.72),
-                dashPeriod: 7,
+          const fnColor = hexToRgba(fnItem.color, 1);
+          if (deriv.x !== null && deriv.y !== null && deriv.r !== null) {
+            const pt = worldToScreen(deriv.x, deriv.y, transform);
+            if (
+              tan.showLine &&
+              deriv.differentiable &&
+              deriv.dxDtheta !== null &&
+              deriv.dyDtheta !== null
+            ) {
+              const dirSx = deriv.dxDtheta * transform.scaleX;
+              const dirSy = -deriv.dyDtheta * transform.scaleY;
+              const len = Math.hypot(dirSx, dirSy);
+              if (len > 1e-6) {
+                const span = Math.hypot(width, height) * 1.5;
+                const ux = dirSx / len;
+                const uy = dirSy / len;
+                const seg = clipSegmentRect(
+                  pt.x - ux * span,
+                  pt.y - uy * span,
+                  pt.x + ux * span,
+                  pt.y + uy * span,
+                  -24,
+                  -24,
+                  width + 24,
+                  height + 24,
+                );
+                if (seg) {
+                  strokes.push({
+                    x1: seg[0],
+                    y1: seg[1],
+                    x2: seg[2],
+                    y2: seg[3],
+                    halfWidth: 1.25,
+                    color: hexToRgba(fnItem.color, 0.72),
+                    dashPeriod: 10,
+                  });
+                }
+              }
+            }
+
+            markers.push({
+              cx: pt.x,
+              cy: pt.y,
+              radius: 6.2,
+              fill: deriv.differentiable
+                ? fnColor
+                : themeMode === "dark"
+                  ? [0.18, 0.16, 0.15, 1]
+                  : [0.99, 0.99, 0.98, 1],
+              stroke: deriv.differentiable ? bgContrastRing : fnColor,
+              strokeWidth: 2.2,
+            });
+
+            if (
+              (tan.showCoords || tan.showDerivative) &&
+              pt.x > 8 &&
+              pt.x < width - 8 &&
+              pt.y > 8 &&
+              pt.y < height - 8
+            ) {
+              const bits: string[] = [];
+              if (tan.showCoords) {
+                bits.push(
+                  `r=${formatValue(deriv.r, 2)} θ=${formatAngle(tan.theta, angleUnit)}`,
+                );
+              }
+              if (tan.showDerivative) {
+                bits.push(
+                  deriv.differentiable
+                    ? deriv.vertical
+                      ? "dy/dx=vert"
+                      : deriv.slope !== null
+                        ? `dy/dx=${formatValue(deriv.slope, 2)}`
+                        : "undef"
+                    : "undef",
+                );
+              }
+              const pos = clampCalloutPos(pt.x, pt.y, width, height, true, 140);
+              labels.push({
+                text: bits.join(" · "),
+                x: pos.x,
+                y: pos.y,
+                alignX: pos.alignX,
+                alignY: pos.alignY,
+                color: palette.labelText,
+                bg: palette.labelBg,
+                fontSizePx: 11,
               });
             }
           }
-          markers.push({
-            cx: pCurve.x,
-            cy: pCurve.y,
-            radius: 5.8,
-            fill: fnColor,
-            stroke: bgContrastRing,
-            strokeWidth: 2,
-          });
         }
 
-        const res = polarIntegralResults.get(item.id);
-        if (res?.valid && item.showArea && res.area !== null) {
-          const midAngle = 0.5 * (item.a + item.b);
-          const midR = c.evaluator(toRadians(midAngle, angleUnit));
-          if (Number.isFinite(midR)) {
-            const anchor = polarToCartesian(midR * 0.56, midAngle, angleUnit);
-            const midScreen = worldToScreen(anchor.x, anchor.y, transform);
+        // 6. Polar radial rings & angular spoke labels
+        const polarLabels = computePolarTicks(
+          transform,
+          width,
+          height,
+          angleUnit,
+          palette,
+        );
+        for (const lbl of polarLabels) labels.push(lbl);
+      } else {
+        // --- CARTESIAN SCENE ASSEMBLY (unchanged) ---
+        // 1. Definite integral fills (beneath curves & axes ticks)
+        for (const item of integrals) {
+          if (!item.enabled) continue;
+          const fnItem = realFunctions.find((f) => f.id === item.functionId);
+          const c = compiled.realMap.get(item.functionId);
+          if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
+
+          const tris = buildIntegralFillTriangles(
+            c.evaluator,
+            item.a,
+            item.b,
+            transform,
+            palette.positiveFill,
+            palette.negativeFill,
+            180,
+            height,
+          );
+          for (const v of tris) integralTriangles.push(v);
+        }
+
+        // Pending integral live preview when placing second bound
+        if (pendingIntegral && ptr) {
+          const fnItem = realFunctions.find(
+            (f) => f.id === pendingIntegral.functionId,
+          );
+          const c = compiled.realMap.get(pendingIntegral.functionId);
+          if (fnItem && fnItem.visible && c?.evaluator) {
+            const previewB =
+              snapHit && snapHit.functionId === pendingIntegral.functionId
+                ? snapHit.x
+                : screenToWorld(ptr.x, ptr.y, transform).x;
+            const tris = buildIntegralFillTriangles(
+              c.evaluator,
+              pendingIntegral.a,
+              previewB,
+              transform,
+              [
+                palette.positiveFill[0],
+                palette.positiveFill[1],
+                palette.positiveFill[2],
+                0.2,
+              ],
+              [
+                palette.negativeFill[0],
+                palette.negativeFill[1],
+                palette.negativeFill[2],
+                0.2,
+              ],
+              120,
+              height,
+            );
+            for (const v of tris) integralTriangles.push(v);
+
+            const pyA = c.evaluator(pendingIntegral.a);
+            if (Number.isFinite(pyA)) {
+              const pA = worldToScreen(pendingIntegral.a, pyA, transform);
+              const pBase = worldToScreen(pendingIntegral.a, 0, transform);
+              strokes.push({
+                x1: pBase.x,
+                y1: pBase.y,
+                x2: pA.x,
+                y2: pA.y,
+                halfWidth: 1,
+                color: hexToRgba(fnItem.color, 0.75),
+                dashPeriod: 7,
+              });
+              markers.push({
+                cx: pA.x,
+                cy: pA.y,
+                radius: 6,
+                fill: hexToRgba(fnItem.color, 1),
+                stroke: bgContrastRing,
+                strokeWidth: 2,
+              });
+            }
+          }
+        }
+
+        // 2. Functions, parametric curves, and vector/contour strokes in exact list order
+        for (const item of visualizations) {
+          if (!item.visible) continue;
+          if (item.kind === "quiver" || item.kind === "contour") {
+            const itemStrokes = fieldSceneData.strokesById.get(item.id);
+            if (itemStrokes) {
+              for (const s of itemStrokes) strokes.push(s);
+            }
+          } else if (item.kind === "parametric") {
+            const c = compiled.paramMap.get(item.id);
+            if (!c?.xEval || !c?.yEval) continue;
+            const segs = sampleParametricCurve(
+              c.xEval,
+              c.yEval,
+              item.tMin,
+              item.tMax,
+              item.samples,
+              transform,
+              hexToRgba(item.color, 0.96),
+              1.5,
+            );
+            for (const s of segs) strokes.push(s);
+          } else if (item.kind === "function") {
+            const c = compiled.realMap.get(item.id);
+            if (!c?.evaluator) continue;
+            const segs = sampleRealFunction(
+              c.evaluator,
+              transform,
+              width,
+              height,
+              hexToRgba(item.color, 0.98),
+              1.65,
+              2,
+            );
+            for (const s of segs) strokes.push(s);
+          }
+        }
+
+        // 4. Integral boundary drop-lines, draggable handles, and compact canvas readout
+        for (const item of integrals) {
+          if (!item.enabled) continue;
+          const fnItem = realFunctions.find((f) => f.id === item.functionId);
+          const c = compiled.realMap.get(item.functionId);
+          if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
+
+          const fnColor = hexToRgba(fnItem.color, 1);
+          const ends: Array<{ x: number; label: string }> = [
+            { x: item.a, label: `a=${formatValue(item.a, 2)}` },
+            { x: item.b, label: `b=${formatValue(item.b, 2)}` },
+          ];
+
+          for (const end of ends) {
+            const y = c.evaluator(end.x);
+            if (!Number.isFinite(y)) continue;
+            const pCurve = worldToScreen(end.x, y, transform);
+            const pAxis = worldToScreen(end.x, 0, transform);
+            strokes.push({
+              x1: pAxis.x,
+              y1: pAxis.y,
+              x2: pCurve.x,
+              y2: pCurve.y,
+              halfWidth: 1.0,
+              color: hexToRgba(fnItem.color, 0.72),
+              dashPeriod: 7,
+            });
+            markers.push({
+              cx: pCurve.x,
+              cy: pCurve.y,
+              radius: 5.8,
+              fill: fnColor,
+              stroke: bgContrastRing,
+              strokeWidth: 2,
+            });
+          }
+
+          const res = integralResults.get(item.id);
+          if (res?.valid && (item.showSigned || item.showArea)) {
+            const midX = 0.5 * (item.a + item.b);
+            const midY = c.evaluator(midX);
+            const anchorY = Number.isFinite(midY) ? midY * 0.45 : 0;
+            const midScreen = worldToScreen(midX, anchorY, transform);
             if (
               midScreen.x > 40 &&
               midScreen.x < width - 40 &&
               midScreen.y > 24 &&
               midScreen.y < height - 24
             ) {
+              const parts: string[] = [];
+              if (item.showSigned && res.signed !== null) {
+                parts.push(`I=${formatValue(res.signed, 3)}`);
+              }
+              if (item.showArea && res.area !== null) {
+                parts.push(`A=${formatValue(res.area, 3)}`);
+              }
               labels.push({
-                text: `A=${formatValue(res.area, 3)}`,
+                text: parts.join("  "),
                 x: midScreen.x,
                 y: midScreen.y,
                 alignX: "center",
@@ -5388,645 +5823,431 @@ export default function Gpu2dPlotApp() {
             }
           }
         }
-      }
 
-      // 5. Polar tangent lines (supports vertical tangents via direction vector)
-      for (const tan of polarTangents) {
-        if (!tan.enabled) continue;
-        const fnItem = polarFunctions.find((f) => f.id === tan.functionId);
-        const deriv = polarTangentResults.get(tan.id);
-        if (!fnItem || !fnItem.visible || !deriv) continue;
+        // 5. Tangent lines, draggable handles, and callouts
+        for (const tan of tangents) {
+          if (!tan.enabled) continue;
+          const fnItem = realFunctions.find((f) => f.id === tan.functionId);
+          const c = compiled.realMap.get(tan.functionId);
+          const deriv = tangentResults.get(tan.id);
+          if (!fnItem || !fnItem.visible || !c?.evaluator || !deriv) continue;
 
-        const fnColor = hexToRgba(fnItem.color, 1);
-        if (deriv.x !== null && deriv.y !== null && deriv.r !== null) {
-          const pt = worldToScreen(deriv.x, deriv.y, transform);
-          if (
-            tan.showLine &&
-            deriv.differentiable &&
-            deriv.dxDtheta !== null &&
-            deriv.dyDtheta !== null
-          ) {
-            const dirSx = deriv.dxDtheta * transform.scaleX;
-            const dirSy = -deriv.dyDtheta * transform.scaleY;
-            const len = Math.hypot(dirSx, dirSy);
-            if (len > 1e-6) {
-              const span = Math.hypot(width, height) * 1.5;
-              const ux = dirSx / len;
-              const uy = dirSy / len;
-              const seg = clipSegmentRect(
-                pt.x - ux * span,
-                pt.y - uy * span,
-                pt.x + ux * span,
-                pt.y + uy * span,
-                -24,
-                -24,
-                width + 24,
-                height + 24,
-              );
-              if (seg) {
-                strokes.push({
-                  x1: seg[0],
-                  y1: seg[1],
-                  x2: seg[2],
-                  y2: seg[3],
-                  halfWidth: 1.25,
-                  color: hexToRgba(fnItem.color, 0.72),
-                  dashPeriod: 10,
-                });
-              }
+          const fnColor = hexToRgba(fnItem.color, 1);
+          if (deriv.y !== null) {
+            const pt = worldToScreen(tan.x, deriv.y, transform);
+
+            if (tan.showLine && deriv.differentiable && deriv.slope !== null) {
+              const x1 = bounds.xMin;
+              const x2 = bounds.xMax;
+              const y1 = deriv.y + deriv.slope * (x1 - tan.x);
+              const y2 = deriv.y + deriv.slope * (x2 - tan.x);
+              const p1 = worldToScreen(x1, y1, transform);
+              const p2 = worldToScreen(x2, y2, transform);
+              strokes.push({
+                x1: p1.x,
+                y1: p1.y,
+                x2: p2.x,
+                y2: p2.y,
+                halfWidth: 1.25,
+                color: hexToRgba(fnItem.color, 0.72),
+                dashPeriod: 10,
+              });
             }
-          }
 
-          markers.push({
-            cx: pt.x,
-            cy: pt.y,
-            radius: 6.2,
-            fill: deriv.differentiable
-              ? fnColor
-              : themeMode === "dark"
-                ? [0.18, 0.16, 0.15, 1]
-                : [0.99, 0.99, 0.98, 1],
-            stroke: deriv.differentiable ? bgContrastRing : fnColor,
-            strokeWidth: 2.2,
-          });
-
-          if (
-            (tan.showCoords || tan.showDerivative) &&
-            pt.x > 8 &&
-            pt.x < width - 8 &&
-            pt.y > 8 &&
-            pt.y < height - 8
-          ) {
-            const bits: string[] = [];
-            if (tan.showCoords) {
-              bits.push(
-                `r=${formatValue(deriv.r, 2)} θ=${formatAngle(tan.theta, angleUnit)}`,
-              );
-            }
-            if (tan.showDerivative) {
-              bits.push(
-                deriv.differentiable
-                  ? deriv.vertical
-                    ? "dy/dx=vert"
-                    : deriv.slope !== null
-                      ? `dy/dx=${formatValue(deriv.slope, 2)}`
-                      : "undef"
-                  : "undef",
-              );
-            }
-            const pos = clampCalloutPos(pt.x, pt.y, width, height, true, 140);
-            labels.push({
-              text: bits.join(" · "),
-              x: pos.x,
-              y: pos.y,
-              alignX: pos.alignX,
-              alignY: pos.alignY,
-              color: palette.labelText,
-              bg: palette.labelBg,
-              fontSizePx: 11,
-            });
-          }
-        }
-      }
-
-      // 6. Polar radial rings & angular spoke labels
-      const polarLabels = computePolarTicks(
-        transform,
-        width,
-        height,
-        angleUnit,
-        palette,
-      );
-      for (const lbl of polarLabels) labels.push(lbl);
-    } else {
-      // --- CARTESIAN SCENE ASSEMBLY (unchanged) ---
-      // 1. Definite integral fills (beneath curves & axes ticks)
-      for (const item of integrals) {
-        if (!item.enabled) continue;
-        const fnItem = realFunctions.find((f) => f.id === item.functionId);
-        const c = compiled.realMap.get(item.functionId);
-        if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
-
-        const tris = buildIntegralFillTriangles(
-          c.evaluator,
-          item.a,
-          item.b,
-          transform,
-          palette.positiveFill,
-          palette.negativeFill,
-          180,
-          height,
-        );
-        for (const v of tris) integralTriangles.push(v);
-      }
-
-      // Pending integral live preview when placing second bound
-      if (pendingIntegral && pointerScreen) {
-        const fnItem = realFunctions.find(
-          (f) => f.id === pendingIntegral.functionId,
-        );
-        const c = compiled.realMap.get(pendingIntegral.functionId);
-        if (fnItem && fnItem.visible && c?.evaluator) {
-          const previewB =
-            snapHit && snapHit.functionId === pendingIntegral.functionId
-              ? snapHit.x
-              : screenToWorld(pointerScreen.x, pointerScreen.y, transform).x;
-          const tris = buildIntegralFillTriangles(
-            c.evaluator,
-            pendingIntegral.a,
-            previewB,
-            transform,
-            [
-              palette.positiveFill[0],
-              palette.positiveFill[1],
-              palette.positiveFill[2],
-              0.2,
-            ],
-            [
-              palette.negativeFill[0],
-              palette.negativeFill[1],
-              palette.negativeFill[2],
-              0.2,
-            ],
-            120,
-            height,
-          );
-          for (const v of tris) integralTriangles.push(v);
-
-          const pyA = c.evaluator(pendingIntegral.a);
-          if (Number.isFinite(pyA)) {
-            const pA = worldToScreen(pendingIntegral.a, pyA, transform);
-            const pBase = worldToScreen(pendingIntegral.a, 0, transform);
-            strokes.push({
-              x1: pBase.x,
-              y1: pBase.y,
-              x2: pA.x,
-              y2: pA.y,
-              halfWidth: 1,
-              color: hexToRgba(fnItem.color, 0.75),
-              dashPeriod: 7,
-            });
             markers.push({
-              cx: pA.x,
-              cy: pA.y,
-              radius: 6,
-              fill: hexToRgba(fnItem.color, 1),
-              stroke: bgContrastRing,
-              strokeWidth: 2,
+              cx: pt.x,
+              cy: pt.y,
+              radius: 6.2,
+              fill: deriv.differentiable
+                ? fnColor
+                : themeMode === "dark"
+                  ? [0.18, 0.16, 0.15, 1]
+                  : [0.99, 0.99, 0.98, 1],
+              stroke: deriv.differentiable ? bgContrastRing : fnColor,
+              strokeWidth: 2.2,
             });
-          }
-        }
-      }
 
-      // 2. Functions, parametric curves, and vector/contour strokes in exact list order
-      for (const item of visualizations) {
-        if (!item.visible) continue;
-        if (item.kind === "quiver" || item.kind === "contour") {
-          const itemStrokes = fieldSceneData.strokesById.get(item.id);
-          if (itemStrokes) {
-            for (const s of itemStrokes) strokes.push(s);
-          }
-        } else if (item.kind === "parametric") {
-          const c = compiled.paramMap.get(item.id);
-          if (!c?.xEval || !c?.yEval) continue;
-          const segs = sampleParametricCurve(
-            c.xEval,
-            c.yEval,
-            item.tMin,
-            item.tMax,
-            item.samples,
-            transform,
-            hexToRgba(item.color, 0.96),
-            1.5,
-          );
-          for (const s of segs) strokes.push(s);
-        } else if (item.kind === "function") {
-          const c = compiled.realMap.get(item.id);
-          if (!c?.evaluator) continue;
-          const segs = sampleRealFunction(
-            c.evaluator,
-            transform,
-            width,
-            height,
-            hexToRgba(item.color, 0.98),
-            1.65,
-            2,
-          );
-          for (const s of segs) strokes.push(s);
-        }
-      }
-
-      // 4. Integral boundary drop-lines, draggable handles, and compact canvas readout
-      for (const item of integrals) {
-        if (!item.enabled) continue;
-        const fnItem = realFunctions.find((f) => f.id === item.functionId);
-        const c = compiled.realMap.get(item.functionId);
-        if (!fnItem || !fnItem.visible || !c?.evaluator) continue;
-
-        const fnColor = hexToRgba(fnItem.color, 1);
-        const ends: Array<{ x: number; label: string }> = [
-          { x: item.a, label: `a=${formatValue(item.a, 2)}` },
-          { x: item.b, label: `b=${formatValue(item.b, 2)}` },
-        ];
-
-        for (const end of ends) {
-          const y = c.evaluator(end.x);
-          if (!Number.isFinite(y)) continue;
-          const pCurve = worldToScreen(end.x, y, transform);
-          const pAxis = worldToScreen(end.x, 0, transform);
-          strokes.push({
-            x1: pAxis.x,
-            y1: pAxis.y,
-            x2: pCurve.x,
-            y2: pCurve.y,
-            halfWidth: 1.0,
-            color: hexToRgba(fnItem.color, 0.72),
-            dashPeriod: 7,
-          });
-          markers.push({
-            cx: pCurve.x,
-            cy: pCurve.y,
-            radius: 5.8,
-            fill: fnColor,
-            stroke: bgContrastRing,
-            strokeWidth: 2,
-          });
-        }
-
-        const res = integralResults.get(item.id);
-        if (res?.valid && (item.showSigned || item.showArea)) {
-          const midX = 0.5 * (item.a + item.b);
-          const midY = c.evaluator(midX);
-          const anchorY = Number.isFinite(midY) ? midY * 0.45 : 0;
-          const midScreen = worldToScreen(midX, anchorY, transform);
-          if (
-            midScreen.x > 40 &&
-            midScreen.x < width - 40 &&
-            midScreen.y > 24 &&
-            midScreen.y < height - 24
-          ) {
-            const parts: string[] = [];
-            if (item.showSigned && res.signed !== null) {
-              parts.push(`I=${formatValue(res.signed, 3)}`);
-            }
-            if (item.showArea && res.area !== null) {
-              parts.push(`A=${formatValue(res.area, 3)}`);
-            }
-            labels.push({
-              text: parts.join("  "),
-              x: midScreen.x,
-              y: midScreen.y,
-              alignX: "center",
-              alignY: "middle",
-              color: palette.labelText,
-              bg: palette.labelBg,
-              fontSizePx: 11,
-            });
-          }
-        }
-      }
-
-      // 5. Tangent lines, draggable handles, and callouts
-      for (const tan of tangents) {
-        if (!tan.enabled) continue;
-        const fnItem = realFunctions.find((f) => f.id === tan.functionId);
-        const c = compiled.realMap.get(tan.functionId);
-        const deriv = tangentResults.get(tan.id);
-        if (!fnItem || !fnItem.visible || !c?.evaluator || !deriv) continue;
-
-        const fnColor = hexToRgba(fnItem.color, 1);
-        if (deriv.y !== null) {
-          const pt = worldToScreen(tan.x, deriv.y, transform);
-
-          if (tan.showLine && deriv.differentiable && deriv.slope !== null) {
-            const x1 = bounds.xMin;
-            const x2 = bounds.xMax;
-            const y1 = deriv.y + deriv.slope * (x1 - tan.x);
-            const y2 = deriv.y + deriv.slope * (x2 - tan.x);
-            const p1 = worldToScreen(x1, y1, transform);
-            const p2 = worldToScreen(x2, y2, transform);
-            strokes.push({
-              x1: p1.x,
-              y1: p1.y,
-              x2: p2.x,
-              y2: p2.y,
-              halfWidth: 1.25,
-              color: hexToRgba(fnItem.color, 0.72),
-              dashPeriod: 10,
-            });
-          }
-
-          markers.push({
-            cx: pt.x,
-            cy: pt.y,
-            radius: 6.2,
-            fill: deriv.differentiable
-              ? fnColor
-              : themeMode === "dark"
-                ? [0.18, 0.16, 0.15, 1]
-                : [0.99, 0.99, 0.98, 1],
-            stroke: deriv.differentiable ? bgContrastRing : fnColor,
-            strokeWidth: 2.2,
-          });
-
-          if (
-            (tan.showCoords || tan.showDerivative) &&
-            pt.x > 8 &&
-            pt.x < width - 8 &&
-            pt.y > 8 &&
-            pt.y < height - 8
-          ) {
-            const bits: string[] = [];
-            if (tan.showCoords) {
-              bits.push(
-                `(${formatValue(tan.x, 2)}, ${formatValue(deriv.y, 2)})`,
-              );
-            }
-            if (tan.showDerivative) {
-              bits.push(
-                deriv.differentiable && deriv.slope !== null
-                  ? `${fnItem.name}'=${formatValue(deriv.slope, 3)}`
-                  : `${fnItem.name}' undef`,
-              );
-            }
-            const pos = clampCalloutPos(pt.x, pt.y, width, height, true);
-            labels.push({
-              text: bits.join("  "),
-              x: pos.x,
-              y: pos.y,
-              alignX: pos.alignX,
-              alignY: pos.alignY,
-              color: palette.labelText,
-              bg: palette.labelBg,
-              fontSizePx: 11,
-            });
-          }
-        }
-      }
-
-      // 5b. Extrema points (up triangle = max, down triangle = min)
-      for (const item of extremaItems) {
-        if (!item.enabled) continue;
-        const fnItem = realFunctions.find((f) => f.id === item.functionId);
-        if (!fnItem || !fnItem.visible) continue;
-        const pts = extremaResults.get(item.id) ?? [];
-        const fnColor = hexToRgba(fnItem.color, 1);
-        for (const ep of pts) {
-          const sc = worldToScreen(ep.x, ep.y, transform);
-          if (
-            sc.x < -12 ||
-            sc.x > width + 12 ||
-            sc.y < -12 ||
-            sc.y > height + 12
-          )
-            continue;
-          markers.push({
-            cx: sc.x,
-            cy: sc.y,
-            radius: 6.4,
-            fill: fnColor,
-            stroke: bgContrastRing,
-            strokeWidth: 1.9,
-            shape: ep.kind === "max" ? 2 : 3,
-          });
-          if (item.showCoords) {
-            const isMax = ep.kind === "max";
-            const ly = isMax
-              ? sc.y < 30
-                ? sc.y + 12
-                : sc.y - 12
-              : sc.y > height - 30
-                ? sc.y - 12
-                : sc.y + 12;
-            const lx = Math.max(58, Math.min(width - 58, sc.x));
-            const alignY = ly < sc.y ? "bottom" : "top";
-            labels.push({
-              text: `${ep.kind} (${formatValue(ep.x, 2)}, ${formatValue(ep.y, 2)})`,
-              x: lx,
-              y: ly,
-              alignX: "center",
-              alignY,
-              color: palette.labelText,
-              bg: palette.labelBg,
-              fontSizePx: 11,
-            });
-          }
-        }
-      }
-
-      // 5c. Root points (square markers on x-axis)
-      for (const item of rootItems) {
-        if (!item.enabled) continue;
-        const fnItem = realFunctions.find((f) => f.id === item.functionId);
-        if (!fnItem || !fnItem.visible) continue;
-        const pts = rootResults.get(item.id) ?? [];
-        const fnColor = hexToRgba(fnItem.color, 1);
-        for (const rp of pts) {
-          const sc = worldToScreen(rp.x, 0, transform);
-          if (
-            sc.x < -12 ||
-            sc.x > width + 12 ||
-            sc.y < -12 ||
-            sc.y > height + 12
-          )
-            continue;
-          markers.push({
-            cx: sc.x,
-            cy: sc.y,
-            radius: 5.5,
-            fill: fnColor,
-            stroke: bgContrastRing,
-            strokeWidth: 1.9,
-            shape: 4,
-          });
-          if (item.showCoords) {
-            const ly = sc.y > height - 42 ? sc.y - 12 : sc.y + 26;
-            const lx = Math.max(44, Math.min(width - 44, sc.x));
-            labels.push({
-              text: `(${formatValue(rp.x, 2)}, 0)`,
-              x: lx,
-              y: ly,
-              alignX: "center",
-              alignY: ly < sc.y ? "bottom" : "top",
-              color: palette.labelText,
-              bg: palette.labelBg,
-              fontSizePx: 11,
-            });
-          }
-        }
-      }
-
-      // 5d. Intersection points between two functions (diamond markers)
-      for (const item of intersectionItems) {
-        if (!item.enabled) continue;
-        const fnA = realFunctions.find((f) => f.id === item.functionIdA);
-        const fnB = realFunctions.find((f) => f.id === item.functionIdB);
-        if (!fnA || !fnB || !fnA.visible || !fnB.visible) continue;
-        const pts = intersectionResults.get(item.id) ?? [];
-        const mixCol = mixRgba(
-          hexToRgba(fnA.color, 1),
-          hexToRgba(fnB.color, 1),
-          0.5,
-        );
-        for (const ip of pts) {
-          const sc = worldToScreen(ip.x, ip.y, transform);
-          if (
-            sc.x < -12 ||
-            sc.x > width + 12 ||
-            sc.y < -12 ||
-            sc.y > height + 12
-          )
-            continue;
-          markers.push({
-            cx: sc.x,
-            cy: sc.y,
-            radius: 6.4,
-            fill: mixCol,
-            stroke: bgContrastRing,
-            strokeWidth: 2.0,
-            shape: 1,
-          });
-          if (item.showCoords) {
-            const pos = clampCalloutPos(sc.x, sc.y, width, height, true);
-            labels.push({
-              text: `(${formatValue(ip.x, 2)}, ${formatValue(ip.y, 2)})`,
-              x: pos.x,
-              y: pos.y,
-              alignX: pos.alignX,
-              alignY: pos.alignY,
-              color: palette.labelText,
-              bg: palette.labelBg,
-              fontSizePx: 11,
-            });
-          }
-        }
-      }
-
-      // 5e. Bivariate f(x,y) differential inspection points (marker, gradient arrow, compact readout)
-      for (const item of visualizations) {
-        if (!item.visible || item.kind !== "contour") continue;
-        const pts = item.inspectionPoints;
-        if (!pts || pts.length === 0) continue;
-        for (const pt of pts) {
-          if (!pt.visible) continue;
-          const sc = worldToScreen(pt.x, pt.y, transform);
-          if (
-            sc.x < -36 ||
-            sc.x > width + 36 ||
-            sc.y < -36 ||
-            sc.y > height + 36
-          )
-            continue;
-          const isSel =
-            selectedInspectionPoint?.functionId === item.id &&
-            selectedInspectionPoint?.pointId === pt.id;
-          const ptColor = hexToRgba(pt.color, 1);
-          const res = bivariateInspectionResults.get(`${item.id}:${pt.id}`);
-
-          if (
-            res &&
-            res.valid &&
-            res.fx !== null &&
-            res.fy !== null &&
-            res.gradNorm !== null &&
-            res.gradNorm > 1e-6
-          ) {
-            const dx = res.fx * transform.scaleX;
-            const dy = -res.fy * transform.scaleY;
-            const screenMag = Math.hypot(dx, dy);
-            if (screenMag > 1e-9) {
-              const ux = dx / screenMag;
-              const uy = dy / screenMag;
-              const len = Math.min(
-                72,
-                Math.max(24, 18 + 20 * Math.log1p(res.gradNorm)),
-              );
-              const tx = sc.x + ux * len;
-              const ty = sc.y + uy * len;
-              const headLen = 9;
-              const headHalf = 4.2;
-              const px = -uy;
-              const py = ux;
-              const haloCol: [number, number, number, number] =
-                themeMode === "dark"
-                  ? [0.06, 0.06, 0.08, 0.72]
-                  : [1, 1, 1, 0.85];
-              strokes.push({
-                x1: sc.x,
-                y1: sc.y,
-                x2: tx,
-                y2: ty,
-                halfWidth: 2.6,
-                color: haloCol,
-              });
-              strokes.push({
-                x1: tx,
-                y1: ty,
-                x2: tx - ux * headLen + px * headHalf,
-                y2: ty - uy * headLen + py * headHalf,
-                halfWidth: 2.3,
-                color: haloCol,
-              });
-              strokes.push({
-                x1: tx,
-                y1: ty,
-                x2: tx - ux * headLen - px * headHalf,
-                y2: ty - uy * headLen - py * headHalf,
-                halfWidth: 2.3,
-                color: haloCol,
-              });
-              strokes.push({
-                x1: sc.x,
-                y1: sc.y,
-                x2: tx,
-                y2: ty,
-                halfWidth: 1.5,
-                color: ptColor,
-              });
-              strokes.push({
-                x1: tx,
-                y1: ty,
-                x2: tx - ux * headLen + px * headHalf,
-                y2: ty - uy * headLen + py * headHalf,
-                halfWidth: 1.35,
-                color: ptColor,
-              });
-              strokes.push({
-                x1: tx,
-                y1: ty,
-                x2: tx - ux * headLen - px * headHalf,
-                y2: ty - uy * headLen - py * headHalf,
-                halfWidth: 1.35,
-                color: ptColor,
+            if (
+              (tan.showCoords || tan.showDerivative) &&
+              pt.x > 8 &&
+              pt.x < width - 8 &&
+              pt.y > 8 &&
+              pt.y < height - 8
+            ) {
+              const bits: string[] = [];
+              if (tan.showCoords) {
+                bits.push(
+                  `(${formatValue(tan.x, 2)}, ${formatValue(deriv.y, 2)})`,
+                );
+              }
+              if (tan.showDerivative) {
+                bits.push(
+                  deriv.differentiable && deriv.slope !== null
+                    ? `${fnItem.name}'=${formatValue(deriv.slope, 3)}`
+                    : `${fnItem.name}' undef`,
+                );
+              }
+              const pos = clampCalloutPos(pt.x, pt.y, width, height, true);
+              labels.push({
+                text: bits.join("  "),
+                x: pos.x,
+                y: pos.y,
+                alignX: pos.alignX,
+                alignY: pos.alignY,
+                color: palette.labelText,
+                bg: palette.labelBg,
+                fontSizePx: 11,
               });
             }
           }
+        }
 
-          if (isSel) {
+        // 5b. Extrema points (up triangle = max, down triangle = min)
+        for (const item of extremaItems) {
+          if (!item.enabled) continue;
+          const fnItem = realFunctions.find((f) => f.id === item.functionId);
+          if (!fnItem || !fnItem.visible) continue;
+          const pts = extremaResults.get(item.id) ?? [];
+          const fnColor = hexToRgba(fnItem.color, 1);
+          for (const ep of pts) {
+            const sc = worldToScreen(ep.x, ep.y, transform);
+            if (
+              sc.x < -12 ||
+              sc.x > width + 12 ||
+              sc.y < -12 ||
+              sc.y > height + 12
+            )
+              continue;
             markers.push({
               cx: sc.x,
               cy: sc.y,
-              radius: 9.2,
-              fill: [ptColor[0], ptColor[1], ptColor[2], 0.2],
-              stroke: ptColor,
-              strokeWidth: 1.8,
+              radius: 6.4,
+              fill: fnColor,
+              stroke: bgContrastRing,
+              strokeWidth: 1.9,
+              shape: ep.kind === "max" ? 2 : 3,
+            });
+            if (item.showCoords) {
+              const isMax = ep.kind === "max";
+              const ly = isMax
+                ? sc.y < 30
+                  ? sc.y + 12
+                  : sc.y - 12
+                : sc.y > height - 30
+                  ? sc.y - 12
+                  : sc.y + 12;
+              const lx = Math.max(58, Math.min(width - 58, sc.x));
+              const alignY = ly < sc.y ? "bottom" : "top";
+              labels.push({
+                text: `${ep.kind} (${formatValue(ep.x, 2)}, ${formatValue(ep.y, 2)})`,
+                x: lx,
+                y: ly,
+                alignX: "center",
+                alignY,
+                color: palette.labelText,
+                bg: palette.labelBg,
+                fontSizePx: 11,
+              });
+            }
+          }
+        }
+
+        // 5c. Root points (square markers on x-axis)
+        for (const item of rootItems) {
+          if (!item.enabled) continue;
+          const fnItem = realFunctions.find((f) => f.id === item.functionId);
+          if (!fnItem || !fnItem.visible) continue;
+          const pts = rootResults.get(item.id) ?? [];
+          const fnColor = hexToRgba(fnItem.color, 1);
+          for (const rp of pts) {
+            const sc = worldToScreen(rp.x, 0, transform);
+            if (
+              sc.x < -12 ||
+              sc.x > width + 12 ||
+              sc.y < -12 ||
+              sc.y > height + 12
+            )
+              continue;
+            markers.push({
+              cx: sc.x,
+              cy: sc.y,
+              radius: 5.5,
+              fill: fnColor,
+              stroke: bgContrastRing,
+              strokeWidth: 1.9,
+              shape: 4,
+            });
+            if (item.showCoords) {
+              const ly = sc.y > height - 42 ? sc.y - 12 : sc.y + 26;
+              const lx = Math.max(44, Math.min(width - 44, sc.x));
+              labels.push({
+                text: `(${formatValue(rp.x, 2)}, 0)`,
+                x: lx,
+                y: ly,
+                alignX: "center",
+                alignY: ly < sc.y ? "bottom" : "top",
+                color: palette.labelText,
+                bg: palette.labelBg,
+                fontSizePx: 11,
+              });
+            }
+          }
+        }
+
+        // 5d. Intersection points between two functions (diamond markers)
+        for (const item of intersectionItems) {
+          if (!item.enabled) continue;
+          const fnA = realFunctions.find((f) => f.id === item.functionIdA);
+          const fnB = realFunctions.find((f) => f.id === item.functionIdB);
+          if (!fnA || !fnB || !fnA.visible || !fnB.visible) continue;
+          const pts = intersectionResults.get(item.id) ?? [];
+          const mixCol = mixRgba(
+            hexToRgba(fnA.color, 1),
+            hexToRgba(fnB.color, 1),
+            0.5,
+          );
+          for (const ip of pts) {
+            const sc = worldToScreen(ip.x, ip.y, transform);
+            if (
+              sc.x < -12 ||
+              sc.x > width + 12 ||
+              sc.y < -12 ||
+              sc.y > height + 12
+            )
+              continue;
+            markers.push({
+              cx: sc.x,
+              cy: sc.y,
+              radius: 6.4,
+              fill: mixCol,
+              stroke: bgContrastRing,
+              strokeWidth: 2.0,
+              shape: 1,
+            });
+            if (item.showCoords) {
+              const pos = clampCalloutPos(sc.x, sc.y, width, height, true);
+              labels.push({
+                text: `(${formatValue(ip.x, 2)}, ${formatValue(ip.y, 2)})`,
+                x: pos.x,
+                y: pos.y,
+                alignX: pos.alignX,
+                alignY: pos.alignY,
+                color: palette.labelText,
+                bg: palette.labelBg,
+                fontSizePx: 11,
+              });
+            }
+          }
+        }
+
+        // 5e. Bivariate f(x,y) differential inspection points (marker, gradient arrow, compact readout)
+        for (const item of visualizations) {
+          if (!item.visible || item.kind !== "contour") continue;
+          const pts = item.inspectionPoints;
+          if (!pts || pts.length === 0) continue;
+          for (const pt of pts) {
+            if (!pt.visible) continue;
+            const sc = worldToScreen(pt.x, pt.y, transform);
+            if (
+              sc.x < -36 ||
+              sc.x > width + 36 ||
+              sc.y < -36 ||
+              sc.y > height + 36
+            )
+              continue;
+            const isSel =
+              selectedInspectionPoint?.functionId === item.id &&
+              selectedInspectionPoint?.pointId === pt.id;
+            const ptColor = hexToRgba(pt.color, 1);
+            const res = bivariateInspectionResults.get(`${item.id}:${pt.id}`);
+
+            if (
+              res &&
+              res.valid &&
+              res.fx !== null &&
+              res.fy !== null &&
+              res.gradNorm !== null &&
+              res.gradNorm > 1e-6
+            ) {
+              const dx = res.fx * transform.scaleX;
+              const dy = -res.fy * transform.scaleY;
+              const screenMag = Math.hypot(dx, dy);
+              if (screenMag > 1e-9) {
+                const ux = dx / screenMag;
+                const uy = dy / screenMag;
+                const len = Math.min(
+                  72,
+                  Math.max(24, 18 + 20 * Math.log1p(res.gradNorm)),
+                );
+                const tx = sc.x + ux * len;
+                const ty = sc.y + uy * len;
+                const headLen = 9;
+                const headHalf = 4.2;
+                const px = -uy;
+                const py = ux;
+                const haloCol: [number, number, number, number] =
+                  themeMode === "dark"
+                    ? [0.06, 0.06, 0.08, 0.72]
+                    : [1, 1, 1, 0.85];
+                strokes.push({
+                  x1: sc.x,
+                  y1: sc.y,
+                  x2: tx,
+                  y2: ty,
+                  halfWidth: 2.6,
+                  color: haloCol,
+                });
+                strokes.push({
+                  x1: tx,
+                  y1: ty,
+                  x2: tx - ux * headLen + px * headHalf,
+                  y2: ty - uy * headLen + py * headHalf,
+                  halfWidth: 2.3,
+                  color: haloCol,
+                });
+                strokes.push({
+                  x1: tx,
+                  y1: ty,
+                  x2: tx - ux * headLen - px * headHalf,
+                  y2: ty - uy * headLen - py * headHalf,
+                  halfWidth: 2.3,
+                  color: haloCol,
+                });
+                strokes.push({
+                  x1: sc.x,
+                  y1: sc.y,
+                  x2: tx,
+                  y2: ty,
+                  halfWidth: 1.5,
+                  color: ptColor,
+                });
+                strokes.push({
+                  x1: tx,
+                  y1: ty,
+                  x2: tx - ux * headLen + px * headHalf,
+                  y2: ty - uy * headLen + py * headHalf,
+                  halfWidth: 1.35,
+                  color: ptColor,
+                });
+                strokes.push({
+                  x1: tx,
+                  y1: ty,
+                  x2: tx - ux * headLen - px * headHalf,
+                  y2: ty - uy * headLen - py * headHalf,
+                  halfWidth: 1.35,
+                  color: ptColor,
+                });
+              }
+            }
+
+            if (isSel) {
+              markers.push({
+                cx: sc.x,
+                cy: sc.y,
+                radius: 9.2,
+                fill: [ptColor[0], ptColor[1], ptColor[2], 0.2],
+                stroke: ptColor,
+                strokeWidth: 1.8,
+              });
+            }
+            markers.push({
+              cx: sc.x,
+              cy: sc.y,
+              radius: 5.8,
+              fill: ptColor,
+              stroke: bgContrastRing,
+              strokeWidth: 2.0,
+            });
+
+            const readout = res
+              ? formatDiffCompactReadout(pt.label, res)
+              : `${pt.label}: undef`;
+            const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 165);
+            labels.push({
+              text: readout,
+              x: pos.x,
+              y: pos.y,
+              alignX: pos.alignX,
+              alignY: pos.alignY,
+              color: palette.labelText,
+              bg: palette.labelBg,
+              fontSizePx: 11,
             });
           }
-          markers.push({
-            cx: sc.x,
-            cy: sc.y,
-            radius: 5.8,
-            fill: ptColor,
-            stroke: bgContrastRing,
-            strokeWidth: 2.0,
-          });
+        }
 
-          const readout = res
-            ? formatDiffCompactReadout(pt.label, res)
-            : `${pt.label}: undef`;
-          const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 165);
+        // 6. Axis ticks & clamped/border tick labels (GPU text pipeline)
+        const { ticks } = computeAxisTicks(
+          transform,
+          width,
+          height,
+          axisLayout,
+        );
+        for (const tk of ticks) {
+          strokes.push({
+            x1: tk.tickX1,
+            y1: tk.tickY1,
+            x2: tk.tickX2,
+            y2: tk.tickY2,
+            halfWidth: 0.85,
+            color: palette.tickMark,
+          });
           labels.push({
-            text: readout,
+            text: tk.text,
+            x: tk.x,
+            y: tk.y,
+            alignX: tk.alignX,
+            alignY: tk.alignY,
+            color: palette.labelText,
+            bg: tk.clamped ? palette.labelBg : [0, 0, 0, 0],
+            fontSizePx: 11,
+          });
+        }
+      }
+
+      // 7. Pointer snapping ring & coordinates (shared; dual readout in polar mode)
+      const effectiveSnap = snapping.enabled || mode !== "pan" ? snapHit : null;
+      if (effectiveSnap) {
+        const snapCol = hexToRgba(effectiveSnap.color, 1);
+        markers.push({
+          cx: effectiveSnap.screenX,
+          cy: effectiveSnap.screenY,
+          radius: 8.5,
+          fill: [snapCol[0], snapCol[1], snapCol[2], 0.18],
+          stroke: snapCol,
+          strokeWidth: 2,
+        });
+        markers.push({
+          cx: effectiveSnap.screenX,
+          cy: effectiveSnap.screenY,
+          radius: 3.4,
+          fill: snapCol,
+          stroke: bgContrastRing,
+          strokeWidth: 1.4,
+        });
+        if (snapping.showCoords) {
+          const isPolar = coordSystem === "polar";
+          const pos = clampCalloutPos(
+            effectiveSnap.screenX,
+            effectiveSnap.screenY,
+            width,
+            height,
+            false,
+            isPolar ? 165 : 115,
+          );
+          const snapText = isPolar
+            ? formatDualCoords(
+                effectiveSnap.x,
+                effectiveSnap.y,
+                angleUnit,
+                effectiveSnap.r !== undefined &&
+                  effectiveSnap.theta !== undefined
+                  ? { r: effectiveSnap.r, theta: effectiveSnap.theta }
+                  : undefined,
+              )
+            : `(${formatValue(effectiveSnap.x, 3)}, ${formatValue(effectiveSnap.y, 3)})`;
+          labels.push({
+            text: snapText,
             x: pos.x,
             y: pos.y,
             alignX: pos.alignX,
@@ -6038,72 +6259,31 @@ export default function Gpu2dPlotApp() {
         }
       }
 
-      // 6. Axis ticks & clamped/border tick labels (GPU text pipeline)
-      const { ticks } = computeAxisTicks(transform, width, height, axisLayout);
-      for (const tk of ticks) {
-        strokes.push({
-          x1: tk.tickX1,
-          y1: tk.tickY1,
-          x2: tk.tickX2,
-          y2: tk.tickY2,
-          halfWidth: 0.85,
-          color: palette.tickMark,
-        });
-        labels.push({
-          text: tk.text,
-          x: tk.x,
-          y: tk.y,
-          alignX: tk.alignX,
-          alignY: tk.alignY,
-          color: palette.labelText,
-          bg: tk.clamped ? palette.labelBg : [0, 0, 0, 0],
-          fontSizePx: 11,
-        });
-      }
-    }
+      // 8. Crosshair hovered coordinates readout (rendered via GPU glyph atlas)
+      const activePointer = effectiveSnap
+        ? { x: effectiveSnap.screenX, y: effectiveSnap.screenY }
+        : ptr;
+      const pointerWorld = effectiveSnap
+        ? { x: effectiveSnap.x, y: effectiveSnap.y }
+        : ptr
+          ? screenToWorld(ptr.x, ptr.y, transform)
+          : null;
 
-    // 7. Pointer snapping ring & coordinates (shared; dual readout in polar mode)
-    const effectiveSnap = snapping.enabled || mode !== "pan" ? snapHit : null;
-    if (effectiveSnap) {
-      const snapCol = hexToRgba(effectiveSnap.color, 1);
-      markers.push({
-        cx: effectiveSnap.screenX,
-        cy: effectiveSnap.screenY,
-        radius: 8.5,
-        fill: [snapCol[0], snapCol[1], snapCol[2], 0.18],
-        stroke: snapCol,
-        strokeWidth: 2,
-      });
-      markers.push({
-        cx: effectiveSnap.screenX,
-        cy: effectiveSnap.screenY,
-        radius: 3.4,
-        fill: snapCol,
-        stroke: bgContrastRing,
-        strokeWidth: 1.4,
-      });
-      if (snapping.showCoords) {
+      if (showCrosshair && activePointer && pointerWorld && !effectiveSnap) {
         const isPolar = coordSystem === "polar";
         const pos = clampCalloutPos(
-          effectiveSnap.screenX,
-          effectiveSnap.screenY,
+          activePointer.x,
+          activePointer.y,
           width,
           height,
-          false,
+          true,
           isPolar ? 165 : 115,
         );
-        const snapText = isPolar
-          ? formatDualCoords(
-              effectiveSnap.x,
-              effectiveSnap.y,
-              angleUnit,
-              effectiveSnap.r !== undefined && effectiveSnap.theta !== undefined
-                ? { r: effectiveSnap.r, theta: effectiveSnap.theta }
-                : undefined,
-            )
-          : `(${formatValue(effectiveSnap.x, 3)}, ${formatValue(effectiveSnap.y, 3)})`;
+        const chText = isPolar
+          ? formatDualCoords(pointerWorld.x, pointerWorld.y, angleUnit)
+          : `(${formatValue(pointerWorld.x, 2)}, ${formatValue(pointerWorld.y, 2)})`;
         labels.push({
-          text: snapText,
+          text: chText,
           x: pos.x,
           y: pos.y,
           alignX: pos.alignX,
@@ -6113,114 +6293,88 @@ export default function Gpu2dPlotApp() {
           fontSizePx: 11,
         });
       }
-    }
 
-    // 8. Crosshair hovered coordinates readout (rendered via GPU glyph atlas)
-    const activePointer = effectiveSnap
-      ? { x: effectiveSnap.screenX, y: effectiveSnap.screenY }
-      : pointerScreen;
-    const pointerWorld = effectiveSnap
-      ? { x: effectiveSnap.x, y: effectiveSnap.y }
-      : pointerScreen
-        ? screenToWorld(pointerScreen.x, pointerScreen.y, transform)
-        : null;
+      const scene: PlotSceneData = {
+        transform,
+        coordSystem,
+        angleUnit,
+        axisLayout,
+        theme: palette,
+        showCrosshair,
+        pointerScreen: activePointer,
+        pointerWorld,
+        snapHit: effectiveSnap,
+        heatmap: fieldSceneData.heatmap,
+        contourLayers: fieldSceneData.contourLayers,
+        integralTriangles,
+        strokes,
+        markers,
+        labels,
+      };
 
-    if (showCrosshair && activePointer && pointerWorld && !effectiveSnap) {
-      const isPolar = coordSystem === "polar";
-      const pos = clampCalloutPos(
-        activePointer.x,
-        activePointer.y,
-        width,
-        height,
-        true,
-        isPolar ? 165 : 115,
-      );
-      const chText = isPolar
-        ? formatDualCoords(pointerWorld.x, pointerWorld.y, angleUnit)
-        : `(${formatValue(pointerWorld.x, 2)}, ${formatValue(pointerWorld.y, 2)})`;
-      labels.push({
-        text: chText,
-        x: pos.x,
-        y: pos.y,
-        alignX: pos.alignX,
-        alignY: pos.alignY,
-        color: palette.labelText,
-        bg: palette.labelBg,
-        fontSizePx: 11,
-      });
-    }
-
-    const scene: PlotSceneData = {
+      plot.renderScene(scene);
+    },
+    [
+      canvasSize,
       transform,
       coordSystem,
       angleUnit,
       axisLayout,
-      theme: palette,
+      palette,
+      themeMode,
       showCrosshair,
-      pointerScreen: activePointer,
-      pointerWorld,
-      snapHit: effectiveSnap,
-      heatmap: fieldSceneData.heatmap,
-      contourLayers: fieldSceneData.contourLayers,
-      integralTriangles,
-      strokes,
-      markers,
-      labels,
-    };
+      snapping.enabled,
+      snapping.showCoords,
+      mode,
+      computeSnapHit,
+      fieldSceneData,
+      activeVisualizations,
+      visualizations,
+      realFunctions,
+      polarFunctions,
+      compiled.realMap,
+      compiled.polarMap,
+      compiled.paramMap,
+      tangents,
+      tangentResults,
+      integrals,
+      integralResults,
+      pendingIntegral,
+      polarTangents,
+      polarTangentResults,
+      polarIntegrals,
+      polarIntegralResults,
+      pendingPolarIntegral,
+      extremaItems,
+      extremaResults,
+      rootItems,
+      rootResults,
+      intersectionItems,
+      intersectionResults,
+      bivariateInspectionResults,
+      selectedInspectionPoint,
+      activeCompiledComplex,
+      activeComplexExprKey,
+      complexRenderConfig,
+      complexFeatures,
+      selectedFeatureId,
+      complexPins,
+      complexContours,
+      selectedContourId,
+      contourDraftVertices,
+      contourDraftCircleCenter,
+      is3DViewport,
+    ],
+  );
 
-    plot.renderScene(scene);
-  }, [
-    canvasSize,
-    transform,
-    coordSystem,
-    angleUnit,
-    axisLayout,
-    palette,
-    themeMode,
-    showCrosshair,
-    pointerScreen,
-    snapping.enabled,
-    snapping.showCoords,
-    mode,
-    snapHit,
-    fieldSceneData,
-    activeVisualizations,
-    visualizations,
-    realFunctions,
-    polarFunctions,
-    compiled.realMap,
-    compiled.polarMap,
-    compiled.paramMap,
-    tangents,
-    tangentResults,
-    integrals,
-    integralResults,
-    pendingIntegral,
-    polarTangents,
-    polarTangentResults,
-    polarIntegrals,
-    polarIntegralResults,
-    pendingPolarIntegral,
-    extremaItems,
-    extremaResults,
-    rootItems,
-    rootResults,
-    intersectionItems,
-    intersectionResults,
-    bivariateInspectionResults,
-    selectedInspectionPoint,
-    activeCompiledComplex,
-    activeComplexExprKey,
-    complexRenderConfig,
-    complexFeatures,
-    selectedFeatureId,
-    complexPins,
-    complexContours,
-    selectedContourId,
-    contourDraftVertices,
-    contourDraftCircleCenter,
-    is3DViewport,
-  ]);
+  useEffect(() => {
+    push2dSceneRef.current = push2dScene;
+    if (pointerRenderRafRef.current !== null) {
+      window.cancelAnimationFrame(pointerRenderRafRef.current);
+      pointerRenderRafRef.current = null;
+    }
+    push2dScene(lastPointerRef.current);
+  }, [push2dScene]);
 
   // Compile 3D expressions and cache valid evaluators (with scoped dynamic parameters)
   const compiled3d = useMemo(() => {
@@ -8396,18 +8550,18 @@ export default function Gpu2dPlotApp() {
     const pos = getLocalPos(e);
     pointerDownPosRef.current = pos;
     lastPointerRef.current = pos;
-    if (!is3DViewport || e.shiftKey || e.ctrlKey) {
-      setPointerScreen((prev) =>
-        prev && Math.abs(prev.x - pos.x) < 0.5 && Math.abs(prev.y - pos.y) < 0.5
-          ? prev
-          : pos,
-      );
+    if (is3DViewport ? e.shiftKey || e.ctrlKey : e.ctrlKey) {
+      updatePointerOverlayScreen(pos);
+    } else {
+      updatePointerOverlayScreen(null);
     }
-    setModifierKeys((prev) =>
-      prev.shift === e.shiftKey && prev.ctrl === e.ctrlKey
-        ? prev
-        : { shift: e.shiftKey, ctrl: e.ctrlKey },
-    );
+    syncModifierKeysState(e.shiftKey, e.ctrlKey);
+    if (!is3DViewport) {
+      schedule2dPointerRender();
+      if (coordSystem === "complex") {
+        complexHoverListenerRef.current?.(pos);
+      }
+    }
 
     if (is3DViewport) {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -8793,6 +8947,11 @@ export default function Gpu2dPlotApp() {
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const pos = getLocalPos(e);
+    const prevPos = lastPointerRef.current;
+    const pointerMoved =
+      !prevPos ||
+      Math.abs(prevPos.x - pos.x) >= 0.5 ||
+      Math.abs(prevPos.y - pos.y) >= 0.5;
     lastPointerRef.current = pos;
     const d3Active = drag3dRef.current;
     const needsPointerOverlay3d =
@@ -8801,18 +8960,12 @@ export default function Gpu2dPlotApp() {
       Boolean(
         d3Active && (d3Active.kind === "pan" || d3Active.kind === "scaleAxis"),
       );
-    if (!is3DViewport || needsPointerOverlay3d) {
-      setPointerScreen((prev) =>
-        prev && Math.abs(prev.x - pos.x) < 0.5 && Math.abs(prev.y - pos.y) < 0.5
-          ? prev
-          : pos,
-      );
+    if (is3DViewport ? needsPointerOverlay3d : e.ctrlKey) {
+      updatePointerOverlayScreen(pos);
+    } else {
+      updatePointerOverlayScreen(null);
     }
-    setModifierKeys((prev) =>
-      prev.shift === e.shiftKey && prev.ctrl === e.ctrlKey
-        ? prev
-        : { shift: e.shiftKey, ctrl: e.ctrlKey },
-    );
+    syncModifierKeysState(e.shiftKey, e.ctrlKey);
 
     if (is3DViewport) {
       const d3 = drag3dRef.current;
@@ -9059,11 +9212,18 @@ export default function Gpu2dPlotApp() {
           scene3dPickRef.current.surfaces,
           scene3dPickRef.current.curves,
         );
-        setHoverHit3d(hit);
+        setHoverHit3d((prev) => (prev === null && hit === null ? prev : hit));
       } else if (hoverHit3d) {
         setHoverHit3d(null);
       }
       return;
+    }
+
+    if (pointerMoved) {
+      schedule2dPointerRender();
+      if (coordSystem === "complex") {
+        complexHoverListenerRef.current?.(pos);
+      }
     }
 
     const drag = dragRef.current;
@@ -9856,8 +10016,18 @@ export default function Gpu2dPlotApp() {
 
   const handlePointerLeave = () => {
     lastPointerRef.current = null;
+    if (pointerRenderRafRef.current !== null) {
+      window.cancelAnimationFrame(pointerRenderRafRef.current);
+      pointerRenderRafRef.current = null;
+    }
     if (!dragRef.current) {
-      setPointerScreen((prev) => (prev === null ? prev : null));
+      updatePointerOverlayScreen(null);
+      if (!is3DViewport) {
+        push2dSceneRef.current(null);
+        if (coordSystem === "complex") {
+          complexHoverListenerRef.current?.(null);
+        }
+      }
     }
   };
 
@@ -9873,16 +10043,8 @@ export default function Gpu2dPlotApp() {
       const y = e.clientY - rect.top;
       lastPointerRef.current = { x, y };
       if (e.ctrlKey) {
-        setModifierKeys((prev) =>
-          prev.ctrl && prev.shift === e.shiftKey
-            ? prev
-            : { shift: e.shiftKey, ctrl: true },
-        );
-        setPointerScreen((prev) =>
-          prev && Math.abs(prev.x - x) < 0.5 && Math.abs(prev.y - y) < 0.5
-            ? prev
-            : { x, y },
-        );
+        syncModifierKeysState(e.shiftKey, true);
+        updatePointerOverlayScreen({ x, y });
         if (is3DRef.current) {
           const snap = latest3dRef.current;
           const { viewProj, eye } = getViewProjectionMatrix(
@@ -9937,7 +10099,7 @@ export default function Gpu2dPlotApp() {
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [syncModifierKeysState, updatePointerOverlayScreen]);
 
   const handleResetView = () => {
     if (is3DViewport) {
@@ -12282,90 +12444,17 @@ export default function Gpu2dPlotApp() {
               )}
 
             {/* Live Complex pointer inspection HUD (2D) */}
-            {!is3DViewport &&
-              coordSystem === "complex" &&
-              complexHoverReadout && (
-                <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
-                  <div>
-                    <span className="text-text/60">z = </span>
-                    {formatComplexRect(
-                      complexHoverReadout.z,
-                      complexInspectionConfig.precision,
-                    )}
-                    <span className="text-text/50 ml-2">
-                      |z|=
-                      {formatRealFixed(
-                        cAbs(complexHoverReadout.z),
-                        complexInspectionConfig.precision,
-                      )}{" "}
-                      arg=
-                      {formatComplexAngle(
-                        cArg(complexHoverReadout.z),
-                        angleUnit,
-                        complexInspectionConfig.precision,
-                      )}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-text/60">f(z) = </span>
-                    {complexHoverReadout.fz &&
-                    cIsFinite(complexHoverReadout.fz) ? (
-                      <>
-                        {formatComplexRect(
-                          complexHoverReadout.fz,
-                          complexInspectionConfig.precision,
-                        )}
-                        {complexInspectionConfig.showPolar && (
-                          <span className="text-text/70 ml-2">
-                            (
-                            {formatComplexPolar(
-                              complexHoverReadout.fz,
-                              angleUnit,
-                              complexInspectionConfig.precision,
-                            )}
-                            )
-                          </span>
-                        )}
-                      </>
-                    ) : (
-                      <span className="text-amber-700 dark:text-amber-300">
-                        undefined / non-finite
-                      </span>
-                    )}
-                  </div>
-                  {complexInspectionConfig.showDerivative && (
-                    <div>
-                      <span className="text-text/60">f&prime;(z) = </span>
-                      {complexHoverReadout.dfz &&
-                      cIsFinite(complexHoverReadout.dfz) ? (
-                        <>
-                          {formatComplexRect(
-                            complexHoverReadout.dfz,
-                            complexInspectionConfig.precision,
-                          )}
-                          <span className="text-text/60 ml-2">
-                            |f&prime;|=
-                            {formatRealFixed(
-                              cAbs(complexHoverReadout.dfz),
-                              complexInspectionConfig.precision,
-                            )}{" "}
-                            arg=
-                            {formatComplexAngle(
-                              cArg(complexHoverReadout.dfz),
-                              angleUnit,
-                              complexInspectionConfig.precision,
-                            )}
-                          </span>
-                        </>
-                      ) : (
-                        <span className="text-amber-700 dark:text-amber-300">
-                          undefined
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
+            {!is3DViewport && coordSystem === "complex" && (
+              <ComplexHoverHud
+                transform={transform}
+                evaluator={activeCompiledComplex?.evaluator ?? null}
+                precision={complexInspectionConfig.precision}
+                showPolar={complexInspectionConfig.showPolar}
+                showDerivative={complexInspectionConfig.showDerivative}
+                angleUnit={angleUnit}
+                subscribePointer={subscribeComplexPointer}
+              />
+            )}
 
             {backendError && (
               <div
