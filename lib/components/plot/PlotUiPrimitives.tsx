@@ -343,7 +343,8 @@ export function PlotNumField({
 
   useEffect(() => {
     if (!focusedRef.current) {
-      setDraft(formatDraft(value));
+      const next = formatDraft(value);
+      setDraft((prev) => (prev === next ? prev : next));
     }
   }, [value]);
 

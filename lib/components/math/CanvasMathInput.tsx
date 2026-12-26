@@ -101,9 +101,15 @@ export default function CanvasMathInput({
   const [caretVisible, setCaretVisible] = useState(true);
   const [acIndex, setAcIndex] = useState(0);
   const [acDismissed, setAcDismissed] = useState(false);
-  const [canvasDim, setCanvasDim] = useState({
+  const [containerWidth, setContainerWidth] = useState(0);
+  const [canvasDim, setCanvasDim] = useState<{
+    width: number;
+    height: number;
+    fitsContainer: boolean;
+  }>({
     width: 120,
     height: compact ? 26 : 30,
+    fitsContainer: true,
   });
 
   const [root, setRoot] = useState<MathSequence>(() => parseMathJsToAst(value));
@@ -126,9 +132,18 @@ export default function CanvasMathInput({
   const undoRef = useRef<HistorySnap[]>([]);
   const redoRef = useRef<HistorySnap[]>([]);
 
+  const onChangeRef = useRef(onChange);
+  const onIncompleteChangeRef = useRef(onIncompleteChange);
+  const kbRegister = kb?.registerActive;
+  const kbUpdateMeta = kb?.updateActiveMeta;
+  const kbUnregisterRef = useRef(kb?.unregister);
+
   rootRef.current = root;
   cursorRef.current = cursor;
   selectionRef.current = selection;
+  onChangeRef.current = onChange;
+  onIncompleteChangeRef.current = onIncompleteChange;
+  kbUnregisterRef.current = kb?.unregister;
 
   // Watch light/dark theme toggle
   useEffect(() => {
@@ -161,8 +176,8 @@ export default function CanvasMathInput({
   const incomplete = serialized.incomplete;
 
   useEffect(() => {
-    onIncompleteChange?.(incomplete);
-  }, [incomplete, onIncompleteChange]);
+    onIncompleteChangeRef.current?.(incomplete);
+  }, [incomplete]);
 
   const prefixInfo = useMemo(
     () =>
@@ -208,9 +223,9 @@ export default function CanvasMathInput({
 
       const { expression } = serializeAst(nextRoot);
       lastEmittedRef.current = expression;
-      onChange(expression);
+      onChangeRef.current(expression);
     },
-    [onChange],
+    [],
   );
 
   const focusInput = useCallback(() => {
@@ -294,22 +309,22 @@ export default function CanvasMathInput({
 
   // Sync active editor metadata with docked keyboard context
   useEffect(() => {
-    if (!kb) return;
+    if (!kbRegister) return;
     if (focused) {
-      kb.registerActive(buildHandle());
+      kbRegister(buildHandle());
     }
-  }, [kb, focused, buildHandle]);
+  }, [kbRegister, focused, buildHandle]);
 
   useEffect(() => {
-    if (!kb) return;
-    kb.updateActiveMeta(editorId, { label, hasSelection: hasSel, incomplete });
-  }, [kb, editorId, label, hasSel, incomplete]);
+    if (!kbUpdateMeta) return;
+    kbUpdateMeta(editorId, { label, hasSelection: hasSel, incomplete });
+  }, [kbUpdateMeta, editorId, label, hasSel, incomplete]);
 
   useEffect(() => {
     return () => {
-      kb?.unregister(editorId);
+      kbUnregisterRef.current?.(editorId);
     };
-  }, [kb, editorId]);
+  }, [editorId]);
 
   // Blink caret while focused
   useEffect(() => {
@@ -320,6 +335,25 @@ export default function CanvasMathInput({
     }, 530);
     return () => window.clearInterval(id);
   }, [focused, cursor, root]);
+
+  // Track container width independently to avoid canvas sizing feedback loops
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const measureContainer = () => {
+      const rectW = el.getBoundingClientRect().width;
+      const next = Math.max(
+        80,
+        Math.floor(rectW > 0 ? rectW : el.clientWidth || 120),
+      );
+      setContainerWidth((prev) => (prev === next ? prev : next));
+    };
+    measureContainer();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measureContainer);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Measure and render DPR-scaled canvas
   useEffect(() => {
@@ -332,7 +366,16 @@ export default function CanvasMathInput({
       typeof window !== "undefined"
         ? Math.max(1, window.devicePixelRatio || 1)
         : 1;
-    const containerW = scrollRef.current?.clientWidth ?? 120;
+    const rectW = scrollRef.current?.getBoundingClientRect().width ?? 0;
+    const measuredContainerW =
+      containerWidth > 0
+        ? containerWidth
+        : Math.max(
+            80,
+            Math.floor(
+              rectW > 0 ? rectW : (scrollRef.current?.clientWidth ?? 120),
+            ),
+          );
     const minH = compact ? 26 : 30;
 
     const measured = layoutAndRenderMath(ctx, root, fontSize, theme, {
@@ -341,16 +384,21 @@ export default function CanvasMathInput({
       cursor,
       selection,
       placeholderText: placeholder,
-      minWidth: Math.max(80, containerW),
+      minWidth: measuredContainerW,
       minHeight: minH,
       draw: false,
     });
 
     const w = measured.width;
     const h = measured.height;
-    if (canvasDim.width !== w || canvasDim.height !== h) {
-      setCanvasDim({ width: w, height: h });
-    }
+    const fitsContainer = w <= measuredContainerW;
+    setCanvasDim((prev) =>
+      prev.width === w &&
+      prev.height === h &&
+      prev.fitsContainer === fitsContainer
+        ? prev
+        : { width: w, height: h, fitsContainer },
+    );
     const targetW = Math.round(w * dpr);
     const targetH = Math.round(h * dpr);
     if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -378,8 +426,7 @@ export default function CanvasMathInput({
     fontSize,
     placeholder,
     compact,
-    canvasDim.width,
-    canvasDim.height,
+    containerWidth,
   ]);
 
   const acceptAutocomplete = useCallback(
@@ -800,7 +847,7 @@ export default function CanvasMathInput({
             onPointerUp={handleCanvasPointerUp}
             onPointerCancel={handleCanvasPointerUp}
             style={{
-              width: `${canvasDim.width}px`,
+              width: canvasDim.fitsContainer ? "100%" : `${canvasDim.width}px`,
               height: `${canvasDim.height}px`,
               display: "block",
             }}

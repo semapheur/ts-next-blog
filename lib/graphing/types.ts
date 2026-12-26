@@ -130,16 +130,58 @@ export interface ParametricCurveItem {
   visible: boolean;
 }
 
+export interface BivariateInspectionPoint {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  color: string;
+  visible: boolean;
+}
+
+export interface BivariateGradientFieldConfig {
+  enabled: boolean;
+  mode: VectorFieldMode;
+  // --- Quiver settings ---
+  density: number;
+  scale: number;
+  normalize: boolean;
+  headSize: number;
+  colorByMagnitude: boolean;
+  rampId: RampId;
+  color: string;
+  // --- Streamline settings (preserved across mode switches) ---
+  streamDensity: number;
+  streamMaxLength: number;
+  streamStepSize: number;
+  streamDirection: StreamlineDirection;
+  streamShowArrows: boolean;
+  streamArrowSize: number;
+  streamArrowSpacing: number;
+  streamLineWidth: number;
+  streamColorByMagnitude: boolean;
+}
+
 export interface ContourPlotItem {
   id: string;
   kind: "contour";
   name: string;
   expression: string;
+  /** Whether to draw level curves f(x, y) = c (defaults to true). */
+  showContours?: boolean;
   levels: number;
   lineWidth: number;
   color: string;
   useColormap?: boolean;
   rampId?: RampId;
+  /** Whether to draw continuous heatmap fill (GPU mode; defaults to false). */
+  showHeatmap?: boolean;
+  heatmapColormap?: HeatmapColormap;
+  heatmapOpacity?: number;
+  /** Optional per-function gradient field overlay (quiver or RK4 streamlines). */
+  gradientField?: BivariateGradientFieldConfig;
+  /** Per-function differential calculus inspection points. */
+  inspectionPoints?: BivariateInspectionPoint[];
   visible: boolean;
 }
 

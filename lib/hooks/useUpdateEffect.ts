@@ -1,16 +1,24 @@
-import { type DependencyList, type EffectCallback, useEffect } from "react"
-
-import useIsFirstRender from "./useIsFirstRender"
+import {
+  type DependencyList,
+  type EffectCallback,
+  useEffect,
+  useRef,
+} from "react";
 
 export default function useUpdateEffect(
   effect: EffectCallback,
   deps?: DependencyList,
 ) {
-  const isFirst = useIsFirstRender()
+  const isFirstRef = useRef(true);
+  const effectRef = useRef(effect);
+  effectRef.current = effect;
 
   useEffect(() => {
-    if (!isFirst) {
-      return effect()
+    if (isFirstRef.current) {
+      isFirstRef.current = false;
+      return;
     }
-  }, [isFirst, effect, ...(deps ?? [])])
+    return effectRef.current();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
 }

@@ -71,7 +71,7 @@ export default function PlotDisplaySettingsSection({
                 onChange={(e) => onToggleMinorGrid(e.target.checked)}
                 className="accent-secondary"
               />
-              <span>GeoGebra subgrid</span>
+              <span>Subgrid</span>
             </label>
           )}
 

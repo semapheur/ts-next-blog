@@ -29,6 +29,12 @@ import {
   type ScalarEvaluator,
 } from "lib/graphing/mathEngine";
 import {
+  DEFAULT_BIVARIATE_GRADIENT_FIELD,
+  createGradientFieldEvaluators,
+  evaluateBivariateDiff,
+  formatDiffCompactReadout,
+} from "lib/graphing/bivariateCalculus";
+import {
   DEFAULT_QUIVER_SETTINGS,
   DEFAULT_STREAMLINE_SETTINGS,
   computeStreamlines,
@@ -90,7 +96,8 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 
 export type SvgCoordMode = "cartesian" | "polar";
 
-export type SvgInteractionMode = "pan" | "tangent" | "integral" | "extremum";
+export type SvgInteractionMode =
+  "pan" | "tangent" | "integral" | "extremum" | "inspect";
 
 export interface SvgContourPlotItem extends ContourPlotItem {
   useColormap: boolean;
@@ -129,6 +136,7 @@ export interface SvgSceneState {
   polarExtrema: ExtremumItem[];
   paramValues?: Record<string, number>;
   drawOrder?: string[];
+  selectedInspectionPoint?: { functionId: string; pointId: string } | null;
 }
 
 export interface SvgPlotCallbacks {
@@ -142,6 +150,16 @@ export interface SvgPlotCallbacks {
     existingId?: string,
   ) => void;
   onToggleExtremum?: (functionId: string) => void;
+  onAddInspectionPoint?: (functionId: string, x: number, y: number) => void;
+  onSelectInspectionPoint?: (
+    target: { functionId: string; pointId: string } | null,
+  ) => void;
+  onUpdateInspectionPoint?: (
+    functionId: string,
+    pointId: string,
+    x: number,
+    y: number,
+  ) => void;
 }
 
 export interface CompiledRealEntry {
@@ -217,10 +235,10 @@ function rgbCss(r: number, g: number, b: number, a = 1): string {
 }
 
 /**
- * Determine GeoGebra-style minor grid subdivisions inside a major step:
+ * Determine minor grid subdivisions inside a major step:
  * 1-series and 5-series divide into 5 sub-cells; 2-series divides into 4 sub-cells.
  */
-export function getGeoGebraSubdivisions(majorStep: number): number {
+export function getGridSubdivisions(majorStep: number): number {
   if (!Number.isFinite(majorStep) || majorStep <= 0) return 5;
   const exp = Math.floor(Math.log10(majorStep));
   const leading = majorStep / 10 ** exp;
@@ -1289,24 +1307,95 @@ export function computeSvgColormapLegends(
   const legends: SvgColormapLegendEntry[] = [];
 
   for (const entry of compiled.contours) {
-    if (!entry.item.visible || !entry.item.useColormap || !entry.fn) continue;
-    const sampled = sampleContourField(
-      entry.fn,
-      transform,
-      width,
-      height,
-      "interactive",
-    );
-    if (!sampled) continue;
-    legends.push({
-      id: entry.item.id,
-      name: entry.item.name,
-      kind: "contour",
-      codomainLabel: "f(x, y)",
-      rampId: entry.item.rampId,
-      min: sampled.min,
-      max: sampled.max,
-    });
+    if (!entry.item.visible || !entry.fn) continue;
+    if (entry.item.showContours !== false && entry.item.useColormap) {
+      const sampled = sampleContourField(
+        entry.fn,
+        transform,
+        width,
+        height,
+        "interactive",
+      );
+      if (sampled) {
+        legends.push({
+          id: entry.item.id,
+          name: entry.item.name,
+          kind: "contour",
+          codomainLabel: "f(x, y)",
+          rampId: entry.item.rampId,
+          min: sampled.min,
+          max: sampled.max,
+        });
+      }
+    }
+    const gf = entry.item.gradientField;
+    if (gf?.enabled) {
+      const { pFn, qFn } = createGradientFieldEvaluators(entry.fn);
+      const gfRampId = gf.rampId ?? "plasma";
+      if (gf.mode === "streamlines") {
+        const colorByMag =
+          gf.streamColorByMagnitude ??
+          DEFAULT_STREAMLINE_SETTINGS.streamColorByMagnitude;
+        if (colorByMag) {
+          const result = computeStreamlines(
+            pFn,
+            qFn,
+            transform,
+            width,
+            height,
+            {
+              density:
+                gf.streamDensity ?? DEFAULT_STREAMLINE_SETTINGS.streamDensity,
+              maxLengthPx:
+                gf.streamMaxLength ??
+                DEFAULT_STREAMLINE_SETTINGS.streamMaxLength,
+              stepSizePx:
+                gf.streamStepSize ?? DEFAULT_STREAMLINE_SETTINGS.streamStepSize,
+              direction:
+                gf.streamDirection ??
+                DEFAULT_STREAMLINE_SETTINGS.streamDirection,
+              showArrows: false,
+              arrowSize: 1,
+              arrowSpacingPx: 100,
+              lineWidth: 1.4,
+              colorByMagnitude: true,
+              rampId: gfRampId,
+            },
+          );
+          if (result) {
+            legends.push({
+              id: `${entry.item.id}:grad`,
+              name: `∇${entry.item.name}`,
+              kind: "quiver",
+              codomainLabel: "‖∇f‖",
+              rampId: gfRampId,
+              min: 0,
+              max: result.maxMag,
+            });
+          }
+        }
+      } else if (gf.colorByMagnitude ?? true) {
+        const sampled = sampleQuiverVectors(
+          pFn,
+          qFn,
+          transform,
+          width,
+          height,
+          gf.density ?? DEFAULT_QUIVER_SETTINGS.density,
+        );
+        if (sampled) {
+          legends.push({
+            id: `${entry.item.id}:grad`,
+            name: `∇${entry.item.name}`,
+            kind: "quiver",
+            codomainLabel: "‖∇f‖",
+            rampId: gfRampId,
+            min: 0,
+            max: sampled.maxMag,
+          });
+        }
+      }
+    }
   }
 
   for (const entry of compiled.quivers) {
@@ -1625,7 +1714,8 @@ interface ActiveDragHandle {
     | "integralA"
     | "integralB"
     | "polarIntegralA"
-    | "polarIntegralB";
+    | "polarIntegralB"
+    | "bivariateInspect";
   pointerId: number;
   startX: number;
   startY: number;
@@ -2148,7 +2238,12 @@ export class Svg2dPlot {
     }
     const mode = this.#state?.mode ?? "pan";
     if (mode === "pan") this.#svg.style.cursor = "grab";
-    else if (mode === "tangent" || mode === "integral" || mode === "extremum") {
+    else if (
+      mode === "tangent" ||
+      mode === "integral" ||
+      mode === "extremum" ||
+      mode === "inspect"
+    ) {
       this.#svg.style.cursor = "crosshair";
     }
   }
@@ -2290,6 +2385,12 @@ export class Svg2dPlot {
       // Check draggable handles first in any mode
       const handle = this.#hitTestHandle(pos.x, pos.y);
       if (handle) {
+        if (handle.kind === "bivariateInspect") {
+          this.#callbacks.onSelectInspectionPoint?.({
+            functionId: handle.functionId,
+            pointId: handle.itemId,
+          });
+        }
         event.preventDefault();
         this.#svg.setPointerCapture(event.pointerId);
         this.#activeDrag = {
@@ -2420,6 +2521,18 @@ export class Svg2dPlot {
             : Array.from(validIds)[0];
         if (!targetId) return;
         this.#callbacks.onToggleExtremum?.(targetId);
+        return;
+      }
+
+      if (this.#state.mode === "inspect") {
+        const target =
+          this.#compiled.contours.find((e) => e.item.visible && e.fn) ?? null;
+        if (!target) return;
+        this.#callbacks.onAddInspectionPoint?.(
+          target.item.id,
+          Number(world.x.toFixed(3)),
+          Number(world.y.toFixed(3)),
+        );
       }
     };
 
@@ -2523,6 +2636,19 @@ export class Svg2dPlot {
           }
           return;
         }
+        if (
+          this.#activeDrag.kind === "bivariateInspect" &&
+          this.#activeDrag.itemId &&
+          this.#activeDrag.functionId
+        ) {
+          this.#callbacks.onUpdateInspectionPoint?.(
+            this.#activeDrag.functionId,
+            this.#activeDrag.itemId,
+            Number(world.x.toFixed(4)),
+            Number(world.y.toFixed(4)),
+          );
+          return;
+        }
       }
 
       // Hover cursor feedback over draggable handles
@@ -2531,8 +2657,10 @@ export class Svg2dPlot {
           this.#updateCursor();
         } else {
           const handle = this.#hitTestHandle(pos.x, pos.y);
-          if (handle) this.#svg.style.cursor = "ew-resize";
-          else this.#updateCursor();
+          if (handle) {
+            this.#svg.style.cursor =
+              handle.kind === "bivariateInspect" ? "move" : "ew-resize";
+          } else this.#updateCursor();
         }
       }
 
@@ -2751,6 +2879,7 @@ export class Svg2dPlot {
     }
     this.#renderTangents();
     this.#renderCriticalPoints();
+    this.#renderBivariateInspectionPoints();
     this.#renderCrosshair();
     this.#renderAxisScaleIndicator();
   }
@@ -2773,8 +2902,8 @@ export class Svg2dPlot {
     const labelBg = rgbaCss(this.#palette.labelBg);
 
     if (this.#state.showMinorGrid) {
-      const subX = getGeoGebraSubdivisions(majorX);
-      const subY = getGeoGebraSubdivisions(majorY);
+      const subX = getGridSubdivisions(majorX);
+      const subY = getGridSubdivisions(majorY);
       const stepX = majorX / subX;
       const stepY = majorY / subY;
       const minorParts: string[] = [];
@@ -2920,7 +3049,7 @@ export class Svg2dPlot {
     if (!this.#state) return;
     const scaleAvg = Math.sqrt(this.#transform.scaleX * this.#transform.scaleY);
     const majorR = niceGridUnit(72 / scaleAvg);
-    const subDiv = getGeoGebraSubdivisions(majorR);
+    const subDiv = getGridSubdivisions(majorR);
     const minorR = majorR / subDiv;
     const origin = worldToScreen(0, 0, this.#transform);
 
@@ -3147,27 +3276,77 @@ export class Svg2dPlot {
     target: SVGGElement,
   ) {
     if (!entry.item.visible || !entry.fn) return;
-    const batches = buildColoredContourBatches(
-      entry.fn,
-      this.#transform,
-      this.#width,
-      this.#height,
-      entry.item.levels,
-      entry.item.lineWidth,
-      entry.item.color,
-      entry.item.useColormap,
-      entry.item.rampId,
-      this.#contourQuality,
-    );
-    for (const b of batches) {
-      addChildElement(target, "path", {
-        d: b.d,
-        fill: "none",
-        stroke: b.stroke,
-        "stroke-width": b.strokeWidth.toFixed(2),
-        "stroke-linecap": "round",
-        "stroke-linejoin": "round",
-      });
+    if (entry.item.showContours !== false) {
+      const batches = buildColoredContourBatches(
+        entry.fn,
+        this.#transform,
+        this.#width,
+        this.#height,
+        entry.item.levels,
+        entry.item.lineWidth,
+        entry.item.color,
+        entry.item.useColormap,
+        entry.item.rampId,
+        this.#contourQuality,
+      );
+      for (const b of batches) {
+        addChildElement(target, "path", {
+          d: b.d,
+          fill: "none",
+          stroke: b.stroke,
+          "stroke-width": b.strokeWidth.toFixed(2),
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        });
+      }
+    }
+    const gf = entry.item.gradientField;
+    if (gf?.enabled) {
+      const { pFn, qFn } = createGradientFieldEvaluators(entry.fn);
+      const merged = { ...DEFAULT_BIVARIATE_GRADIENT_FIELD, ...gf };
+      const synthItem: SvgQuiverFieldItem = {
+        id: `${entry.item.id}:grad`,
+        kind: "quiver",
+        name: `∇${entry.item.name}`,
+        pExpr: "",
+        qExpr: "",
+        mode: merged.mode,
+        density: merged.density,
+        scale: merged.scale,
+        normalize: merged.normalize,
+        headSize: merged.headSize,
+        colorByMagnitude: merged.colorByMagnitude,
+        rampId: merged.rampId,
+        color: merged.color,
+        visible: true,
+        streamDensity: merged.streamDensity,
+        streamMaxLength: merged.streamMaxLength,
+        streamStepSize: merged.streamStepSize,
+        streamDirection: merged.streamDirection,
+        streamShowArrows: merged.streamShowArrows,
+        streamArrowSize: merged.streamArrowSize,
+        streamArrowSpacing: merged.streamArrowSpacing,
+        streamLineWidth: merged.streamLineWidth,
+        streamColorByMagnitude: merged.streamColorByMagnitude,
+      };
+      const qBatches = buildColoredQuiverBatches(
+        pFn,
+        qFn,
+        this.#transform,
+        this.#width,
+        this.#height,
+        synthItem,
+      );
+      for (const b of qBatches) {
+        addChildElement(target, "path", {
+          d: b.d,
+          fill: "none",
+          stroke: b.stroke,
+          "stroke-width": b.strokeWidth.toFixed(2),
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        });
+      }
     }
   }
 
@@ -3719,6 +3898,125 @@ export class Svg2dPlot {
           labelBg,
           10.5,
           entry.item.color,
+        );
+      }
+    }
+  }
+
+  #renderBivariateInspectionPoints() {
+    if (!this.#state || !this.#compiled) return;
+    const labelBg = rgbaCss(this.#palette.labelBg);
+    const labelColor = rgbaCss(this.#palette.labelText);
+    const sel = this.#state.selectedInspectionPoint;
+
+    for (const entry of this.#compiled.contours) {
+      if (!entry.item.visible || !entry.fn) continue;
+      const pts = entry.item.inspectionPoints;
+      if (!pts || pts.length === 0) continue;
+
+      for (const pt of pts) {
+        if (!pt.visible) continue;
+        const s = worldToScreen(pt.x, pt.y, this.#transform);
+        if (
+          s.x < -36 ||
+          s.x > this.#width + 36 ||
+          s.y < -36 ||
+          s.y > this.#height + 36
+        ) {
+          continue;
+        }
+        const isSel =
+          sel?.functionId === entry.item.id && sel?.pointId === pt.id;
+        const res = evaluateBivariateDiff(entry.fn, pt.x, pt.y);
+
+        if (
+          res.valid &&
+          res.fx !== null &&
+          res.fy !== null &&
+          res.gradNorm !== null &&
+          res.gradNorm > 1e-6
+        ) {
+          const dx = res.fx * this.#transform.scaleX;
+          const dy = -res.fy * this.#transform.scaleY;
+          const screenMag = Math.hypot(dx, dy);
+          if (screenMag > 1e-9) {
+            const ux = dx / screenMag;
+            const uy = dy / screenMag;
+            const len = Math.min(
+              72,
+              Math.max(24, 18 + 20 * Math.log1p(res.gradNorm)),
+            );
+            const tx = s.x + ux * len;
+            const ty = s.y + uy * len;
+            const headLen = 9;
+            const headHalf = 4.2;
+            const px = -uy;
+            const py = ux;
+            const dArrow =
+              `M${s.x.toFixed(1)},${s.y.toFixed(1)}L${tx.toFixed(1)},${ty.toFixed(1)}` +
+              `M${(tx - ux * headLen + px * headHalf).toFixed(1)},${(ty - uy * headLen + py * headHalf).toFixed(1)}` +
+              `L${tx.toFixed(1)},${ty.toFixed(1)}` +
+              `L${(tx - ux * headLen - px * headHalf).toFixed(1)},${(ty - uy * headLen - py * headHalf).toFixed(1)}`;
+            addChildElement(this.#handleGroup, "path", {
+              d: dArrow,
+              fill: "none",
+              stroke: "rgba(255,255,255,0.88)",
+              "stroke-width": "4.6",
+              "stroke-linecap": "round",
+              "stroke-linejoin": "round",
+            });
+            addChildElement(this.#handleGroup, "path", {
+              d: dArrow,
+              fill: "none",
+              stroke: pt.color,
+              "stroke-width": "2.4",
+              "stroke-linecap": "round",
+              "stroke-linejoin": "round",
+            });
+          }
+        }
+
+        if (isSel) {
+          addChildElement(this.#handleGroup, "circle", {
+            cx: s.x.toFixed(1),
+            cy: s.y.toFixed(1),
+            r: "9.5",
+            fill: pt.color,
+            "fill-opacity": "0.18",
+            stroke: pt.color,
+            "stroke-width": "1.6",
+          });
+        }
+        addChildElement(this.#handleGroup, "circle", {
+          cx: s.x.toFixed(1),
+          cy: s.y.toFixed(1),
+          r: "5.8",
+          fill: pt.color,
+          stroke: "#ffffff",
+          "stroke-width": "2",
+        });
+
+        this.#handleTargets.push({
+          kind: "bivariateInspect",
+          itemId: pt.id,
+          functionId: entry.item.id,
+          sx: s.x,
+          sy: s.y,
+          radius: 15,
+        });
+
+        const readout = formatDiffCompactReadout(pt.label, res);
+        drawCallout(
+          this.#handleGroup,
+          readout,
+          s.x + 10,
+          s.y - 10,
+          s.x > this.#width - 170 ? "right" : "left",
+          s.y < 36 ? "top" : "bottom",
+          labelColor,
+          labelBg,
+          10.5,
+          pt.color,
         );
       }
     }

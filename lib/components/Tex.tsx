@@ -34,13 +34,21 @@ export default function Tex({
         throwOnError: !!renderError,
       });
 
-      setState({ innerHtml });
+      setState((prev) =>
+        "innerHtml" in prev && prev.innerHtml === innerHtml
+          ? prev
+          : { innerHtml },
+      );
     } catch (e) {
       if (e instanceof KaTeX.ParseError || e instanceof TypeError) {
         if (renderError) {
           setState({ errorElement: renderError(e) });
         } else {
-          setState({ innerHtml: e.message });
+          setState((prev) =>
+            "innerHtml" in prev && prev.innerHtml === e.message
+              ? prev
+              : { innerHtml: e.message },
+          );
         }
       } else {
         throw e;

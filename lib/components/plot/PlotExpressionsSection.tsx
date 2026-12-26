@@ -16,8 +16,15 @@ import {
   DEFAULT_QUIVER_SETTINGS,
   DEFAULT_STREAMLINE_SETTINGS,
 } from "lib/graphing/streamlines";
+import {
+  DEFAULT_BIVARIATE_GRADIENT_FIELD,
+  formatDiffNum,
+  type BivariateDiffResult,
+} from "lib/graphing/bivariateCalculus";
 import type {
   AngleUnit,
+  BivariateGradientFieldConfig,
+  BivariateInspectionPoint,
   PolarVisualizationItem,
   StreamlineDirection,
   VectorFieldMode,
@@ -99,6 +106,18 @@ interface PlotExpressionsSectionProps {
   supportsColormapRamps?: boolean;
   legendById?: Map<string, CodomainLegendMeta>;
   params?: ParameterStoreController;
+  inspectionResults?: Map<string, BivariateDiffResult>;
+  selectedInspectionPoint?: { functionId: string; pointId: string } | null;
+  onSelectInspectionPoint?: (
+    target: { functionId: string; pointId: string } | null,
+  ) => void;
+  onAddInspectionPoint?: (functionId: string) => void;
+  onUpdateInspectionPoint?: (
+    functionId: string,
+    pointId: string,
+    patch: Partial<BivariateInspectionPoint>,
+  ) => void;
+  onRemoveInspectionPoint?: (functionId: string, pointId: string) => void;
 }
 
 interface SharedRowActions {
@@ -565,31 +584,308 @@ function ParametricRow({
   );
 }
 
-function ContourRow({
+interface VectorFieldControlsProps {
+  name: string;
+  mode: VectorFieldMode;
+  density: number;
+  scale: number;
+  normalize: boolean;
+  headSize: number;
+  colorByMagnitude: boolean;
+  rampId: RampId;
+  color?: string;
+  showUniformColorPicker?: boolean;
+  streamDensity: number;
+  streamMaxLength: number;
+  streamStepSize: number;
+  streamDirection: StreamlineDirection;
+  streamShowArrows: boolean;
+  streamArrowSize: number;
+  streamArrowSpacing: number;
+  streamLineWidth: number;
+  streamColorByMagnitude: boolean;
+  supportsColormapRamps: boolean;
+  onChange: (patch: Partial<BivariateGradientFieldConfig>) => void;
+}
+
+function VectorFieldControls({
+  name,
+  mode,
+  density,
+  scale,
+  normalize,
+  headSize,
+  colorByMagnitude,
+  rampId,
+  color,
+  showUniformColorPicker = false,
+  streamDensity,
+  streamMaxLength,
+  streamStepSize,
+  streamDirection,
+  streamShowArrows,
+  streamArrowSize,
+  streamArrowSpacing,
+  streamLineWidth,
+  streamColorByMagnitude,
+  supportsColormapRamps,
+  onChange,
+}: VectorFieldControlsProps) {
+  const isStream = mode === "streamlines";
+  const activeColorByMag = isStream ? streamColorByMagnitude : colorByMagnitude;
+
+  return (
+    <div className="flex flex-col gap-2">
+      <PlotSegmented<VectorFieldMode>
+        size="xs"
+        ariaLabel={`Visualization mode for ${name}`}
+        value={mode}
+        onChange={(nextMode) => onChange({ mode: nextMode })}
+        options={[
+          { value: "quiver", label: "Quiver" },
+          { value: "streamlines", label: "Streamlines" },
+        ]}
+      />
+
+      {!isStream ? (
+        <>
+          <CheckboxControl
+            label="Normalize vector lengths"
+            checked={normalize}
+            onChange={(checked) => onChange({ normalize: checked })}
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <SliderControl
+              label="Density"
+              valueText={`${density}`}
+              min={4}
+              max={32}
+              step={1}
+              value={density}
+              defaultValue={DEFAULT_QUIVER_SETTINGS.density}
+              onChange={(nextDensity) => onChange({ density: nextDensity })}
+            />
+            <SliderControl
+              label="Arrow length"
+              valueText={`${scale.toFixed(2)}×`}
+              min={0.3}
+              max={1.8}
+              step={0.05}
+              value={scale}
+              defaultValue={DEFAULT_QUIVER_SETTINGS.scale}
+              onChange={(nextScale) => onChange({ scale: nextScale })}
+            />
+          </div>
+          <SliderControl
+            label="Arrowhead size"
+            valueText={`${headSize.toFixed(2)}×`}
+            min={0.3}
+            max={2.2}
+            step={0.05}
+            value={headSize}
+            defaultValue={DEFAULT_QUIVER_SETTINGS.headSize}
+            onChange={(nextHeadSize) => onChange({ headSize: nextHeadSize })}
+          />
+          <CheckboxControl
+            label="Color arrows by magnitude"
+            checked={colorByMagnitude}
+            onChange={(checked) => onChange({ colorByMagnitude: checked })}
+          />
+        </>
+      ) : (
+        <>
+          <div className="flex flex-col gap-1">
+            <span className="text-[10.5px] text-text/65">
+              Integration direction
+            </span>
+            <PlotSegmented<StreamlineDirection>
+              size="xs"
+              ariaLabel={`Streamline integration direction for ${name}`}
+              value={streamDirection}
+              onChange={(nextDir) => onChange({ streamDirection: nextDir })}
+              options={[
+                { value: "forward", label: "Forward" },
+                { value: "backward", label: "Backward" },
+                { value: "both", label: "Both" },
+              ]}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <SliderControl
+              label="Density"
+              valueText={`${streamDensity}`}
+              min={4}
+              max={22}
+              step={1}
+              value={streamDensity}
+              defaultValue={DEFAULT_STREAMLINE_SETTINGS.streamDensity}
+              onChange={(nextDensity) =>
+                onChange({ streamDensity: nextDensity })
+              }
+            />
+            <SliderControl
+              label="Max length"
+              valueText={`${Math.round(streamMaxLength)} px`}
+              min={60}
+              max={720}
+              step={20}
+              value={streamMaxLength}
+              defaultValue={DEFAULT_STREAMLINE_SETTINGS.streamMaxLength}
+              onChange={(nextLen) => onChange({ streamMaxLength: nextLen })}
+            />
+            <SliderControl
+              label="Step size"
+              valueText={`${streamStepSize.toFixed(1)} px`}
+              min={2}
+              max={16}
+              step={0.5}
+              value={streamStepSize}
+              defaultValue={DEFAULT_STREAMLINE_SETTINGS.streamStepSize}
+              onChange={(nextStep) => onChange({ streamStepSize: nextStep })}
+            />
+            <SliderControl
+              label="Line width"
+              valueText={`${streamLineWidth.toFixed(1)} px`}
+              min={0.6}
+              max={4.0}
+              step={0.1}
+              value={streamLineWidth}
+              defaultValue={DEFAULT_STREAMLINE_SETTINGS.streamLineWidth}
+              onChange={(nextWidth) => onChange({ streamLineWidth: nextWidth })}
+            />
+          </div>
+
+          <CheckboxControl
+            label="Show flow arrowheads"
+            checked={streamShowArrows}
+            onChange={(checked) => onChange({ streamShowArrows: checked })}
+          />
+
+          {streamShowArrows && (
+            <div className="grid grid-cols-2 gap-2 pl-2 border-l border-text/12 dark:border-white/12">
+              <SliderControl
+                label="Arrow size"
+                valueText={`${streamArrowSize.toFixed(2)}×`}
+                min={0.4}
+                max={2.2}
+                step={0.05}
+                value={streamArrowSize}
+                defaultValue={DEFAULT_STREAMLINE_SETTINGS.streamArrowSize}
+                onChange={(nextSize) => onChange({ streamArrowSize: nextSize })}
+              />
+              <SliderControl
+                label="Spacing"
+                valueText={`${Math.round(streamArrowSpacing)} px`}
+                min={40}
+                max={220}
+                step={5}
+                value={streamArrowSpacing}
+                defaultValue={DEFAULT_STREAMLINE_SETTINGS.streamArrowSpacing}
+                onChange={(nextSpacing) =>
+                  onChange({ streamArrowSpacing: nextSpacing })
+                }
+              />
+            </div>
+          )}
+
+          <CheckboxControl
+            label="Color streamlines by magnitude"
+            checked={streamColorByMagnitude}
+            onChange={(checked) =>
+              onChange({ streamColorByMagnitude: checked })
+            }
+          />
+        </>
+      )}
+
+      {supportsColormapRamps && activeColorByMag ? (
+        <RampSelect
+          label="Magnitude ramp"
+          value={rampId}
+          onChange={(nextRampId: RampId) => onChange({ rampId: nextRampId })}
+        />
+      ) : (
+        showUniformColorPicker &&
+        color && (
+          <div className="flex items-center justify-between text-[11px] text-text/75">
+            <span>Field color</span>
+            <PlotColorSwatch
+              color={color}
+              label={`Color for ${name} field`}
+              onChange={(nextColor) => onChange({ color: nextColor })}
+            />
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
+function BivariateFunctionRow({
   item,
   compiled,
   legend,
+  supportsHeatmap,
   supportsColormapRamps,
   actions,
+  inspectionResults,
+  selectedInspectionPoint,
+  onSelectInspectionPoint,
+  onAddInspectionPoint,
+  onUpdateInspectionPoint,
+  onRemoveInspectionPoint,
 }: {
   item: Extract<Plot2dExprItem, { kind: "contour" }>;
   compiled?: CompiledExprEntry;
   legend?: CodomainLegendMeta;
+  supportsHeatmap: boolean;
   supportsColormapRamps: boolean;
   actions: SharedRowActions;
+  inspectionResults?: Map<string, BivariateDiffResult>;
+  selectedInspectionPoint?: { functionId: string; pointId: string } | null;
+  onSelectInspectionPoint?: (
+    target: { functionId: string; pointId: string } | null,
+  ) => void;
+  onAddInspectionPoint?: (functionId: string) => void;
+  onUpdateInspectionPoint?: (
+    functionId: string,
+    pointId: string,
+    patch: Partial<BivariateInspectionPoint>,
+  ) => void;
+  onRemoveInspectionPoint?: (functionId: string, pointId: string) => void;
 }) {
+  const showContours = item.showContours !== false;
+  const showHeatmap = supportsHeatmap && Boolean(item.showHeatmap);
+  const heatmapColormap = item.heatmapColormap ?? item.rampId ?? "viridis";
+  const heatmapRampId: RampId =
+    heatmapColormap === "grayscale"
+      ? "greys"
+      : (getRampDef(heatmapColormap).id as RampId);
+  const heatmapOpacity = item.heatmapOpacity ?? 0.6;
   const useColormap = Boolean(item.useColormap);
-  const rampId: RampId = item.rampId ?? "viridis";
+  const rampId: RampId = item.rampId ?? heatmapRampId;
+  const gf: BivariateGradientFieldConfig = {
+    ...DEFAULT_BIVARIATE_GRADIENT_FIELD,
+    ...(item.gradientField ?? {}),
+  };
+  const inspectionPoints = item.inspectionPoints ?? [];
+
   const rowParams = actions.params
     ? extractParametersFromExpression(item.expression, "scalar2d")
     : [];
+
+  const showRampBar =
+    supportsColormapRamps &&
+    ((showHeatmap && heatmapRampId) || (showContours && useColormap));
+  const previewRampId = showHeatmap ? heatmapRampId : rampId;
 
   return (
     <ExpressionRowShell
       name={item.name}
       color={item.color}
       visible={item.visible}
-      title={`Contour ${item.name}`}
+      title={`Function f(x,y) ${item.name}`}
       expand={{}}
       actions={actions}
       error={compiled?.error}
@@ -599,64 +895,379 @@ function ContourRow({
         <TexPreview math={`f(x,y) = ${compiled.tex}`} />
       )}
 
-      {supportsColormapRamps && useColormap && (
-        <RampPreviewBar rampId={rampId} legend={legend} />
-      )}
+      {showRampBar && <RampPreviewBar rampId={previewRampId} legend={legend} />}
 
       {actions.open && (
-        <div className="flex flex-col gap-2 pl-6">
+        <div className="flex flex-col gap-2.5 pl-6">
           <LabeledExpressionRow
             prefix="f="
             mode={actions.inputMode}
-            ariaLabel={`Contour scalar field for ${item.name}`}
-            keyboardLabel={`Contour ${item.name}`}
+            ariaLabel={`Two-variable function f(x,y) for ${item.name}`}
+            keyboardLabel={`Function f(x,y) ${item.name}`}
             value={item.expression}
             onChange={(expression) => actions.onUpdate({ expression })}
             hasError={Boolean(compiled?.error)}
           />
-          <div className="grid grid-cols-2 gap-2">
-            <SliderControl
-              label="Levels"
-              valueText={`${item.levels}`}
-              min={2}
-              max={24}
-              step={1}
-              value={item.levels}
-              defaultValue={10}
-              onChange={(levels) => actions.onUpdate({ levels })}
+
+          {/* Visualization layers */}
+          <div className="flex flex-col gap-1.5 pt-1 border-t border-text/10 dark:border-white/10">
+            <span className="text-[10px] uppercase tracking-wider text-text/55">
+              Layers
+            </span>
+
+            <CheckboxControl
+              label="Contour lines f(x,y) = c"
+              checked={showContours}
+              onChange={(checked) =>
+                actions.onUpdate({ showContours: checked })
+              }
             />
-            <SliderControl
-              label="Line width"
-              valueText={`${item.lineWidth.toFixed(1)} px`}
-              min={0.6}
-              max={5}
-              step={0.1}
-              value={item.lineWidth}
-              defaultValue={1.5}
-              onChange={(lineWidth) => actions.onUpdate({ lineWidth })}
-            />
+            {showContours && (
+              <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
+                <div className="grid grid-cols-2 gap-2">
+                  <SliderControl
+                    label="Levels"
+                    valueText={`${item.levels}`}
+                    min={2}
+                    max={24}
+                    step={1}
+                    value={item.levels}
+                    defaultValue={10}
+                    onChange={(levels) => actions.onUpdate({ levels })}
+                  />
+                  <SliderControl
+                    label="Line width"
+                    valueText={`${item.lineWidth.toFixed(1)} px`}
+                    min={0.6}
+                    max={5}
+                    step={0.1}
+                    value={item.lineWidth}
+                    defaultValue={1.5}
+                    onChange={(lineWidth) => actions.onUpdate({ lineWidth })}
+                  />
+                </div>
+                {supportsColormapRamps && (
+                  <>
+                    <CheckboxControl
+                      label={
+                        showHeatmap
+                          ? "Match heatmap color ramp"
+                          : "Use colormap ramp"
+                      }
+                      checked={useColormap}
+                      onChange={(checked) =>
+                        actions.onUpdate({
+                          useColormap: checked,
+                          rampId:
+                            checked && showHeatmap ? heatmapRampId : rampId,
+                        })
+                      }
+                    />
+                    {useColormap && !showHeatmap && (
+                      <RampSelect
+                        label="Contour ramp"
+                        value={rampId}
+                        onChange={(nextRampId: RampId) =>
+                          actions.onUpdate({ rampId: nextRampId })
+                        }
+                      />
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {supportsHeatmap && (
+              <>
+                <CheckboxControl
+                  label="Heatmap"
+                  checked={showHeatmap}
+                  onChange={(checked) => {
+                    const patch: Record<string, unknown> = {
+                      showHeatmap: checked,
+                      heatmapColormap: heatmapRampId,
+                      heatmapOpacity,
+                    };
+                    if (checked) {
+                      // Default contours to matching the heatmap color ramp when both are enabled
+                      patch.useColormap = true;
+                      patch.rampId = heatmapRampId;
+                    }
+                    actions.onUpdate(patch);
+                  }}
+                />
+                {showHeatmap && (
+                  <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
+                    <RampSelect
+                      label="Colormap"
+                      value={heatmapRampId}
+                      onChange={(nextRamp: RampId) => {
+                        const patch: Record<string, unknown> = {
+                          heatmapColormap: nextRamp,
+                        };
+                        if (useColormap && rampId === heatmapRampId) {
+                          patch.rampId = nextRamp;
+                        }
+                        actions.onUpdate(patch);
+                      }}
+                    />
+                    <SliderControl
+                      label="Opacity"
+                      valueText={`${Math.round(heatmapOpacity * 100)}%`}
+                      min={0.1}
+                      max={1}
+                      step={0.05}
+                      value={heatmapOpacity}
+                      defaultValue={0.6}
+                      onChange={(opacity) =>
+                        actions.onUpdate({ heatmapOpacity: opacity })
+                      }
+                    />
+                  </div>
+                )}
+              </>
+            )}
           </div>
 
-          {supportsColormapRamps && (
-            <>
-              <CheckboxControl
-                label="Use colormap ramp"
-                checked={useColormap}
-                onChange={(checked) =>
-                  actions.onUpdate({ useColormap: checked, rampId })
-                }
-              />
-              {useColormap && (
-                <RampSelect
-                  label="Contour ramp"
-                  value={rampId}
-                  onChange={(nextRampId: RampId) =>
-                    actions.onUpdate({ rampId: nextRampId })
+          {/* Gradient Field Overlay */}
+          <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
+            <CheckboxControl
+              label="Gradient field ∇f(x,y)"
+              checked={gf.enabled}
+              onChange={(enabled) =>
+                actions.onUpdate({ gradientField: { ...gf, enabled } })
+              }
+            />
+            {gf.enabled && (
+              <div className="pl-2 border-l border-text/12 dark:border-white/12">
+                <VectorFieldControls
+                  name={`∇${item.name}`}
+                  mode={gf.mode}
+                  density={gf.density}
+                  scale={gf.scale}
+                  normalize={gf.normalize}
+                  headSize={gf.headSize}
+                  colorByMagnitude={gf.colorByMagnitude}
+                  rampId={gf.rampId}
+                  color={gf.color}
+                  showUniformColorPicker={true}
+                  streamDensity={gf.streamDensity}
+                  streamMaxLength={gf.streamMaxLength}
+                  streamStepSize={gf.streamStepSize}
+                  streamDirection={gf.streamDirection}
+                  streamShowArrows={gf.streamShowArrows}
+                  streamArrowSize={gf.streamArrowSize}
+                  streamArrowSpacing={gf.streamArrowSpacing}
+                  streamLineWidth={gf.streamLineWidth}
+                  streamColorByMagnitude={gf.streamColorByMagnitude}
+                  supportsColormapRamps={supportsColormapRamps}
+                  onChange={(patch) =>
+                    actions.onUpdate({ gradientField: { ...gf, ...patch } })
                   }
                 />
+              </div>
+            )}
+          </div>
+
+          {/* Differential Calculus Inspection */}
+          <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] uppercase tracking-wider text-text/55">
+                Inspection points ({inspectionPoints.length})
+              </span>
+              {onAddInspectionPoint && (
+                <button
+                  type="button"
+                  onClick={() => onAddInspectionPoint(item.id)}
+                  className="rounded-sm border border-text/20 dark:border-white/20 px-1.5 py-0.5 text-[10.5px] font-medium text-text/85 hover:bg-text/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  + Add point
+                </button>
               )}
-            </>
-          )}
+            </div>
+
+            {inspectionPoints.length === 0 ? (
+              <p className="text-[10.5px] text-text/55 leading-snug">
+                Use Inspect mode on the canvas or + Add point to evaluate f, ∇f,
+                Hessian, and ∇²f.
+              </p>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {inspectionPoints.map((pt) => {
+                  const isSel =
+                    selectedInspectionPoint?.functionId === item.id &&
+                    selectedInspectionPoint?.pointId === pt.id;
+                  const res = inspectionResults?.get(`${item.id}:${pt.id}`);
+
+                  return (
+                    <div
+                      key={pt.id}
+                      className={`rounded-sm border px-2 py-1.5 transition-colors ${
+                        isSel
+                          ? "border-secondary/60 bg-secondary/[0.04] dark:border-indigo-400/50 dark:bg-indigo-500/10"
+                          : "border-text/12 dark:border-white/12"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <PlotColorSwatch
+                            color={pt.color}
+                            label={`Color for ${pt.label}`}
+                            onChange={(color) =>
+                              onUpdateInspectionPoint?.(item.id, pt.id, {
+                                color,
+                              })
+                            }
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSelectInspectionPoint?.(
+                                isSel
+                                  ? null
+                                  : { functionId: item.id, pointId: pt.id },
+                              )
+                            }
+                            className="flex min-w-0 items-center gap-1.5 text-left cursor-pointer"
+                          >
+                            <span className="text-[11.5px] font-semibold text-text/90">
+                              {pt.label}
+                            </span>
+                            <span className="truncate font-mono text-[10px] tabular-nums text-text/55">
+                              ({pt.x.toFixed(2)}, {pt.y.toFixed(2)})
+                            </span>
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <PlotExpandButton
+                            expanded={isSel}
+                            onToggle={() =>
+                              onSelectInspectionPoint?.(
+                                isSel
+                                  ? null
+                                  : { functionId: item.id, pointId: pt.id },
+                              )
+                            }
+                          />
+                          <PlotVisibilityButton
+                            visible={pt.visible}
+                            label={`Toggle ${pt.label} visibility`}
+                            onToggle={() =>
+                              onUpdateInspectionPoint?.(item.id, pt.id, {
+                                visible: !pt.visible,
+                              })
+                            }
+                          />
+                          <PlotRemoveButton
+                            onClick={() =>
+                              onRemoveInspectionPoint?.(item.id, pt.id)
+                            }
+                            label={`Remove ${pt.label}`}
+                          />
+                        </div>
+                      </div>
+
+                      {isSel && (
+                        <div className="mt-2 pt-2 border-t border-text/10 dark:border-white/10 flex flex-col gap-2">
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <PlotNumField
+                              label="x"
+                              value={Number(pt.x.toFixed(4))}
+                              step={0.1}
+                              onChange={(x) =>
+                                onUpdateInspectionPoint?.(item.id, pt.id, { x })
+                              }
+                            />
+                            <PlotNumField
+                              label="y"
+                              value={Number(pt.y.toFixed(4))}
+                              step={0.1}
+                              onChange={(y) =>
+                                onUpdateInspectionPoint?.(item.id, pt.id, { y })
+                              }
+                            />
+                          </div>
+
+                          {res?.valid ? (
+                            <div className="space-y-1 text-[10.5px] font-mono tabular-nums pt-1 border-t border-text/10 dark:border-white/10">
+                              <div className="flex justify-between gap-2">
+                                <span className="text-text/55">f(x, y)</span>
+                                <span className="text-text/95">
+                                  {formatDiffNum(res.value, 4)}
+                                </span>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <span className="text-text/55">∂f/∂x</span>
+                                <span>{formatDiffNum(res.fx, 4)}</span>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <span className="text-text/55">∂f/∂y</span>
+                                <span>{formatDiffNum(res.fy, 4)}</span>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <span className="text-text/55">∇f</span>
+                                <span>
+                                  ({formatDiffNum(res.fx, 3)},{" "}
+                                  {formatDiffNum(res.fy, 3)})
+                                </span>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <span className="text-text/55">‖∇f‖</span>
+                                <span>{formatDiffNum(res.gradNorm, 4)}</span>
+                              </div>
+
+                              <div className="pt-1 border-t border-text/10 dark:border-white/10 flex flex-col gap-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-text/55">
+                                    Hessian H
+                                  </span>
+                                  {res.classification && (
+                                    <span
+                                      className={`text-[10px] font-sans font-medium ${
+                                        res.classification === "min"
+                                          ? "text-sky-700 dark:text-sky-300"
+                                          : res.classification === "max"
+                                            ? "text-emerald-700 dark:text-emerald-300"
+                                            : res.classification === "saddle"
+                                              ? "text-amber-700 dark:text-amber-300"
+                                              : "text-text/55"
+                                      }`}
+                                    >
+                                      {res.classification}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 rounded-sm bg-text/[0.03] dark:bg-white/[0.04] px-2 py-1 text-center">
+                                  <span>{formatDiffNum(res.fxx, 3)}</span>
+                                  <span>{formatDiffNum(res.fxy, 3)}</span>
+                                  <span>{formatDiffNum(res.fxy, 3)}</span>
+                                  <span>{formatDiffNum(res.fyy, 3)}</span>
+                                </div>
+                                <div className="flex justify-between gap-2">
+                                  <span className="text-text/55">det(H)</span>
+                                  <span>
+                                    {formatDiffNum(res.hessianDet, 4)}
+                                  </span>
+                                </div>
+                                <div className="flex justify-between gap-2">
+                                  <span className="text-text/55">∇²f</span>
+                                  <span>{formatDiffNum(res.laplacian, 4)}</span>
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="text-[10.5px] text-amber-700 dark:text-amber-300">
+                              {res?.note ?? "Undefined at this point"}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </ExpressionRowShell>
@@ -679,24 +1290,6 @@ function VectorFieldRow({
   const vfMode: VectorFieldMode = item.mode ?? "quiver";
   const isStream = vfMode === "streamlines";
   const rampId: RampId = item.rampId ?? "plasma";
-  const normalize = item.normalize ?? DEFAULT_QUIVER_SETTINGS.normalize;
-  const headSize = item.headSize ?? DEFAULT_QUIVER_SETTINGS.headSize;
-  const streamDensity =
-    item.streamDensity ?? DEFAULT_STREAMLINE_SETTINGS.streamDensity;
-  const streamMaxLength =
-    item.streamMaxLength ?? DEFAULT_STREAMLINE_SETTINGS.streamMaxLength;
-  const streamStepSize =
-    item.streamStepSize ?? DEFAULT_STREAMLINE_SETTINGS.streamStepSize;
-  const streamDirection: StreamlineDirection =
-    item.streamDirection ?? DEFAULT_STREAMLINE_SETTINGS.streamDirection;
-  const streamShowArrows =
-    item.streamShowArrows ?? DEFAULT_STREAMLINE_SETTINGS.streamShowArrows;
-  const streamArrowSize =
-    item.streamArrowSize ?? DEFAULT_STREAMLINE_SETTINGS.streamArrowSize;
-  const streamArrowSpacing =
-    item.streamArrowSpacing ?? DEFAULT_STREAMLINE_SETTINGS.streamArrowSpacing;
-  const streamLineWidth =
-    item.streamLineWidth ?? DEFAULT_STREAMLINE_SETTINGS.streamLineWidth;
   const streamColorByMagnitude =
     item.streamColorByMagnitude ??
     DEFAULT_STREAMLINE_SETTINGS.streamColorByMagnitude;
@@ -736,17 +1329,6 @@ function VectorFieldRow({
 
       {actions.open && (
         <div className="flex flex-col gap-2 pl-6">
-          <PlotSegmented<VectorFieldMode>
-            size="xs"
-            ariaLabel={`Visualization mode for ${item.name}`}
-            value={vfMode}
-            onChange={(mode) => actions.onUpdate({ mode })}
-            options={[
-              { value: "quiver", label: "Quiver" },
-              { value: "streamlines", label: "Streamlines" },
-            ]}
-          />
-
           <div className="flex flex-col gap-1.5">
             <LabeledExpressionRow
               prefix="P="
@@ -768,194 +1350,49 @@ function VectorFieldRow({
             />
           </div>
 
-          {!isStream ? (
-            <>
-              <CheckboxControl
-                label="Normalize vector lengths"
-                checked={normalize}
-                onChange={(checked) => actions.onUpdate({ normalize: checked })}
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <SliderControl
-                  label="Density"
-                  valueText={`${item.density}`}
-                  min={4}
-                  max={32}
-                  step={1}
-                  value={item.density}
-                  defaultValue={DEFAULT_QUIVER_SETTINGS.density}
-                  onChange={(density) => actions.onUpdate({ density })}
-                />
-                <SliderControl
-                  label="Arrow length"
-                  valueText={`${item.scale.toFixed(2)}×`}
-                  min={0.3}
-                  max={1.8}
-                  step={0.05}
-                  value={item.scale}
-                  defaultValue={DEFAULT_QUIVER_SETTINGS.scale}
-                  onChange={(scale) => actions.onUpdate({ scale })}
-                />
-              </div>
-              <SliderControl
-                label="Arrowhead size"
-                valueText={`${headSize.toFixed(2)}×`}
-                min={0.3}
-                max={2.2}
-                step={0.05}
-                value={headSize}
-                defaultValue={DEFAULT_QUIVER_SETTINGS.headSize}
-                onChange={(nextHeadSize) =>
-                  actions.onUpdate({ headSize: nextHeadSize })
-                }
-              />
-              <CheckboxControl
-                label="Color arrows by magnitude"
-                checked={item.colorByMagnitude}
-                onChange={(checked) =>
-                  actions.onUpdate({ colorByMagnitude: checked })
-                }
-              />
-              {supportsColormapRamps && item.colorByMagnitude && (
-                <RampSelect
-                  label="Magnitude ramp"
-                  value={rampId}
-                  onChange={(nextRampId: RampId) =>
-                    actions.onUpdate({ rampId: nextRampId })
-                  }
-                />
-              )}
-            </>
-          ) : (
-            <>
-              <div className="flex flex-col gap-1">
-                <span className="text-[10.5px] text-text/65">
-                  Integration direction
-                </span>
-                <PlotSegmented<StreamlineDirection>
-                  size="xs"
-                  ariaLabel={`Streamline integration direction for ${item.name}`}
-                  value={streamDirection}
-                  onChange={(nextDir) =>
-                    actions.onUpdate({ streamDirection: nextDir })
-                  }
-                  options={[
-                    { value: "forward", label: "Forward" },
-                    { value: "backward", label: "Backward" },
-                    { value: "both", label: "Both" },
-                  ]}
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <SliderControl
-                  label="Density"
-                  valueText={`${streamDensity}`}
-                  min={4}
-                  max={22}
-                  step={1}
-                  value={streamDensity}
-                  defaultValue={DEFAULT_STREAMLINE_SETTINGS.streamDensity}
-                  onChange={(nextDensity) =>
-                    actions.onUpdate({ streamDensity: nextDensity })
-                  }
-                />
-                <SliderControl
-                  label="Max length"
-                  valueText={`${Math.round(streamMaxLength)} px`}
-                  min={60}
-                  max={720}
-                  step={20}
-                  value={streamMaxLength}
-                  defaultValue={DEFAULT_STREAMLINE_SETTINGS.streamMaxLength}
-                  onChange={(nextLen) =>
-                    actions.onUpdate({ streamMaxLength: nextLen })
-                  }
-                />
-                <SliderControl
-                  label="Step size"
-                  valueText={`${streamStepSize.toFixed(1)} px`}
-                  min={2}
-                  max={16}
-                  step={0.5}
-                  value={streamStepSize}
-                  defaultValue={DEFAULT_STREAMLINE_SETTINGS.streamStepSize}
-                  onChange={(nextStep) =>
-                    actions.onUpdate({ streamStepSize: nextStep })
-                  }
-                />
-                <SliderControl
-                  label="Line width"
-                  valueText={`${streamLineWidth.toFixed(1)} px`}
-                  min={0.6}
-                  max={4.0}
-                  step={0.1}
-                  value={streamLineWidth}
-                  defaultValue={DEFAULT_STREAMLINE_SETTINGS.streamLineWidth}
-                  onChange={(nextWidth) =>
-                    actions.onUpdate({ streamLineWidth: nextWidth })
-                  }
-                />
-              </div>
-
-              <CheckboxControl
-                label="Show flow arrowheads"
-                checked={streamShowArrows}
-                onChange={(checked) =>
-                  actions.onUpdate({ streamShowArrows: checked })
-                }
-              />
-
-              {streamShowArrows && (
-                <div className="grid grid-cols-2 gap-2 pl-2 border-l border-text/12 dark:border-white/12">
-                  <SliderControl
-                    label="Arrow size"
-                    valueText={`${streamArrowSize.toFixed(2)}×`}
-                    min={0.4}
-                    max={2.2}
-                    step={0.05}
-                    value={streamArrowSize}
-                    defaultValue={DEFAULT_STREAMLINE_SETTINGS.streamArrowSize}
-                    onChange={(nextSize) =>
-                      actions.onUpdate({ streamArrowSize: nextSize })
-                    }
-                  />
-                  <SliderControl
-                    label="Spacing"
-                    valueText={`${Math.round(streamArrowSpacing)} px`}
-                    min={40}
-                    max={220}
-                    step={5}
-                    value={streamArrowSpacing}
-                    defaultValue={
-                      DEFAULT_STREAMLINE_SETTINGS.streamArrowSpacing
-                    }
-                    onChange={(nextSpacing) =>
-                      actions.onUpdate({ streamArrowSpacing: nextSpacing })
-                    }
-                  />
-                </div>
-              )}
-
-              <CheckboxControl
-                label="Color streamlines by magnitude"
-                checked={streamColorByMagnitude}
-                onChange={(checked) =>
-                  actions.onUpdate({ streamColorByMagnitude: checked })
-                }
-              />
-
-              {supportsColormapRamps && streamColorByMagnitude && (
-                <RampSelect
-                  label="Magnitude ramp"
-                  value={rampId}
-                  onChange={(nextRampId: RampId) =>
-                    actions.onUpdate({ rampId: nextRampId })
-                  }
-                />
-              )}
-            </>
-          )}
+          <VectorFieldControls
+            name={item.name}
+            mode={vfMode}
+            density={item.density}
+            scale={item.scale}
+            normalize={item.normalize ?? DEFAULT_QUIVER_SETTINGS.normalize}
+            headSize={item.headSize ?? DEFAULT_QUIVER_SETTINGS.headSize}
+            colorByMagnitude={item.colorByMagnitude}
+            rampId={rampId}
+            streamDensity={
+              item.streamDensity ?? DEFAULT_STREAMLINE_SETTINGS.streamDensity
+            }
+            streamMaxLength={
+              item.streamMaxLength ??
+              DEFAULT_STREAMLINE_SETTINGS.streamMaxLength
+            }
+            streamStepSize={
+              item.streamStepSize ?? DEFAULT_STREAMLINE_SETTINGS.streamStepSize
+            }
+            streamDirection={
+              item.streamDirection ??
+              DEFAULT_STREAMLINE_SETTINGS.streamDirection
+            }
+            streamShowArrows={
+              item.streamShowArrows ??
+              DEFAULT_STREAMLINE_SETTINGS.streamShowArrows
+            }
+            streamArrowSize={
+              item.streamArrowSize ??
+              DEFAULT_STREAMLINE_SETTINGS.streamArrowSize
+            }
+            streamArrowSpacing={
+              item.streamArrowSpacing ??
+              DEFAULT_STREAMLINE_SETTINGS.streamArrowSpacing
+            }
+            streamLineWidth={
+              item.streamLineWidth ??
+              DEFAULT_STREAMLINE_SETTINGS.streamLineWidth
+            }
+            streamColorByMagnitude={streamColorByMagnitude}
+            supportsColormapRamps={supportsColormapRamps}
+            onChange={(patch) => actions.onUpdate(patch)}
+          />
         </div>
       )}
     </ExpressionRowShell>
@@ -1066,6 +1503,12 @@ export default function PlotExpressionsSection({
   supportsColormapRamps = false,
   legendById,
   params,
+  inspectionResults,
+  selectedInspectionPoint,
+  onSelectInspectionPoint,
+  onAddInspectionPoint,
+  onUpdateInspectionPoint,
+  onRemoveInspectionPoint,
 }: PlotExpressionsSectionProps) {
   const [inputMode, setInputMode] = useState<ExprInputMode>("canvas");
   const angleStep = angleUnit === "deg" ? 15 : 0.25;
@@ -1075,11 +1518,8 @@ export default function PlotExpressionsSection({
       ? { kind: "polar", label: "Polar r(θ)" }
       : { kind: "function", label: "Function y(x)" },
     { kind: "parametric", label: "Parametric (x(t), y(t))" },
-    { kind: "contour", label: "Contour f(x, y)" },
+    { kind: "contour", label: "Function f(x,y)" },
     { kind: "quiver", label: "Vector field (P, Q)" },
-    ...(supportsHeatmap
-      ? [{ kind: "heatmap" as const, label: "Heatmap f(x, y)" }]
-      : []),
   ];
 
   return (
@@ -1173,13 +1613,20 @@ export default function PlotExpressionsSection({
             );
           case "contour":
             return (
-              <ContourRow
+              <BivariateFunctionRow
                 key={item.id}
                 item={item}
                 compiled={scalarCompiledMap.get(item.id)}
                 legend={legendById?.get(item.id)}
+                supportsHeatmap={supportsHeatmap}
                 supportsColormapRamps={supportsColormapRamps}
                 actions={actions}
+                inspectionResults={inspectionResults}
+                selectedInspectionPoint={selectedInspectionPoint}
+                onSelectInspectionPoint={onSelectInspectionPoint}
+                onAddInspectionPoint={onAddInspectionPoint}
+                onUpdateInspectionPoint={onUpdateInspectionPoint}
+                onRemoveInspectionPoint={onRemoveInspectionPoint}
               />
             );
           case "quiver":
