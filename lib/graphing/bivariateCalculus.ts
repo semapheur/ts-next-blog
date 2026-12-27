@@ -1,5 +1,8 @@
 import type { Scalar2DEvaluator } from "./mathEngine";
-import type { BivariateGradientFieldConfig } from "./types";
+import type {
+  BivariateGradientFieldConfig,
+  VectorFieldDivergenceConfig,
+} from "./types";
 import {
   DEFAULT_QUIVER_SETTINGS,
   DEFAULT_STREAMLINE_SETTINGS,
@@ -50,6 +53,20 @@ export const DEFAULT_BIVARIATE_GRADIENT_FIELD: BivariateGradientFieldConfig = {
   streamArrowSpacing: DEFAULT_STREAMLINE_SETTINGS.streamArrowSpacing,
   streamLineWidth: DEFAULT_STREAMLINE_SETTINGS.streamLineWidth,
   streamColorByMagnitude: DEFAULT_STREAMLINE_SETTINGS.streamColorByMagnitude,
+};
+
+export const DEFAULT_VECTOR_FIELD_DIVERGENCE: VectorFieldDivergenceConfig = {
+  enabled: false,
+  showContours: true,
+  levels: 11,
+  lineWidth: 1.5,
+  color: "#0ea5e9",
+  useColormap: true,
+  rampId: "coolwarm",
+  showHeatmap: false,
+  heatmapColormap: "coolwarm",
+  heatmapOpacity: 0.5,
+  symmetricRange: true,
 };
 
 function makeSubscript(num: number): string {
@@ -218,6 +235,78 @@ export function createGradientFieldEvaluators(fn: Scalar2DEvaluator): {
     return (a - b) / (2 * h);
   };
   return { pFn, qFn };
+}
+
+/**
+ * Returns a numerical divergence evaluator ∇·F = ∂P/∂x + ∂Q/∂y using adaptive
+ * central finite differences.
+ */
+export function createDivergenceEvaluator(
+  pFn: Scalar2DEvaluator,
+  qFn: Scalar2DEvaluator,
+): Scalar2DEvaluator {
+  return (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return Number.NaN;
+    const h = Math.max(1e-4, 1e-4 * (1 + Math.max(Math.abs(x), Math.abs(y))));
+    const pxp = pFn(x + h, y);
+    const pxm = pFn(x - h, y);
+    const qyp = qFn(x, y + h);
+    const qym = qFn(x, y - h);
+    if (
+      !Number.isFinite(pxp) ||
+      !Number.isFinite(pxm) ||
+      !Number.isFinite(qyp) ||
+      !Number.isFinite(qym)
+    ) {
+      return Number.NaN;
+    }
+    const div = (pxp - pxm + (qyp - qym)) / (2 * h);
+    return Number.isFinite(div) ? div : Number.NaN;
+  };
+}
+
+/**
+ * Resolves the display range [min, max] for a scalar field such as divergence,
+ * optionally centering symmetrically at 0 and guarding constant fields.
+ */
+export function resolveScalarDisplayRange(
+  rawMin: number,
+  rawMax: number,
+  symmetricZero: boolean,
+): { min: number; max: number; isConstant: boolean; constantValue: number } {
+  const safeMin = Number.isFinite(rawMin) ? rawMin : 0;
+  const safeMax = Number.isFinite(rawMax) ? rawMax : safeMin;
+  const lo = Math.min(safeMin, safeMax);
+  const hi = Math.max(safeMin, safeMax);
+  const scale = Math.max(1, Math.abs(lo), Math.abs(hi));
+  const isConstant = hi - lo <= 1e-6 * scale;
+  const mid = 0.5 * (lo + hi);
+  const constantValue = Math.abs(mid) < 1e-9 ? 0 : mid;
+
+  if (symmetricZero) {
+    const absMax = Math.max(Math.abs(lo), Math.abs(hi));
+    if (absMax <= 1e-6) {
+      return { min: -1, max: 1, isConstant: true, constantValue: 0 };
+    }
+    return {
+      min: -absMax,
+      max: absMax,
+      isConstant,
+      constantValue,
+    };
+  }
+
+  if (isConstant) {
+    const pad = Math.max(1, Math.abs(constantValue) * 0.1);
+    return {
+      min: constantValue - pad,
+      max: constantValue + pad,
+      isConstant: true,
+      constantValue,
+    };
+  }
+
+  return { min: lo, max: hi, isConstant: false, constantValue };
 }
 
 function fmtCompact(v: number): string {

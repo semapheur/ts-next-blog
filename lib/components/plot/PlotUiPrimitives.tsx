@@ -338,15 +338,9 @@ export function PlotNumField({
 }) {
   const formatDraft = (n: number) =>
     Number.isFinite(n) ? String(Number(n.toFixed(4))) : "0";
+  const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState(() => formatDraft(value));
-  const focusedRef = useRef(false);
-
-  useEffect(() => {
-    if (!focusedRef.current) {
-      const next = formatDraft(value);
-      setDraft((prev) => (prev === next ? prev : next));
-    }
-  }, [value]);
+  const displayValue = focused ? draft : formatDraft(value);
 
   return (
     <label
@@ -364,13 +358,13 @@ export function PlotNumField({
         step={step}
         min={min}
         max={max}
-        value={draft}
+        value={displayValue}
         onFocus={() => {
-          focusedRef.current = true;
+          setFocused(true);
+          setDraft(formatDraft(value));
         }}
         onBlur={() => {
-          focusedRef.current = false;
-          setDraft(formatDraft(value));
+          setFocused(false);
         }}
         onChange={(e) => {
           setDraft(e.target.value);

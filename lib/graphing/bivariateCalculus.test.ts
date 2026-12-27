@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  createDivergenceEvaluator,
   createGradientFieldEvaluators,
   evaluateBivariateDiff,
   formatDiffCompactReadout,
   nextBivariatePointLabel,
+  resolveScalarDisplayRange,
 } from "./bivariateCalculus";
 
 function approx(
@@ -130,5 +132,78 @@ describe("bivariate label and readout helpers", () => {
 
     const invalid = evaluateBivariateDiff((x) => Math.sqrt(x), -2, 0);
     assert.equal(formatDiffCompactReadout("P₂", invalid), "P₂: undef");
+  });
+});
+
+describe("createDivergenceEvaluator", () => {
+  it("computes zero divergence for rotational field (-y, x)", () => {
+    const div = createDivergenceEvaluator(
+      (_x, y) => -y,
+      (x) => x,
+    );
+    approx(div(0, 0), 0, 1e-6, "div at origin");
+    approx(div(2.5, -1.7), 0, 1e-6, "div off origin");
+  });
+
+  it("computes constant positive divergence for radial field (x, y)", () => {
+    const div = createDivergenceEvaluator(
+      (x) => x,
+      (_x, y) => y,
+    );
+    approx(div(1.2, -3.4), 2, 1e-4, "div(x,y)");
+  });
+
+  it("matches analytical divergence for nonlinear field (x^2*y, y^3 + sin(x))", () => {
+    const div = createDivergenceEvaluator(
+      (x, y) => x * x * y,
+      (x, y) => y * y * y + Math.sin(x),
+    );
+    const x = 1.3;
+    const y = -0.8;
+    approx(div(x, y), 2 * x * y + 3 * y * y, 1e-3, "div nonlinear");
+  });
+
+  it("returns NaN on undefined domain points and non-finite coordinates", () => {
+    const div = createDivergenceEvaluator(
+      (x) => Math.sqrt(x),
+      (_x, y) => y,
+    );
+    assert.ok(Number.isNaN(div(-1, 0)));
+    assert.ok(Number.isNaN(div(Number.NaN, 0)));
+  });
+});
+
+describe("resolveScalarDisplayRange", () => {
+  it("centers asymmetric range symmetrically around zero when enabled", () => {
+    const res = resolveScalarDisplayRange(-1.5, 4.0, true);
+    assert.equal(res.isConstant, false);
+    assert.equal(res.min, -4.0);
+    assert.equal(res.max, 4.0);
+  });
+
+  it("preserves exact bounds when symmetricZero is false", () => {
+    const res = resolveScalarDisplayRange(-1.5, 4.0, false);
+    assert.equal(res.isConstant, false);
+    assert.equal(res.min, -1.5);
+    assert.equal(res.max, 4.0);
+  });
+
+  it("handles constant zero and constant nonzero fields cleanly", () => {
+    const zero = resolveScalarDisplayRange(0, 0, true);
+    assert.equal(zero.isConstant, true);
+    assert.equal(zero.constantValue, 0);
+    assert.equal(zero.min, -1);
+    assert.equal(zero.max, 1);
+
+    const twoSym = resolveScalarDisplayRange(2, 2, true);
+    assert.equal(twoSym.isConstant, true);
+    assert.equal(twoSym.constantValue, 2);
+    assert.equal(twoSym.min, -2);
+    assert.equal(twoSym.max, 2);
+
+    const twoAsym = resolveScalarDisplayRange(2, 2, false);
+    assert.equal(twoAsym.isConstant, true);
+    assert.equal(twoAsym.constantValue, 2);
+    assert.ok(twoAsym.min < 2 && twoAsym.max > 2);
   });
 });

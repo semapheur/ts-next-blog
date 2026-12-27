@@ -39,6 +39,7 @@ import {
 import {
   BIVARIATE_POINT_COLORS,
   DEFAULT_BIVARIATE_GRADIENT_FIELD,
+  DEFAULT_VECTOR_FIELD_DIVERGENCE,
   evaluateBivariateDiff,
   nextBivariatePointLabel,
   type BivariateDiffResult,
@@ -664,6 +665,8 @@ export default function InteractiveSvgPlotApp() {
         max: entry.max,
         codomainLabel: entry.codomainLabel,
         rampId: entry.rampId,
+        isConstant: entry.isConstant,
+        constantValue: entry.constantValue,
       });
     }
     return map;
@@ -784,6 +787,7 @@ export default function InteractiveSvgPlotApp() {
             streamArrowSpacing: 95,
             streamLineWidth: 1.4,
             streamColorByMagnitude: true,
+            divergence: { ...DEFAULT_VECTOR_FIELD_DIVERGENCE },
             color,
             visible: true,
             rampId: "plasma",

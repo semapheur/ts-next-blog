@@ -18,6 +18,7 @@ import {
 } from "lib/graphing/streamlines";
 import {
   DEFAULT_BIVARIATE_GRADIENT_FIELD,
+  DEFAULT_VECTOR_FIELD_DIVERGENCE,
   formatDiffNum,
   type BivariateDiffResult,
 } from "lib/graphing/bivariateCalculus";
@@ -27,6 +28,7 @@ import type {
   BivariateInspectionPoint,
   PolarVisualizationItem,
   StreamlineDirection,
+  VectorFieldDivergenceConfig,
   VectorFieldMode,
   VisualizationItem,
 } from "lib/graphing/types";
@@ -81,6 +83,8 @@ export interface CodomainLegendMeta {
   max: number;
   codomainLabel: string;
   rampId: RampId;
+  isConstant?: boolean;
+  constantValue?: number;
 }
 
 interface PlotExpressionsSectionProps {
@@ -1278,12 +1282,18 @@ function VectorFieldRow({
   item,
   compiled,
   legend,
+  divLegend,
+  supportsHeatmap,
+  isHeatmapObscured,
   supportsColormapRamps,
   actions,
 }: {
   item: Extract<Plot2dExprItem, { kind: "quiver" }>;
   compiled?: CompiledQuiverEntry;
   legend?: CodomainLegendMeta;
+  divLegend?: CodomainLegendMeta;
+  supportsHeatmap: boolean;
+  isHeatmapObscured: boolean;
   supportsColormapRamps: boolean;
   actions: SharedRowActions;
 }) {
@@ -1296,6 +1306,22 @@ function VectorFieldRow({
   const activeColorByMag = isStream
     ? streamColorByMagnitude
     : item.colorByMagnitude;
+  const div: VectorFieldDivergenceConfig = {
+    ...DEFAULT_VECTOR_FIELD_DIVERGENCE,
+    ...(item.divergence ?? {}),
+  };
+  const showDivHeatmap = supportsHeatmap && div.showHeatmap;
+  const divHmRampId: RampId =
+    div.heatmapColormap === "grayscale"
+      ? "greys"
+      : (getRampDef(div.heatmapColormap).id as RampId);
+  const showDivRampBar =
+    supportsColormapRamps &&
+    div.enabled &&
+    ((showDivHeatmap && divHmRampId) || (div.showContours && div.useColormap));
+  const divPreviewRampId = showDivHeatmap ? divHmRampId : div.rampId;
+  const updateDiv = (patch: Partial<VectorFieldDivergenceConfig>) =>
+    actions.onUpdate({ divergence: { ...div, ...patch } });
   const rowParams = actions.params
     ? extractParametersFromExpressions([
         { expr: item.pExpr, context: "scalar2d" },
@@ -1325,6 +1351,14 @@ function VectorFieldRow({
 
       {supportsColormapRamps && activeColorByMag && (
         <RampPreviewBar rampId={rampId} legend={legend} rangePrefix="‖F‖" />
+      )}
+
+      {showDivRampBar && (
+        <RampPreviewBar
+          rampId={divPreviewRampId}
+          legend={divLegend}
+          rangePrefix="∇·F"
+        />
       )}
 
       {actions.open && (
@@ -1393,6 +1427,163 @@ function VectorFieldRow({
             supportsColormapRamps={supportsColormapRamps}
             onChange={(patch) => actions.onUpdate(patch)}
           />
+
+          {/* Divergence ∇·F(x,y) overlay */}
+          <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
+            <CheckboxControl
+              label="Divergence ∇·F(x,y)"
+              checked={div.enabled}
+              onChange={(enabled) => updateDiv({ enabled })}
+            />
+            {div.enabled && (
+              <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
+                <CheckboxControl
+                  label="Contour lines ∇·F = c"
+                  checked={div.showContours}
+                  onChange={(showContours) => updateDiv({ showContours })}
+                />
+                {div.showContours && (
+                  <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
+                    <div className="grid grid-cols-2 gap-2">
+                      <SliderControl
+                        label="Levels"
+                        valueText={`${div.levels}`}
+                        min={2}
+                        max={24}
+                        step={1}
+                        value={div.levels}
+                        defaultValue={DEFAULT_VECTOR_FIELD_DIVERGENCE.levels}
+                        onChange={(levels) => updateDiv({ levels })}
+                      />
+                      <SliderControl
+                        label="Line width"
+                        valueText={`${div.lineWidth.toFixed(1)} px`}
+                        min={0.6}
+                        max={5}
+                        step={0.1}
+                        value={div.lineWidth}
+                        defaultValue={DEFAULT_VECTOR_FIELD_DIVERGENCE.lineWidth}
+                        onChange={(lineWidth) => updateDiv({ lineWidth })}
+                      />
+                    </div>
+                    {supportsColormapRamps && (
+                      <>
+                        <CheckboxControl
+                          label={
+                            showDivHeatmap
+                              ? "Match heatmap color ramp"
+                              : "Use colormap ramp"
+                          }
+                          checked={div.useColormap}
+                          onChange={(checked) =>
+                            updateDiv({
+                              useColormap: checked,
+                              rampId:
+                                checked && showDivHeatmap
+                                  ? divHmRampId
+                                  : div.rampId,
+                            })
+                          }
+                        />
+                        {div.useColormap && !showDivHeatmap && (
+                          <RampSelect
+                            label="Contour ramp"
+                            value={div.rampId}
+                            onChange={(nextRampId: RampId) =>
+                              updateDiv({ rampId: nextRampId })
+                            }
+                          />
+                        )}
+                      </>
+                    )}
+                    {!div.useColormap && (
+                      <div className="flex items-center justify-between text-[11px] text-text/75">
+                        <span>Contour color</span>
+                        <PlotColorSwatch
+                          color={div.color}
+                          label={`Divergence contour color for ${item.name}`}
+                          onChange={(color) => updateDiv({ color })}
+                        />
+                      </div>
+                    )}
+                    {divLegend?.isConstant && (
+                      <p className="text-[10.5px] text-text/55 leading-snug">
+                        Constant in view: ∇·F ≈{" "}
+                        {formatValue(divLegend.constantValue ?? 0, 3)} (no
+                        contour crossings).
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {supportsHeatmap && (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <CheckboxControl
+                        label="Heatmap"
+                        checked={showDivHeatmap}
+                        onChange={(checked) => {
+                          const patch: Partial<VectorFieldDivergenceConfig> = {
+                            showHeatmap: checked,
+                            heatmapColormap: divHmRampId,
+                            heatmapOpacity: div.heatmapOpacity,
+                          };
+                          if (checked) {
+                            patch.useColormap = true;
+                            patch.rampId = divHmRampId;
+                          }
+                          updateDiv(patch);
+                        }}
+                      />
+                      {showDivHeatmap && isHeatmapObscured && (
+                        <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                          obscured
+                        </span>
+                      )}
+                    </div>
+                    {showDivHeatmap && (
+                      <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
+                        <RampSelect
+                          label="Colormap"
+                          value={divHmRampId}
+                          onChange={(nextRamp: RampId) => {
+                            const patch: Partial<VectorFieldDivergenceConfig> =
+                              {
+                                heatmapColormap: nextRamp,
+                              };
+                            if (div.useColormap && div.rampId === divHmRampId) {
+                              patch.rampId = nextRamp;
+                            }
+                            updateDiv(patch);
+                          }}
+                        />
+                        <SliderControl
+                          label="Opacity"
+                          valueText={`${Math.round(div.heatmapOpacity * 100)}%`}
+                          min={0.1}
+                          max={1}
+                          step={0.05}
+                          value={div.heatmapOpacity}
+                          defaultValue={
+                            DEFAULT_VECTOR_FIELD_DIVERGENCE.heatmapOpacity
+                          }
+                          onChange={(heatmapOpacity) =>
+                            updateDiv({ heatmapOpacity })
+                          }
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
+
+                <CheckboxControl
+                  label="Center range at 0"
+                  checked={div.symmetricRange}
+                  onChange={(symmetricRange) => updateDiv({ symmetricRange })}
+                />
+              </div>
+            )}
+          </div>
         </div>
       )}
     </ExpressionRowShell>
@@ -1636,6 +1827,19 @@ export default function PlotExpressionsSection({
                 item={item}
                 compiled={quiverCompiledMap.get(item.id)}
                 legend={legendById?.get(item.id)}
+                divLegend={
+                  legendById?.get(`${item.id}:div`) ??
+                  legendById?.get(`${item.id}:div:contour`)
+                }
+                supportsHeatmap={supportsHeatmap}
+                isHeatmapObscured={
+                  supportsHeatmap &&
+                  item.visible &&
+                  Boolean(
+                    item.divergence?.enabled && item.divergence?.showHeatmap,
+                  ) &&
+                  visibleHeatmapIds[0] !== item.id
+                }
                 supportsColormapRamps={supportsColormapRamps}
                 actions={actions}
               />

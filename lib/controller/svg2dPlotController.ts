@@ -30,9 +30,12 @@ import {
 } from "lib/graphing/mathEngine";
 import {
   DEFAULT_BIVARIATE_GRADIENT_FIELD,
+  DEFAULT_VECTOR_FIELD_DIVERGENCE,
+  createDivergenceEvaluator,
   createGradientFieldEvaluators,
   evaluateBivariateDiff,
   formatDiffCompactReadout,
+  resolveScalarDisplayRange,
 } from "lib/graphing/bivariateCalculus";
 import {
   DEFAULT_QUIVER_SETTINGS,
@@ -196,6 +199,7 @@ export interface CompiledQuiverEntry {
   item: SvgQuiverFieldItem;
   pFn: Scalar2DEvaluator | null;
   qFn: Scalar2DEvaluator | null;
+  divFn: Scalar2DEvaluator | null;
   pTex: string;
   qTex: string;
   error: string | null;
@@ -218,6 +222,8 @@ export interface SvgColormapLegendEntry {
   rampId: RampId;
   min: number;
   max: number;
+  isConstant?: boolean;
+  constantValue?: number;
 }
 
 let nextSvgInstanceId = 1;
@@ -561,10 +567,13 @@ export function compileSvgSceneItems(state: SvgSceneState) {
       : rq.error
         ? `Q: ${rq.error}`
         : null;
+    const pFn = rp.ok ? rp.evaluator : null;
+    const qFn = rq.ok ? rq.evaluator : null;
     return {
       item,
-      pFn: rp.ok ? rp.evaluator : null,
-      qFn: rq.ok ? rq.evaluator : null,
+      pFn,
+      qFn,
+      divFn: pFn && qFn ? createDivergenceEvaluator(pFn, qFn) : null,
       pTex: rp.tex,
       qTex: rq.tex,
       error: err,
@@ -783,6 +792,7 @@ export function buildColoredContourBatches(
   useColormap: boolean,
   rampId: RampId,
   quality: ContourQuality = "high",
+  symmetricZero = false,
 ): Array<{ d: string; stroke: string; strokeWidth: number }> {
   const initialSample = sampleContourField(
     fn,
@@ -796,6 +806,15 @@ export function buildColoredContourBatches(
   const numLevels = Math.max(2, Math.min(28, Math.round(levels)));
   let min = initialSample.min;
   let max = initialSample.max;
+  if (symmetricZero) {
+    const resolved = resolveScalarDisplayRange(min, max, true);
+    if (resolved.isConstant) return [];
+    min = resolved.min;
+    max = resolved.max;
+  } else {
+    const resolved = resolveScalarDisplayRange(min, max, false);
+    if (resolved.isConstant) return [];
+  }
   let span = max - min;
   const firstLevel = min + span / (numLevels + 1);
   const lastLevel = min + (span * numLevels) / (numLevels + 1);
@@ -877,8 +896,18 @@ export function buildColoredContourBatches(
           spanPxH,
         );
         if (sub) {
-          min = Math.min(min, sub.min);
-          max = Math.max(max, sub.max);
+          if (symmetricZero) {
+            const resolved = resolveScalarDisplayRange(
+              Math.min(min, sub.min),
+              Math.max(max, sub.max),
+              true,
+            );
+            min = resolved.min;
+            max = resolved.max;
+          } else {
+            min = Math.min(min, sub.min);
+            max = Math.max(max, sub.max);
+          }
           span = max - min;
           activeSample = sub;
         }
@@ -1405,46 +1434,47 @@ export function computeSvgColormapLegends(
       const colorByMag =
         entry.item.streamColorByMagnitude ??
         DEFAULT_STREAMLINE_SETTINGS.streamColorByMagnitude;
-      if (!colorByMag) continue;
-      const result = computeStreamlines(
-        entry.pFn,
-        entry.qFn,
-        transform,
-        width,
-        height,
-        {
-          density:
-            entry.item.streamDensity ??
-            DEFAULT_STREAMLINE_SETTINGS.streamDensity,
-          maxLengthPx:
-            entry.item.streamMaxLength ??
-            DEFAULT_STREAMLINE_SETTINGS.streamMaxLength,
-          stepSizePx:
-            entry.item.streamStepSize ??
-            DEFAULT_STREAMLINE_SETTINGS.streamStepSize,
-          direction:
-            entry.item.streamDirection ??
-            DEFAULT_STREAMLINE_SETTINGS.streamDirection,
-          showArrows: false,
-          arrowSize: 1,
-          arrowSpacingPx: 100,
-          lineWidth: 1.4,
-          colorByMagnitude: true,
-          rampId: entry.item.rampId,
-        },
-      );
-      if (!result) continue;
-      legends.push({
-        id: entry.item.id,
-        name: entry.item.name,
-        kind: "quiver",
-        codomainLabel: "‖F(x, y)‖",
-        rampId: entry.item.rampId,
-        min: 0,
-        max: result.maxMag,
-      });
-    } else {
-      if (!entry.item.colorByMagnitude) continue;
+      if (colorByMag) {
+        const result = computeStreamlines(
+          entry.pFn,
+          entry.qFn,
+          transform,
+          width,
+          height,
+          {
+            density:
+              entry.item.streamDensity ??
+              DEFAULT_STREAMLINE_SETTINGS.streamDensity,
+            maxLengthPx:
+              entry.item.streamMaxLength ??
+              DEFAULT_STREAMLINE_SETTINGS.streamMaxLength,
+            stepSizePx:
+              entry.item.streamStepSize ??
+              DEFAULT_STREAMLINE_SETTINGS.streamStepSize,
+            direction:
+              entry.item.streamDirection ??
+              DEFAULT_STREAMLINE_SETTINGS.streamDirection,
+            showArrows: false,
+            arrowSize: 1,
+            arrowSpacingPx: 100,
+            lineWidth: 1.4,
+            colorByMagnitude: true,
+            rampId: entry.item.rampId,
+          },
+        );
+        if (result) {
+          legends.push({
+            id: entry.item.id,
+            name: entry.item.name,
+            kind: "quiver",
+            codomainLabel: "‖F(x, y)‖",
+            rampId: entry.item.rampId,
+            min: 0,
+            max: result.maxMag,
+          });
+        }
+      }
+    } else if (entry.item.colorByMagnitude) {
       const sampled = sampleQuiverVectors(
         entry.pFn,
         entry.qFn,
@@ -1453,16 +1483,64 @@ export function computeSvgColormapLegends(
         height,
         entry.item.density,
       );
-      if (!sampled) continue;
-      legends.push({
-        id: entry.item.id,
-        name: entry.item.name,
-        kind: "quiver",
-        codomainLabel: "‖F(x, y)‖",
-        rampId: entry.item.rampId,
-        min: 0,
-        max: sampled.maxMag,
-      });
+      if (sampled) {
+        legends.push({
+          id: entry.item.id,
+          name: entry.item.name,
+          kind: "quiver",
+          codomainLabel: "‖F(x, y)‖",
+          rampId: entry.item.rampId,
+          min: 0,
+          max: sampled.maxMag,
+        });
+      }
+    }
+
+    const div = entry.item.divergence
+      ? { ...DEFAULT_VECTOR_FIELD_DIVERGENCE, ...entry.item.divergence }
+      : null;
+    if (div?.enabled && div.showContours && entry.divFn) {
+      const sampled = sampleContourField(
+        entry.divFn,
+        transform,
+        width,
+        height,
+        "interactive",
+      );
+      let resolved = sampled
+        ? resolveScalarDisplayRange(
+            sampled.min,
+            sampled.max,
+            div.symmetricRange,
+          )
+        : null;
+      if (!resolved) {
+        const bounds = getWorldBounds(transform, width, height);
+        const probe = entry.divFn(
+          0.5 * (bounds.xMin + bounds.xMax),
+          0.5 * (bounds.yMin + bounds.yMax),
+        );
+        if (Number.isFinite(probe)) {
+          resolved = resolveScalarDisplayRange(
+            probe,
+            probe,
+            div.symmetricRange,
+          );
+        }
+      }
+      if (resolved && (div.useColormap || resolved.isConstant)) {
+        legends.push({
+          id: `${entry.item.id}:div`,
+          name: `∇·${entry.item.name}`,
+          kind: "contour",
+          codomainLabel: "∇·F",
+          rampId: div.rampId,
+          min: resolved.min,
+          max: resolved.max,
+          isConstant: resolved.isConstant,
+          constantValue: resolved.constantValue,
+        });
+      }
     }
   }
 
@@ -3355,6 +3433,34 @@ export class Svg2dPlot {
     target: SVGGElement,
   ) {
     if (!entry.item.visible || !entry.pFn || !entry.qFn) return;
+    const div = entry.item.divergence
+      ? { ...DEFAULT_VECTOR_FIELD_DIVERGENCE, ...entry.item.divergence }
+      : null;
+    if (div?.enabled && div.showContours && entry.divFn) {
+      const divBatches = buildColoredContourBatches(
+        entry.divFn,
+        this.#transform,
+        this.#width,
+        this.#height,
+        div.levels,
+        div.lineWidth,
+        div.color,
+        div.useColormap,
+        div.rampId,
+        this.#contourQuality,
+        div.symmetricRange,
+      );
+      for (const b of divBatches) {
+        addChildElement(target, "path", {
+          d: b.d,
+          fill: "none",
+          stroke: b.stroke,
+          "stroke-width": b.strokeWidth.toFixed(2),
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        });
+      }
+    }
     const batches = buildColoredQuiverBatches(
       entry.pFn,
       entry.qFn,

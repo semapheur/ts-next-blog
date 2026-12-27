@@ -256,10 +256,13 @@ import {
 import {
   BIVARIATE_POINT_COLORS,
   DEFAULT_BIVARIATE_GRADIENT_FIELD,
+  DEFAULT_VECTOR_FIELD_DIVERGENCE,
+  createDivergenceEvaluator,
   createGradientFieldEvaluators,
   evaluateBivariateDiff,
   formatDiffCompactReadout,
   nextBivariatePointLabel,
+  resolveScalarDisplayRange,
   type BivariateDiffResult,
 } from "lib/graphing/bivariateCalculus";
 import {
@@ -417,6 +420,7 @@ interface CompiledQuiverCache {
   qExpr: string;
   pEval: Scalar2DEvaluator | null;
   qEval: Scalar2DEvaluator | null;
+  divEval: Scalar2DEvaluator | null;
   pTex: string;
   qTex: string;
   error: string | null;
@@ -4028,19 +4032,23 @@ export default function Gpu2dPlotApp() {
             : rq.error
               ? `Q(x,y): ${rq.error}`
               : null;
+          const pEval = rp.ok
+            ? rp.evaluator
+            : item.pExpr.trim()
+              ? (prev?.pEval ?? null)
+              : null;
+          const qEval = rq.ok
+            ? rq.evaluator
+            : item.qExpr.trim()
+              ? (prev?.qEval ?? null)
+              : null;
           const entry: CompiledQuiverCache = {
             pExpr: sp.key,
             qExpr: sq.key,
-            pEval: rp.ok
-              ? rp.evaluator
-              : item.pExpr.trim()
-                ? (prev?.pEval ?? null)
-                : null,
-            qEval: rq.ok
-              ? rq.evaluator
-              : item.qExpr.trim()
-                ? (prev?.qEval ?? null)
-                : null,
+            pEval,
+            qEval,
+            divEval:
+              pEval && qEval ? createDivergenceEvaluator(pEval, qEval) : null,
             pTex: rp.ok ? rp.tex : (prev?.pTex ?? ""),
             qTex: rq.ok ? rq.tex : (prev?.qTex ?? ""),
             error,
@@ -4082,7 +4090,9 @@ export default function Gpu2dPlotApp() {
           (v) =>
             v.visible &&
             (v.kind === "heatmap" ||
-              (v.kind === "contour" && Boolean(v.showHeatmap))),
+              (v.kind === "contour" && Boolean(v.showHeatmap)) ||
+              (v.kind === "quiver" &&
+                Boolean(v.divergence?.enabled && v.divergence?.showHeatmap))),
         )
         .map((v) => v.id),
     [activeVisualizations],
@@ -4877,6 +4887,143 @@ export default function Gpu2dPlotApp() {
       } else if (item.kind === "quiver") {
         const c = compiled.quiverMap.get(item.id);
         if (c?.pEval && c?.qEval) {
+          const itemStrokes: StrokeSegmentInstance[] = [];
+          const div = item.divergence
+            ? { ...DEFAULT_VECTOR_FIELD_DIVERGENCE, ...item.divergence }
+            : null;
+          if (div?.enabled && c.divEval) {
+            const divHmColormap =
+              div.heatmapColormap ?? div.rampId ?? "coolwarm";
+            const divHmRampId = normalizeRampId(divHmColormap);
+            const divContourRampId = div.rampId ?? divHmRampId;
+            const rawRange = estimateScalarRange(c.divEval, bounds, 56, 40);
+            let resolvedRange = rawRange
+              ? resolveScalarDisplayRange(
+                  rawRange.min,
+                  rawRange.max,
+                  div.symmetricRange,
+                )
+              : null;
+            if (!resolvedRange) {
+              // Handle constant-zero or flat fields where estimateScalarRange returns null
+              const probe = c.divEval(
+                0.5 * (bounds.xMin + bounds.xMax),
+                0.5 * (bounds.yMin + bounds.yMax),
+              );
+              if (Number.isFinite(probe)) {
+                resolvedRange = resolveScalarDisplayRange(
+                  probe,
+                  probe,
+                  div.symmetricRange,
+                );
+              }
+            }
+            let pushedDivHmLegendRamp: ReturnType<
+              typeof normalizeRampId
+            > | null = null;
+
+            if (div.showHeatmap && !heatmap) {
+              const rangeOverride = resolvedRange
+                ? { min: resolvedRange.min, max: resolvedRange.max }
+                : undefined;
+              const hm = buildHeatmapTexture(
+                c.divEval,
+                bounds,
+                96,
+                64,
+                divHmColormap,
+                div.heatmapOpacity ?? 0.5,
+                rangeOverride,
+              );
+              heatmap = {
+                width: hm.width,
+                height: hm.height,
+                data: hm.data,
+                opacity: div.heatmapOpacity ?? 0.5,
+                colormap: divHmColormap,
+              };
+              if (
+                Number.isFinite(hm.min) &&
+                Number.isFinite(hm.max) &&
+                hm.max >= hm.min
+              ) {
+                colormapLegends.push({
+                  id: `${item.id}:div`,
+                  name: `∇·${item.name}`,
+                  kind: "heatmap",
+                  codomainLabel: "∇·F",
+                  rampId: divHmRampId,
+                  min: hm.min,
+                  max: hm.max,
+                  isConstant: resolvedRange?.isConstant,
+                  constantValue: resolvedRange?.constantValue,
+                });
+                pushedDivHmLegendRamp = divHmRampId;
+              }
+            }
+
+            if (div.showContours) {
+              if (resolvedRange && !resolvedRange.isConstant) {
+                const cCols = Math.max(
+                  72,
+                  Math.min(132, Math.round(width / 8)),
+                );
+                const cRows = Math.max(
+                  54,
+                  Math.min(96, Math.round(height / 8)),
+                );
+                const built = buildContourSegmentsWithRange(
+                  c.divEval,
+                  transform,
+                  width,
+                  height,
+                  div.levels,
+                  hexToRgba(div.color, 0.88),
+                  Math.max(0.6, div.lineWidth * 0.5),
+                  cCols,
+                  cRows,
+                  div.useColormap ? { rampId: divContourRampId } : undefined,
+                  { min: resolvedRange.min, max: resolvedRange.max },
+                );
+                if (built) {
+                  for (const s of built.segments) {
+                    itemStrokes.push(s);
+                    strokes.push(s);
+                  }
+                  if (
+                    div.useColormap &&
+                    pushedDivHmLegendRamp !== divContourRampId
+                  ) {
+                    colormapLegends.push({
+                      id: pushedDivHmLegendRamp
+                        ? `${item.id}:div:contour`
+                        : `${item.id}:div`,
+                      name: `∇·${item.name}`,
+                      kind: "contour",
+                      codomainLabel: "∇·F",
+                      rampId: divContourRampId,
+                      min: built.min,
+                      max: built.max,
+                      isConstant: false,
+                    });
+                  }
+                }
+              } else if (resolvedRange?.isConstant && !pushedDivHmLegendRamp) {
+                colormapLegends.push({
+                  id: `${item.id}:div`,
+                  name: `∇·${item.name}`,
+                  kind: "contour",
+                  codomainLabel: "∇·F",
+                  rampId: divContourRampId,
+                  min: resolvedRange.min,
+                  max: resolvedRange.max,
+                  isConstant: true,
+                  constantValue: resolvedRange.constantValue,
+                });
+              }
+            }
+          }
+
           const rampId = item.rampId ?? "plasma";
           const vfMode = item.mode ?? "quiver";
           if (vfMode === "streamlines") {
@@ -4920,8 +5067,10 @@ export default function Gpu2dPlotApp() {
               },
             );
             if (built) {
-              strokesById.set(item.id, built.segments);
-              for (const s of built.segments) strokes.push(s);
+              for (const s of built.segments) {
+                itemStrokes.push(s);
+                strokes.push(s);
+              }
               if (colorByMag) {
                 colormapLegends.push({
                   id: item.id,
@@ -4952,8 +5101,10 @@ export default function Gpu2dPlotApp() {
               },
             );
             if (built) {
-              strokesById.set(item.id, built.segments);
-              for (const s of built.segments) strokes.push(s);
+              for (const s of built.segments) {
+                itemStrokes.push(s);
+                strokes.push(s);
+              }
               if (item.colorByMagnitude) {
                 colormapLegends.push({
                   id: item.id,
@@ -4966,6 +5117,10 @@ export default function Gpu2dPlotApp() {
                 });
               }
             }
+          }
+
+          if (itemStrokes.length > 0) {
+            strokesById.set(item.id, itemStrokes);
           }
         }
       }
@@ -4990,6 +5145,8 @@ export default function Gpu2dPlotApp() {
         max: entry.max,
         codomainLabel: entry.codomainLabel,
         rampId: entry.rampId,
+        isConstant: entry.isConstant,
+        constantValue: entry.constantValue,
       });
     }
     return map;
@@ -9332,18 +9489,24 @@ export default function Gpu2dPlotApp() {
       const w = screenToWorld(pos.x, pos.y, transform);
       const nx = Number(w.x.toFixed(4));
       const ny = Number(w.y.toFixed(4));
-      const updater = (prev: VisualizationItem[]) =>
-        prev.map((item) => {
+      const updater = (prev: VisualizationItem[]) => {
+        let changed = false;
+        const next = prev.map((item) => {
           if (item.id !== drag.functionId || item.kind !== "contour") {
             return item;
           }
-          return {
-            ...item,
-            inspectionPoints: (item.inspectionPoints ?? []).map((pt) =>
-              pt.id === drag.pointId ? { ...pt, x: nx, y: ny } : pt,
-            ),
-          };
+          const pts = item.inspectionPoints ?? [];
+          const idx = pts.findIndex((pt) => pt.id === drag.pointId);
+          if (idx === -1) return item;
+          const pt = pts[idx];
+          if (pt.x === nx && pt.y === ny) return item;
+          changed = true;
+          const nextPts = pts.slice();
+          nextPts[idx] = { ...pt, x: nx, y: ny };
+          return { ...item, inspectionPoints: nextPts };
         });
+        return changed ? next : prev;
+      };
       if (coordSystem === "polar") {
         setPolarVisualizations(
           (prev) =>
@@ -10433,6 +10596,7 @@ export default function Gpu2dPlotApp() {
         ...DEFAULT_QUIVER_SETTINGS,
         ...DEFAULT_STREAMLINE_SETTINGS,
         rampId: "plasma",
+        divergence: { ...DEFAULT_VECTOR_FIELD_DIVERGENCE },
         color,
         visible: true,
       };
@@ -10691,6 +10855,7 @@ export default function Gpu2dPlotApp() {
           ...DEFAULT_QUIVER_SETTINGS,
           ...DEFAULT_STREAMLINE_SETTINGS,
           rampId: "plasma",
+          divergence: { ...DEFAULT_VECTOR_FIELD_DIVERGENCE },
           color,
           visible: true,
         },

@@ -32,6 +32,8 @@ export interface ColormapLegendEntry {
   min: number;
   max: number;
   reverse?: boolean;
+  isConstant?: boolean;
+  constantValue?: number;
 }
 
 export type RGBA = [number, number, number, number];
@@ -188,6 +190,23 @@ export interface ContourPlotItem {
 export type VectorFieldMode = "quiver" | "streamlines";
 export type StreamlineDirection = "forward" | "backward" | "both";
 
+export interface VectorFieldDivergenceConfig {
+  enabled: boolean;
+  /** Whether to draw level curves ∇·F(x, y) = c (defaults to true). */
+  showContours: boolean;
+  levels: number;
+  lineWidth: number;
+  color: string;
+  useColormap: boolean;
+  rampId: RampId;
+  /** Whether to draw continuous heatmap fill (GPU mode only; ignored by SVG). */
+  showHeatmap: boolean;
+  heatmapColormap: HeatmapColormap;
+  heatmapOpacity: number;
+  /** Center the color/contour range symmetrically around 0. */
+  symmetricRange: boolean;
+}
+
 export interface QuiverFieldItem {
   id: string;
   kind: "quiver";
@@ -214,6 +233,8 @@ export interface QuiverFieldItem {
   streamArrowSpacing?: number;
   streamLineWidth?: number;
   streamColorByMagnitude?: boolean;
+  /** Optional divergence ∇·F(x, y) contour/heatmap overlay (heatmap GPU-only). */
+  divergence?: VectorFieldDivergenceConfig;
   visible: boolean;
 }
 

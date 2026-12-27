@@ -984,6 +984,7 @@ export function buildHeatmapTexture(
   rows: number,
   colormap: HeatmapColormap,
   opacity: number,
+  rangeOverride?: { min: number; max: number },
 ): {
   width: number;
   height: number;
@@ -992,8 +993,8 @@ export function buildHeatmapTexture(
   max: number;
 } {
   const values = new Float32Array(cols * rows);
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
+  let rawMin = Number.POSITIVE_INFINITY;
+  let rawMax = Number.NEGATIVE_INFINITY;
 
   for (let row = 0; row < rows; row++) {
     // Row 0 corresponds to top of viewport (yMax) so texture Y matches screen Y
@@ -1004,12 +1005,20 @@ export function buildHeatmapTexture(
       const z = fn(wx, wy);
       values[row * cols + col] = z;
       if (Number.isFinite(z)) {
-        if (z < min) min = z;
-        if (z > max) max = z;
+        if (z < rawMin) rawMin = z;
+        if (z > rawMax) rawMax = z;
       }
     }
   }
 
+  const min =
+    rangeOverride && Number.isFinite(rangeOverride.min)
+      ? rangeOverride.min
+      : rawMin;
+  const max =
+    rangeOverride && Number.isFinite(rangeOverride.max)
+      ? rangeOverride.max
+      : rawMax;
   const data = new Uint8Array(cols * rows * 4);
   const span = max > min ? max - min : 1;
   const alphaByte = Math.round(Math.max(0, Math.min(1, opacity)) * 255);
@@ -1021,7 +1030,7 @@ export function buildHeatmapTexture(
       data[off + 3] = 0;
       continue;
     }
-    const norm = (z - min) / span;
+    const norm = Math.max(0, Math.min(1, (z - min) / span));
     const [r, g, b] = sampleColormap(norm, colormap);
     data[off] = r;
     data[off + 1] = g;
@@ -1054,6 +1063,7 @@ export function buildContourSegmentsWithRange(
   cols?: number,
   rows?: number,
   ramp?: { rampId: RampId; reverse?: boolean },
+  rangeOverride?: { min: number; max: number },
 ): ContourBuildResult | null {
   if (width <= 0 || height <= 0) return null;
   const gridCols =
@@ -1063,8 +1073,8 @@ export function buildContourSegmentsWithRange(
 
   const bounds = getWorldBounds(transform, width, height);
   const grid = new Float32Array((gridCols + 1) * (gridRows + 1));
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
+  let rawMin = Number.POSITIVE_INFINITY;
+  let rawMax = Number.NEGATIVE_INFINITY;
 
   for (let r = 0; r <= gridRows; r++) {
     const wy = bounds.yMax - ((bounds.yMax - bounds.yMin) * r) / gridRows;
@@ -1073,11 +1083,20 @@ export function buildContourSegmentsWithRange(
       const z = fn(wx, wy);
       grid[r * (gridCols + 1) + c] = z;
       if (Number.isFinite(z)) {
-        if (z < min) min = z;
-        if (z > max) max = z;
+        if (z < rawMin) rawMin = z;
+        if (z > rawMax) rawMax = z;
       }
     }
   }
+
+  const min =
+    rangeOverride && Number.isFinite(rangeOverride.min)
+      ? rangeOverride.min
+      : rawMin;
+  const max =
+    rangeOverride && Number.isFinite(rangeOverride.max)
+      ? rangeOverride.max
+      : rawMax;
 
   if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
     return null;
