@@ -1,5 +1,6 @@
 import type { ComplexDomainScenePayload } from "./complexTypes";
 import type { RampId } from "./ramp";
+export type { RampId };
 
 export type GpuBackendKind = "webgpu" | "webgl2";
 
@@ -17,7 +18,8 @@ export type InteractionMode =
   | "root"
   | "intersect"
   | "inspect"
-  | "contour";
+  | "contour"
+  | "ic";
 
 export type ThemeMode = "light" | "dark";
 
@@ -190,9 +192,9 @@ export interface ContourPlotItem {
 export type VectorFieldMode = "quiver" | "streamlines";
 export type StreamlineDirection = "forward" | "backward" | "both";
 
-export interface VectorFieldDivergenceConfig {
+export interface VectorFieldScalarOverlayConfig {
   enabled: boolean;
-  /** Whether to draw level curves ∇·F(x, y) = c (defaults to true). */
+  /** Whether to draw level curves (defaults to true). */
   showContours: boolean;
   levels: number;
   lineWidth: number;
@@ -206,6 +208,9 @@ export interface VectorFieldDivergenceConfig {
   /** Center the color/contour range symmetrically around 0. */
   symmetricRange: boolean;
 }
+
+export type VectorFieldDivergenceConfig = VectorFieldScalarOverlayConfig;
+export type VectorFieldCurlConfig = VectorFieldScalarOverlayConfig;
 
 export interface QuiverFieldItem {
   id: string;
@@ -235,6 +240,12 @@ export interface QuiverFieldItem {
   streamColorByMagnitude?: boolean;
   /** Optional divergence ∇·F(x, y) contour/heatmap overlay (heatmap GPU-only). */
   divergence?: VectorFieldDivergenceConfig;
+  /** Optional signed scalar curl (∇×F)z contour/heatmap overlay (heatmap GPU-only). */
+  curl?: VectorFieldCurlConfig;
+  /** Per-field interactive vector field inspection points. */
+  inspectionPoints?: BivariateInspectionPoint[];
+  /** Optional autonomous dynamical system interpretation (dx/dt = P(x,y), dy/dt = Q(x,y)). */
+  dynamicalSystem?: VectorFieldDynamicalSystemConfig;
   visible: boolean;
 }
 
@@ -260,12 +271,124 @@ export interface PolarFunctionItem {
   visible: boolean;
 }
 
+export type OdeSolverMethod = "rk45" | "rk4";
+
+export type OdeDirection = "forward" | "backward" | "both";
+
+export interface OdeSolverConfig {
+  method: OdeSolverMethod;
+  rtol: number;
+  atol: number;
+  maxStep: number;
+  minStep: number;
+  fixedStep: number;
+  maxSteps: number;
+  /** Integration span: max t for dynamic systems, max |Δx| for scalar ODEs. */
+  tMax: number;
+  direction: OdeDirection;
+}
+
+export interface OdeInitialCondition {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  color: string;
+  visible: boolean;
+  /** Optional override for this specific initial condition. */
+  direction?: OdeDirection;
+}
+
+export interface VectorFieldDynamicalSystemConfig {
+  enabled: boolean;
+  /** Whether to draw the quiver/streamline direction field while Dynamical System mode is active. */
+  showDirectionField: boolean;
+  showTrajectories: boolean;
+  trajectoryLineWidth: number;
+  showTrajectoryArrows: boolean;
+  showNullclineX: boolean;
+  nullclineXColor: string;
+  showNullclineY: boolean;
+  nullclineYColor: string;
+  nullclineLineWidth: number;
+  showEquilibria: boolean;
+  solver: OdeSolverConfig;
+  initialConditions: OdeInitialCondition[];
+}
+
+export interface ScalarOdeItem {
+  id: string;
+  kind: "scalarOde";
+  name: string;
+  /** Right-hand side f(x, y) for dy/dx = f(x, y). */
+  expression: string;
+  showSlopeField: boolean;
+  slopeDensity: number;
+  slopeLength: number;
+  slopeLineWidth: number;
+  slopeColor: string;
+  showSolutions: boolean;
+  solutionLineWidth: number;
+  solver: OdeSolverConfig;
+  initialConditions: OdeInitialCondition[];
+  color: string;
+  visible: boolean;
+}
+
+/**
+ * Legacy standalone dynamical-system item shape kept for migrating older saved
+ * scene items into unified `QuiverFieldItem` with `dynamicalSystem.enabled = true`.
+ */
+export interface LegacyDynamicSystemItem {
+  id: string;
+  kind: "dynamicSystem";
+  name: string;
+  /** dx/dt = f(x, y) */
+  pExpr: string;
+  /** dy/dt = g(x, y) */
+  qExpr: string;
+  showDirectionField: boolean;
+  mode?: VectorFieldMode;
+  density: number;
+  scale: number;
+  normalize?: boolean;
+  headSize?: number;
+  colorByMagnitude: boolean;
+  rampId?: RampId;
+  streamDensity?: number;
+  streamMaxLength?: number;
+  streamStepSize?: number;
+  streamDirection?: StreamlineDirection;
+  streamShowArrows?: boolean;
+  streamArrowSize?: number;
+  streamArrowSpacing?: number;
+  streamLineWidth?: number;
+  streamColorByMagnitude?: boolean;
+  divergence?: VectorFieldDivergenceConfig;
+  curl?: VectorFieldCurlConfig;
+  inspectionPoints?: BivariateInspectionPoint[];
+  showTrajectories: boolean;
+  trajectoryLineWidth: number;
+  showTrajectoryArrows: boolean;
+  showNullclineX: boolean;
+  nullclineXColor: string;
+  showNullclineY: boolean;
+  nullclineYColor: string;
+  nullclineLineWidth: number;
+  showEquilibria: boolean;
+  solver: OdeSolverConfig;
+  initialConditions: OdeInitialCondition[];
+  color: string;
+  visible: boolean;
+}
+
 export type VisualizationItem =
   | RealFunctionItem
   | ParametricCurveItem
   | ContourPlotItem
   | QuiverFieldItem
-  | HeatmapItem;
+  | HeatmapItem
+  | ScalarOdeItem;
 
 export type PolarVisualizationItem =
   | PolarFunctionItem

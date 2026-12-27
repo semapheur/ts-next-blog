@@ -145,6 +145,9 @@ export default function PolarControlsPanel({
       onAddVis("polar");
       return;
     }
+    if (kind === "scalarOde") {
+      return;
+    }
     onAddVis(kind);
   };
 

@@ -18,20 +18,41 @@ import {
 } from "lib/graphing/streamlines";
 import {
   DEFAULT_BIVARIATE_GRADIENT_FIELD,
+  DEFAULT_VECTOR_FIELD_CURL,
   DEFAULT_VECTOR_FIELD_DIVERGENCE,
   formatDiffNum,
   type BivariateDiffResult,
+  type VectorFieldInspectResult,
 } from "lib/graphing/bivariateCalculus";
+import {
+  DEFAULT_DYNAMIC_SYSTEM_SETTINGS,
+  DEFAULT_ODE_SOLVER_SCALAR,
+  ODE_IC_COLORS,
+  resolveVectorFieldDynamicalSystem,
+  DEFAULT_SCALAR_ODE_SETTINGS,
+  type EquilibriumAnalysis,
+  type OdeIntegrationResult,
+} from "lib/graphing/odeEngine";
 import type {
   AngleUnit,
   BivariateGradientFieldConfig,
   BivariateInspectionPoint,
+  OdeInitialCondition,
+  OdeSolverConfig,
   PolarVisualizationItem,
   StreamlineDirection,
+  VectorFieldCurlConfig,
   VectorFieldDivergenceConfig,
+  VectorFieldDynamicalSystemConfig,
   VectorFieldMode,
+  VectorFieldScalarOverlayConfig,
   VisualizationItem,
 } from "lib/graphing/types";
+import {
+  OdeEquilibriaSection,
+  OdeInitialConditionsSection,
+  OdeSolverSection,
+} from "./PlotOdeControls";
 import {
   extractParametersFromExpression,
   extractParametersFromExpressions,
@@ -58,7 +79,13 @@ export type Plot2dExprItem =
   | SvgQuiverFieldItem;
 
 export type Plot2dAddKind =
-  "function" | "polar" | "parametric" | "contour" | "quiver" | "heatmap";
+  | "function"
+  | "polar"
+  | "parametric"
+  | "contour"
+  | "quiver"
+  | "heatmap"
+  | "scalarOde";
 
 export interface CompiledExprEntry {
   tex?: string;
@@ -111,6 +138,7 @@ interface PlotExpressionsSectionProps {
   legendById?: Map<string, CodomainLegendMeta>;
   params?: ParameterStoreController;
   inspectionResults?: Map<string, BivariateDiffResult>;
+  vectorFieldInspectionResults?: Map<string, VectorFieldInspectResult>;
   selectedInspectionPoint?: { functionId: string; pointId: string } | null;
   onSelectInspectionPoint?: (
     target: { functionId: string; pointId: string } | null,
@@ -122,6 +150,21 @@ interface PlotExpressionsSectionProps {
     patch: Partial<BivariateInspectionPoint>,
   ) => void;
   onRemoveInspectionPoint?: (functionId: string, pointId: string) => void;
+  odeResults?: Map<string, OdeIntegrationResult>;
+  odeEquilibria?: Map<string, EquilibriumAnalysis[]>;
+  selectedOdeIC?: { itemId: string; icId: string } | null;
+  onSelectOdeIC?: (target: { itemId: string; icId: string } | null) => void;
+  onAddOdeIC?: (itemId: string) => void;
+  onUpdateOdeIC?: (
+    itemId: string,
+    icId: string,
+    patch: Partial<OdeInitialCondition>,
+  ) => void;
+  onRemoveOdeIC?: (itemId: string, icId: string) => void;
+  selectedEquilibrium?: { itemId: string; eqIndex: number } | null;
+  onSelectEquilibrium?: (
+    target: { itemId: string; eqIndex: number } | null,
+  ) => void;
 }
 
 interface SharedRowActions {
@@ -1278,25 +1321,494 @@ function BivariateFunctionRow({
   );
 }
 
-function VectorFieldRow({
-  item,
-  compiled,
+function VectorFieldScalarOverlaySection({
+  toggleLabel,
+  contourLabel,
+  symbolText,
+  colorAriaLabel,
+  config,
+  defaults,
   legend,
-  divLegend,
   supportsHeatmap,
   isHeatmapObscured,
   supportsColormapRamps,
-  actions,
+  onChange,
 }: {
-  item: Extract<Plot2dExprItem, { kind: "quiver" }>;
-  compiled?: CompiledQuiverEntry;
+  toggleLabel: string;
+  contourLabel: string;
+  symbolText: string;
+  colorAriaLabel: string;
+  config: VectorFieldScalarOverlayConfig;
+  defaults: VectorFieldScalarOverlayConfig;
   legend?: CodomainLegendMeta;
-  divLegend?: CodomainLegendMeta;
   supportsHeatmap: boolean;
   isHeatmapObscured: boolean;
   supportsColormapRamps: boolean;
-  actions: SharedRowActions;
+  onChange: (patch: Partial<VectorFieldScalarOverlayConfig>) => void;
 }) {
+  const showHeatmap = supportsHeatmap && config.showHeatmap;
+  const hmRampId: RampId =
+    config.heatmapColormap === "grayscale"
+      ? "greys"
+      : (getRampDef(config.heatmapColormap).id as RampId);
+
+  return (
+    <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
+      <CheckboxControl
+        label={toggleLabel}
+        checked={config.enabled}
+        onChange={(enabled) => onChange({ enabled })}
+      />
+      {config.enabled && (
+        <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
+          <CheckboxControl
+            label={contourLabel}
+            checked={config.showContours}
+            onChange={(showContours) => onChange({ showContours })}
+          />
+          {config.showContours && (
+            <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
+              <div className="grid grid-cols-2 gap-2">
+                <SliderControl
+                  label="Levels"
+                  valueText={`${config.levels}`}
+                  min={2}
+                  max={24}
+                  step={1}
+                  value={config.levels}
+                  defaultValue={defaults.levels}
+                  onChange={(levels) => onChange({ levels })}
+                />
+                <SliderControl
+                  label="Line width"
+                  valueText={`${config.lineWidth.toFixed(1)} px`}
+                  min={0.6}
+                  max={5}
+                  step={0.1}
+                  value={config.lineWidth}
+                  defaultValue={defaults.lineWidth}
+                  onChange={(lineWidth) => onChange({ lineWidth })}
+                />
+              </div>
+              {supportsColormapRamps && (
+                <>
+                  <CheckboxControl
+                    label={
+                      showHeatmap
+                        ? "Match heatmap color ramp"
+                        : "Use colormap ramp"
+                    }
+                    checked={config.useColormap}
+                    onChange={(checked) =>
+                      onChange({
+                        useColormap: checked,
+                        rampId:
+                          checked && showHeatmap ? hmRampId : config.rampId,
+                      })
+                    }
+                  />
+                  {config.useColormap && !showHeatmap && (
+                    <RampSelect
+                      label="Contour ramp"
+                      value={config.rampId}
+                      onChange={(nextRampId: RampId) =>
+                        onChange({ rampId: nextRampId })
+                      }
+                    />
+                  )}
+                </>
+              )}
+              {!config.useColormap && (
+                <div className="flex items-center justify-between text-[11px] text-text/75">
+                  <span>Contour color</span>
+                  <PlotColorSwatch
+                    color={config.color}
+                    label={colorAriaLabel}
+                    onChange={(color) => onChange({ color })}
+                  />
+                </div>
+              )}
+              {legend?.isConstant && (
+                <p className="text-[10.5px] text-text/55 leading-snug">
+                  Constant in view: {symbolText} ≈{" "}
+                  {formatValue(legend.constantValue ?? 0, 3)} (no contour
+                  crossings).
+                </p>
+              )}
+            </div>
+          )}
+
+          {supportsHeatmap && (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <CheckboxControl
+                  label="Heatmap"
+                  checked={showHeatmap}
+                  onChange={(checked) => {
+                    const patch: Partial<VectorFieldScalarOverlayConfig> = {
+                      showHeatmap: checked,
+                      heatmapColormap: hmRampId,
+                      heatmapOpacity: config.heatmapOpacity,
+                    };
+                    if (checked) {
+                      patch.useColormap = true;
+                      patch.rampId = hmRampId;
+                    }
+                    onChange(patch);
+                  }}
+                />
+                {showHeatmap && isHeatmapObscured && (
+                  <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                    obscured
+                  </span>
+                )}
+              </div>
+              {showHeatmap && (
+                <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
+                  <RampSelect
+                    label="Colormap"
+                    value={hmRampId}
+                    onChange={(nextRamp: RampId) => {
+                      const patch: Partial<VectorFieldScalarOverlayConfig> = {
+                        heatmapColormap: nextRamp,
+                      };
+                      if (config.useColormap && config.rampId === hmRampId) {
+                        patch.rampId = nextRamp;
+                      }
+                      onChange(patch);
+                    }}
+                  />
+                  <SliderControl
+                    label="Opacity"
+                    valueText={`${Math.round(config.heatmapOpacity * 100)}%`}
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={config.heatmapOpacity}
+                    defaultValue={defaults.heatmapOpacity}
+                    onChange={(heatmapOpacity) => onChange({ heatmapOpacity })}
+                  />
+                </div>
+              )}
+            </>
+          )}
+
+          <CheckboxControl
+            label="Center range at 0"
+            checked={config.symmetricRange}
+            onChange={(symmetricRange) => onChange({ symmetricRange })}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function VectorFieldInspectionSection({
+  itemId,
+  inspectionPoints,
+  vectorFieldInspectionResults,
+  selectedInspectionPoint,
+  onSelectInspectionPoint,
+  onAddInspectionPoint,
+  onUpdateInspectionPoint,
+  onRemoveInspectionPoint,
+}: {
+  itemId: string;
+  inspectionPoints: BivariateInspectionPoint[];
+  vectorFieldInspectionResults?: Map<string, VectorFieldInspectResult>;
+  selectedInspectionPoint?: { functionId: string; pointId: string } | null;
+  onSelectInspectionPoint?: (
+    target: { functionId: string; pointId: string } | null,
+  ) => void;
+  onAddInspectionPoint?: (functionId: string) => void;
+  onUpdateInspectionPoint?: (
+    functionId: string,
+    pointId: string,
+    patch: Partial<BivariateInspectionPoint>,
+  ) => void;
+  onRemoveInspectionPoint?: (functionId: string, pointId: string) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10.5px] font-medium text-text/65">
+          Inspection points ({inspectionPoints.length})
+        </span>
+        {onAddInspectionPoint && (
+          <button
+            type="button"
+            onClick={() => onAddInspectionPoint(itemId)}
+            className="rounded-sm border border-text/20 dark:border-white/20 px-1.5 py-0.5 text-[10.5px] font-medium text-text/85 hover:bg-text/5 dark:hover:bg-white/10 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            + Add point
+          </button>
+        )}
+      </div>
+
+      {inspectionPoints.length === 0 ? (
+        <p className="text-[10.5px] text-text/55 leading-snug">
+          Use Inspect mode on the canvas or + Add point to evaluate F, ‖F‖, ∇·F,
+          and (∇×F)z.
+        </p>
+      ) : (
+        <div className="flex flex-col gap-1.5">
+          {inspectionPoints.map((pt) => {
+            const isSel =
+              selectedInspectionPoint?.functionId === itemId &&
+              selectedInspectionPoint?.pointId === pt.id;
+            const res = vectorFieldInspectionResults?.get(`${itemId}:${pt.id}`);
+            const divHint =
+              res?.divergence === null || res?.divergence === undefined
+                ? null
+                : res.divergence > 1e-6
+                  ? "source"
+                  : res.divergence < -1e-6
+                    ? "sink"
+                    : "zero";
+            const curlHint =
+              res?.curl === null || res?.curl === undefined
+                ? null
+                : res.curl > 1e-6
+                  ? "CCW"
+                  : res.curl < -1e-6
+                    ? "CW"
+                    : "zero";
+
+            return (
+              <div
+                key={pt.id}
+                className={`rounded-sm border px-2 py-1.5 transition-colors ${
+                  isSel
+                    ? "border-secondary/60 bg-secondary/4 dark:border-indigo-400/50 dark:bg-indigo-500/10"
+                    : "border-text/12 dark:border-white/12"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <PlotColorSwatch
+                      color={pt.color}
+                      label={`Color for ${pt.label}`}
+                      onChange={(color) =>
+                        onUpdateInspectionPoint?.(itemId, pt.id, { color })
+                      }
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSelectInspectionPoint?.(
+                          isSel ? null : { functionId: itemId, pointId: pt.id },
+                        )
+                      }
+                      className="flex min-w-0 items-center gap-1.5 text-left cursor-pointer"
+                    >
+                      <span className="text-[11.5px] font-semibold text-text/90">
+                        {pt.label}
+                      </span>
+                      <span className="truncate font-mono text-[10px] tabular-nums text-text/55">
+                        ({pt.x.toFixed(2)}, {pt.y.toFixed(2)})
+                      </span>
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <PlotExpandButton
+                      expanded={isSel}
+                      onToggle={() =>
+                        onSelectInspectionPoint?.(
+                          isSel ? null : { functionId: itemId, pointId: pt.id },
+                        )
+                      }
+                    />
+                    <PlotVisibilityButton
+                      visible={pt.visible}
+                      label={`Toggle ${pt.label} visibility`}
+                      onToggle={() =>
+                        onUpdateInspectionPoint?.(itemId, pt.id, {
+                          visible: !pt.visible,
+                        })
+                      }
+                    />
+                    <PlotRemoveButton
+                      onClick={() => onRemoveInspectionPoint?.(itemId, pt.id)}
+                      label={`Remove ${pt.label}`}
+                    />
+                  </div>
+                </div>
+
+                {isSel && (
+                  <div className="mt-2 pt-2 border-t border-text/10 dark:border-white/10 flex flex-col gap-2">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <PlotNumField
+                        label="x"
+                        value={Number(pt.x.toFixed(4))}
+                        step={0.1}
+                        onChange={(x) =>
+                          onUpdateInspectionPoint?.(itemId, pt.id, { x })
+                        }
+                      />
+                      <PlotNumField
+                        label="y"
+                        value={Number(pt.y.toFixed(4))}
+                        step={0.1}
+                        onChange={(y) =>
+                          onUpdateInspectionPoint?.(itemId, pt.id, { y })
+                        }
+                      />
+                    </div>
+
+                    {res?.valid ? (
+                      <div className="space-y-1 text-[10.5px] font-mono tabular-nums pt-1 border-t border-text/10 dark:border-white/10">
+                        <div className="flex justify-between gap-2">
+                          <span className="text-text/55">P(x, y)</span>
+                          <span>{formatDiffNum(res.p, 4)}</span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-text/55">Q(x, y)</span>
+                          <span>{formatDiffNum(res.q, 4)}</span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-text/55">F = (P, Q)</span>
+                          <span className="text-text/95">
+                            ({formatDiffNum(res.p, 3)},{" "}
+                            {formatDiffNum(res.q, 3)})
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span className="text-text/55">‖F‖</span>
+                          <span className="text-text/95">
+                            {formatDiffNum(res.mag, 4)}
+                          </span>
+                        </div>
+                        <div className="pt-1 border-t border-text/10 dark:border-white/10 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-text/55">∇·F</span>
+                            <span className="flex items-center gap-1.5">
+                              <span>{formatDiffNum(res.divergence, 4)}</span>
+                              {divHint && (
+                                <span
+                                  className={`text-[10px] font-sans font-medium ${
+                                    divHint === "source"
+                                      ? "text-rose-700 dark:text-rose-300"
+                                      : divHint === "sink"
+                                        ? "text-sky-700 dark:text-sky-300"
+                                        : "text-text/55"
+                                  }`}
+                                >
+                                  {divHint}
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-text/55">(∇×F)z</span>
+                            <span className="flex items-center gap-1.5">
+                              <span>{formatDiffNum(res.curl, 4)}</span>
+                              {curlHint && (
+                                <span
+                                  className={`text-[10px] font-sans font-medium ${
+                                    curlHint === "CCW"
+                                      ? "text-emerald-700 dark:text-emerald-300"
+                                      : curlHint === "CW"
+                                        ? "text-violet-700 dark:text-violet-300"
+                                        : "text-text/55"
+                                  }`}
+                                >
+                                  {curlHint}
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                          {res.note && (
+                            <p className="font-sans text-[10px] text-amber-700 dark:text-amber-300">
+                              {res.note}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-[10.5px] text-amber-700 dark:text-amber-300">
+                        {res?.note ?? "Undefined at this point"}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function VectorFieldRow({
+  item,
+  coordMode,
+  compiled,
+  legend,
+  divLegend,
+  curlLegend,
+  supportsHeatmap,
+  isDivHeatmapObscured,
+  isCurlHeatmapObscured,
+  supportsColormapRamps,
+  actions,
+  vectorFieldInspectionResults,
+  selectedInspectionPoint,
+  onSelectInspectionPoint,
+  onAddInspectionPoint,
+  onUpdateInspectionPoint,
+  onRemoveInspectionPoint,
+  odeResults,
+  odeEquilibria,
+  selectedOdeIC,
+  onSelectOdeIC,
+  onAddOdeIC,
+  onUpdateOdeIC,
+  onRemoveOdeIC,
+  selectedEquilibrium,
+  onSelectEquilibrium,
+}: {
+  item: Extract<Plot2dExprItem, { kind: "quiver" }>;
+  coordMode: "cartesian" | "polar";
+  compiled?: CompiledQuiverEntry;
+  legend?: CodomainLegendMeta;
+  divLegend?: CodomainLegendMeta;
+  curlLegend?: CodomainLegendMeta;
+  supportsHeatmap: boolean;
+  isDivHeatmapObscured: boolean;
+  isCurlHeatmapObscured: boolean;
+  supportsColormapRamps: boolean;
+  actions: SharedRowActions;
+  vectorFieldInspectionResults?: Map<string, VectorFieldInspectResult>;
+  selectedInspectionPoint?: { functionId: string; pointId: string } | null;
+  onSelectInspectionPoint?: (
+    target: { functionId: string; pointId: string } | null,
+  ) => void;
+  onAddInspectionPoint?: (functionId: string) => void;
+  onUpdateInspectionPoint?: (
+    functionId: string,
+    pointId: string,
+    patch: Partial<BivariateInspectionPoint>,
+  ) => void;
+  onRemoveInspectionPoint?: (functionId: string, pointId: string) => void;
+  odeResults?: Map<string, OdeIntegrationResult>;
+  odeEquilibria?: Map<string, EquilibriumAnalysis[]>;
+  selectedOdeIC?: { itemId: string; icId: string } | null;
+  onSelectOdeIC?: (target: { itemId: string; icId: string } | null) => void;
+  onAddOdeIC?: (itemId: string) => void;
+  onUpdateOdeIC?: (
+    itemId: string,
+    icId: string,
+    patch: Partial<OdeInitialCondition>,
+  ) => void;
+  onRemoveOdeIC?: (itemId: string, icId: string) => void;
+  selectedEquilibrium?: { itemId: string; eqIndex: number } | null;
+  onSelectEquilibrium?: (
+    target: { itemId: string; eqIndex: number } | null,
+  ) => void;
+}) {
+  const inspectionPoints = item.inspectionPoints ?? [];
   const vfMode: VectorFieldMode = item.mode ?? "quiver";
   const isStream = vfMode === "streamlines";
   const rampId: RampId = item.rampId ?? "plasma";
@@ -1306,6 +1818,45 @@ function VectorFieldRow({
   const activeColorByMag = isStream
     ? streamColorByMagnitude
     : item.colorByMagnitude;
+
+  const dynSys = resolveVectorFieldDynamicalSystem(item.dynamicalSystem);
+  const dynSysActive = coordMode === "cartesian" && dynSys.enabled;
+  const showDirField = !dynSysActive || dynSys.showDirectionField;
+  const updateDynSys = (patch: Partial<VectorFieldDynamicalSystemConfig>) =>
+    actions.onUpdate({ dynamicalSystem: { ...dynSys, ...patch } });
+  const handleToggleDynSys = (enabled: boolean) => {
+    if (enabled) {
+      let nextIcs = dynSys.initialConditions;
+      let seedIcId: string | null = null;
+      if (nextIcs.length === 0) {
+        seedIcId = `${item.id}-ic-1`;
+        nextIcs = [
+          {
+            id: seedIcId,
+            label: "C₁",
+            x: 1.5,
+            y: 0.5,
+            color: ODE_IC_COLORS[0],
+            visible: true,
+          },
+        ];
+      }
+      updateDynSys({ enabled: true, initialConditions: nextIcs });
+      if (seedIcId) {
+        onSelectOdeIC?.({ itemId: item.id, icId: seedIcId });
+      }
+    } else {
+      updateDynSys({ enabled: false });
+      if (selectedOdeIC?.itemId === item.id) {
+        onSelectOdeIC?.(null);
+      }
+      if (selectedEquilibrium?.itemId === item.id) {
+        onSelectEquilibrium?.(null);
+      }
+    }
+  };
+  const equilibria = dynSysActive ? (odeEquilibria?.get(item.id) ?? []) : [];
+
   const div: VectorFieldDivergenceConfig = {
     ...DEFAULT_VECTOR_FIELD_DIVERGENCE,
     ...(item.divergence ?? {}),
@@ -1322,6 +1873,25 @@ function VectorFieldRow({
   const divPreviewRampId = showDivHeatmap ? divHmRampId : div.rampId;
   const updateDiv = (patch: Partial<VectorFieldDivergenceConfig>) =>
     actions.onUpdate({ divergence: { ...div, ...patch } });
+
+  const curl: VectorFieldCurlConfig = {
+    ...DEFAULT_VECTOR_FIELD_CURL,
+    ...(item.curl ?? {}),
+  };
+  const showCurlHeatmap = supportsHeatmap && curl.showHeatmap;
+  const curlHmRampId: RampId =
+    curl.heatmapColormap === "grayscale"
+      ? "greys"
+      : (getRampDef(curl.heatmapColormap).id as RampId);
+  const showCurlRampBar =
+    supportsColormapRamps &&
+    curl.enabled &&
+    ((showCurlHeatmap && curlHmRampId) ||
+      (curl.showContours && curl.useColormap));
+  const curlPreviewRampId = showCurlHeatmap ? curlHmRampId : curl.rampId;
+  const updateCurl = (patch: Partial<VectorFieldCurlConfig>) =>
+    actions.onUpdate({ curl: { ...curl, ...patch } });
+
   const rowParams = actions.params
     ? extractParametersFromExpressions([
         { expr: item.pExpr, context: "scalar2d" },
@@ -1334,7 +1904,7 @@ function VectorFieldRow({
       name={item.name}
       color={item.color}
       visible={item.visible}
-      title={`${isStream ? "Streamlines" : "Quiver"} ${item.name}`}
+      title={`${isStream ? "Streamlines" : "Quiver"}${dynSysActive ? " (ODE)" : ""} ${item.name}`}
       expand={{}}
       actions={actions}
       error={compiled?.error}
@@ -1345,11 +1915,15 @@ function VectorFieldRow({
         compiled?.pTex &&
         compiled?.qTex && (
           <TexPreview
-            math={`\\mathbf{F} = (${compiled.pTex},\\; ${compiled.qTex})`}
+            math={
+              dynSysActive
+                ? `x'=${compiled.pTex},\\; y'=${compiled.qTex}`
+                : `\\mathbf{F} = (${compiled.pTex},\\; ${compiled.qTex})`
+            }
           />
         )}
 
-      {supportsColormapRamps && activeColorByMag && (
+      {supportsColormapRamps && showDirField && activeColorByMag && (
         <RampPreviewBar rampId={rampId} legend={legend} rangePrefix="‖F‖" />
       )}
 
@@ -1361,229 +1935,509 @@ function VectorFieldRow({
         />
       )}
 
+      {showCurlRampBar && (
+        <RampPreviewBar
+          rampId={curlPreviewRampId}
+          legend={curlLegend}
+          rangePrefix="(∇×F)z"
+        />
+      )}
+
       {actions.open && (
         <div className="flex flex-col gap-2 pl-6">
           <div className="flex flex-col gap-1.5">
             <LabeledExpressionRow
-              prefix="P="
+              prefix={dynSysActive ? "x'=" : "P="}
               prefixClassName="w-6 shrink-0 font-mono text-[10.5px] text-text/70"
               mode={actions.inputMode}
-              ariaLabel={`Vector field P(x,y) for ${item.name}`}
-              keyboardLabel={`${item.name} P(x,y)`}
+              ariaLabel={
+                dynSysActive
+                  ? `Dynamical system dx/dt = f(x,y) for ${item.name}`
+                  : `Vector field P(x,y) for ${item.name}`
+              }
+              keyboardLabel={
+                dynSysActive ? `${item.name} dx/dt` : `${item.name} P(x,y)`
+              }
               value={item.pExpr}
               onChange={(pExpr) => actions.onUpdate({ pExpr })}
             />
             <LabeledExpressionRow
-              prefix="Q="
+              prefix={dynSysActive ? "y'=" : "Q="}
               prefixClassName="w-6 shrink-0 font-mono text-[10.5px] text-text/70"
               mode={actions.inputMode}
-              ariaLabel={`Vector field Q(x,y) for ${item.name}`}
-              keyboardLabel={`${item.name} Q(x,y)`}
+              ariaLabel={
+                dynSysActive
+                  ? `Dynamical system dy/dt = g(x,y) for ${item.name}`
+                  : `Vector field Q(x,y) for ${item.name}`
+              }
+              keyboardLabel={
+                dynSysActive ? `${item.name} dy/dt` : `${item.name} Q(x,y)`
+              }
               value={item.qExpr}
               onChange={(qExpr) => actions.onUpdate({ qExpr })}
             />
           </div>
 
-          <VectorFieldControls
-            name={item.name}
-            mode={vfMode}
-            density={item.density}
-            scale={item.scale}
-            normalize={item.normalize ?? DEFAULT_QUIVER_SETTINGS.normalize}
-            headSize={item.headSize ?? DEFAULT_QUIVER_SETTINGS.headSize}
-            colorByMagnitude={item.colorByMagnitude}
-            rampId={rampId}
-            streamDensity={
-              item.streamDensity ?? DEFAULT_STREAMLINE_SETTINGS.streamDensity
-            }
-            streamMaxLength={
-              item.streamMaxLength ??
-              DEFAULT_STREAMLINE_SETTINGS.streamMaxLength
-            }
-            streamStepSize={
-              item.streamStepSize ?? DEFAULT_STREAMLINE_SETTINGS.streamStepSize
-            }
-            streamDirection={
-              item.streamDirection ??
-              DEFAULT_STREAMLINE_SETTINGS.streamDirection
-            }
-            streamShowArrows={
-              item.streamShowArrows ??
-              DEFAULT_STREAMLINE_SETTINGS.streamShowArrows
-            }
-            streamArrowSize={
-              item.streamArrowSize ??
-              DEFAULT_STREAMLINE_SETTINGS.streamArrowSize
-            }
-            streamArrowSpacing={
-              item.streamArrowSpacing ??
-              DEFAULT_STREAMLINE_SETTINGS.streamArrowSpacing
-            }
-            streamLineWidth={
-              item.streamLineWidth ??
-              DEFAULT_STREAMLINE_SETTINGS.streamLineWidth
-            }
-            streamColorByMagnitude={streamColorByMagnitude}
-            supportsColormapRamps={supportsColormapRamps}
-            onChange={(patch) => actions.onUpdate(patch)}
-          />
-
-          {/* Divergence ∇·F(x,y) overlay */}
-          <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
-            <CheckboxControl
-              label="Divergence ∇·F(x,y)"
-              checked={div.enabled}
-              onChange={(enabled) => updateDiv({ enabled })}
+          {dynSysActive ? (
+            <div className="flex flex-col gap-1.5 pt-1 border-t border-text/10 dark:border-white/10">
+              <CheckboxControl
+                label="Direction field"
+                checked={dynSys.showDirectionField}
+                onChange={(showDirectionField) =>
+                  updateDynSys({ showDirectionField })
+                }
+              />
+              {dynSys.showDirectionField && (
+                <div className="pl-2 flex flex-col gap-2">
+                  <VectorFieldControls
+                    name={item.name}
+                    mode={vfMode}
+                    density={item.density}
+                    scale={item.scale}
+                    normalize={
+                      item.normalize ?? DEFAULT_QUIVER_SETTINGS.normalize
+                    }
+                    headSize={item.headSize ?? DEFAULT_QUIVER_SETTINGS.headSize}
+                    colorByMagnitude={item.colorByMagnitude}
+                    rampId={rampId}
+                    streamDensity={
+                      item.streamDensity ??
+                      DEFAULT_STREAMLINE_SETTINGS.streamDensity
+                    }
+                    streamMaxLength={
+                      item.streamMaxLength ??
+                      DEFAULT_STREAMLINE_SETTINGS.streamMaxLength
+                    }
+                    streamStepSize={
+                      item.streamStepSize ??
+                      DEFAULT_STREAMLINE_SETTINGS.streamStepSize
+                    }
+                    streamDirection={
+                      item.streamDirection ??
+                      DEFAULT_STREAMLINE_SETTINGS.streamDirection
+                    }
+                    streamShowArrows={
+                      item.streamShowArrows ??
+                      DEFAULT_STREAMLINE_SETTINGS.streamShowArrows
+                    }
+                    streamArrowSize={
+                      item.streamArrowSize ??
+                      DEFAULT_STREAMLINE_SETTINGS.streamArrowSize
+                    }
+                    streamArrowSpacing={
+                      item.streamArrowSpacing ??
+                      DEFAULT_STREAMLINE_SETTINGS.streamArrowSpacing
+                    }
+                    streamLineWidth={
+                      item.streamLineWidth ??
+                      DEFAULT_STREAMLINE_SETTINGS.streamLineWidth
+                    }
+                    streamColorByMagnitude={streamColorByMagnitude}
+                    supportsColormapRamps={supportsColormapRamps}
+                    onChange={(patch) => actions.onUpdate(patch)}
+                  />
+                </div>
+              )}
+            </div>
+          ) : (
+            <VectorFieldControls
+              name={item.name}
+              mode={vfMode}
+              density={item.density}
+              scale={item.scale}
+              normalize={item.normalize ?? DEFAULT_QUIVER_SETTINGS.normalize}
+              headSize={item.headSize ?? DEFAULT_QUIVER_SETTINGS.headSize}
+              colorByMagnitude={item.colorByMagnitude}
+              rampId={rampId}
+              streamDensity={
+                item.streamDensity ?? DEFAULT_STREAMLINE_SETTINGS.streamDensity
+              }
+              streamMaxLength={
+                item.streamMaxLength ??
+                DEFAULT_STREAMLINE_SETTINGS.streamMaxLength
+              }
+              streamStepSize={
+                item.streamStepSize ??
+                DEFAULT_STREAMLINE_SETTINGS.streamStepSize
+              }
+              streamDirection={
+                item.streamDirection ??
+                DEFAULT_STREAMLINE_SETTINGS.streamDirection
+              }
+              streamShowArrows={
+                item.streamShowArrows ??
+                DEFAULT_STREAMLINE_SETTINGS.streamShowArrows
+              }
+              streamArrowSize={
+                item.streamArrowSize ??
+                DEFAULT_STREAMLINE_SETTINGS.streamArrowSize
+              }
+              streamArrowSpacing={
+                item.streamArrowSpacing ??
+                DEFAULT_STREAMLINE_SETTINGS.streamArrowSpacing
+              }
+              streamLineWidth={
+                item.streamLineWidth ??
+                DEFAULT_STREAMLINE_SETTINGS.streamLineWidth
+              }
+              streamColorByMagnitude={streamColorByMagnitude}
+              supportsColormapRamps={supportsColormapRamps}
+              onChange={(patch) => actions.onUpdate(patch)}
             />
-            {div.enabled && (
-              <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
-                <CheckboxControl
-                  label="Contour lines ∇·F = c"
-                  checked={div.showContours}
-                  onChange={(showContours) => updateDiv({ showContours })}
-                />
-                {div.showContours && (
-                  <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
-                    <div className="grid grid-cols-2 gap-2">
-                      <SliderControl
-                        label="Levels"
-                        valueText={`${div.levels}`}
-                        min={2}
-                        max={24}
-                        step={1}
-                        value={div.levels}
-                        defaultValue={DEFAULT_VECTOR_FIELD_DIVERGENCE.levels}
-                        onChange={(levels) => updateDiv({ levels })}
+          )}
+
+          {coordMode === "cartesian" && (
+            <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
+              <CheckboxControl
+                label="Dynamical System (x' = f, y' = g)"
+                checked={dynSys.enabled}
+                onChange={handleToggleDynSys}
+              />
+
+              {dynSys.enabled && (
+                <div className="flex flex-col gap-2 pl-2 border-l border-text/12 dark:border-white/12">
+                  <CheckboxControl
+                    label="Phase trajectories"
+                    checked={dynSys.showTrajectories}
+                    onChange={(showTrajectories) =>
+                      updateDynSys({ showTrajectories })
+                    }
+                  />
+                  {dynSys.showTrajectories && (
+                    <div className="flex flex-col gap-1.5 pl-4">
+                      <CheckboxControl
+                        label="Flow arrows"
+                        checked={dynSys.showTrajectoryArrows}
+                        onChange={(showTrajectoryArrows) =>
+                          updateDynSys({ showTrajectoryArrows })
+                        }
                       />
                       <SliderControl
                         label="Line width"
-                        valueText={`${div.lineWidth.toFixed(1)} px`}
-                        min={0.6}
-                        max={5}
+                        valueText={`${dynSys.trajectoryLineWidth.toFixed(1)}px`}
+                        min={1}
+                        max={4.5}
                         step={0.1}
-                        value={div.lineWidth}
-                        defaultValue={DEFAULT_VECTOR_FIELD_DIVERGENCE.lineWidth}
-                        onChange={(lineWidth) => updateDiv({ lineWidth })}
+                        value={dynSys.trajectoryLineWidth}
+                        defaultValue={
+                          DEFAULT_DYNAMIC_SYSTEM_SETTINGS.trajectoryLineWidth
+                        }
+                        onChange={(trajectoryLineWidth) =>
+                          updateDynSys({ trajectoryLineWidth })
+                        }
                       />
                     </div>
-                    {supportsColormapRamps && (
-                      <>
-                        <CheckboxControl
-                          label={
-                            showDivHeatmap
-                              ? "Match heatmap color ramp"
-                              : "Use colormap ramp"
-                          }
-                          checked={div.useColormap}
-                          onChange={(checked) =>
-                            updateDiv({
-                              useColormap: checked,
-                              rampId:
-                                checked && showDivHeatmap
-                                  ? divHmRampId
-                                  : div.rampId,
-                            })
-                          }
-                        />
-                        {div.useColormap && !showDivHeatmap && (
-                          <RampSelect
-                            label="Contour ramp"
-                            value={div.rampId}
-                            onChange={(nextRampId: RampId) =>
-                              updateDiv({ rampId: nextRampId })
-                            }
-                          />
-                        )}
-                      </>
-                    )}
-                    {!div.useColormap && (
-                      <div className="flex items-center justify-between text-[11px] text-text/75">
-                        <span>Contour color</span>
-                        <PlotColorSwatch
-                          color={div.color}
-                          label={`Divergence contour color for ${item.name}`}
-                          onChange={(color) => updateDiv({ color })}
-                        />
-                      </div>
-                    )}
-                    {divLegend?.isConstant && (
-                      <p className="text-[10.5px] text-text/55 leading-snug">
-                        Constant in view: ∇·F ≈{" "}
-                        {formatValue(divLegend.constantValue ?? 0, 3)} (no
-                        contour crossings).
-                      </p>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <CheckboxControl
+                      label="x-nullcline (x'=0)"
+                      checked={dynSys.showNullclineX}
+                      onChange={(showNullclineX) =>
+                        updateDynSys({ showNullclineX })
+                      }
+                    />
+                    {dynSys.showNullclineX && (
+                      <PlotColorSwatch
+                        color={dynSys.nullclineXColor}
+                        label={`x-nullcline color for ${item.name}`}
+                        onChange={(nullclineXColor) =>
+                          updateDynSys({ nullclineXColor })
+                        }
+                      />
                     )}
                   </div>
-                )}
 
-                {supportsHeatmap && (
-                  <>
-                    <div className="flex items-center justify-between gap-2">
-                      <CheckboxControl
-                        label="Heatmap"
-                        checked={showDivHeatmap}
-                        onChange={(checked) => {
-                          const patch: Partial<VectorFieldDivergenceConfig> = {
-                            showHeatmap: checked,
-                            heatmapColormap: divHmRampId,
-                            heatmapOpacity: div.heatmapOpacity,
-                          };
-                          if (checked) {
-                            patch.useColormap = true;
-                            patch.rampId = divHmRampId;
-                          }
-                          updateDiv(patch);
-                        }}
+                  <div className="flex items-center justify-between gap-2">
+                    <CheckboxControl
+                      label="y-nullcline (y'=0)"
+                      checked={dynSys.showNullclineY}
+                      onChange={(showNullclineY) =>
+                        updateDynSys({ showNullclineY })
+                      }
+                    />
+                    {dynSys.showNullclineY && (
+                      <PlotColorSwatch
+                        color={dynSys.nullclineYColor}
+                        label={`y-nullcline color for ${item.name}`}
+                        onChange={(nullclineYColor) =>
+                          updateDynSys({ nullclineYColor })
+                        }
                       />
-                      {showDivHeatmap && isHeatmapObscured && (
-                        <span className="text-[10px] text-amber-600 dark:text-amber-400">
-                          obscured
-                        </span>
-                      )}
-                    </div>
-                    {showDivHeatmap && (
-                      <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
-                        <RampSelect
-                          label="Colormap"
-                          value={divHmRampId}
-                          onChange={(nextRamp: RampId) => {
-                            const patch: Partial<VectorFieldDivergenceConfig> =
-                              {
-                                heatmapColormap: nextRamp,
-                              };
-                            if (div.useColormap && div.rampId === divHmRampId) {
-                              patch.rampId = nextRamp;
-                            }
-                            updateDiv(patch);
-                          }}
-                        />
-                        <SliderControl
-                          label="Opacity"
-                          valueText={`${Math.round(div.heatmapOpacity * 100)}%`}
-                          min={0.1}
-                          max={1}
-                          step={0.05}
-                          value={div.heatmapOpacity}
-                          defaultValue={
-                            DEFAULT_VECTOR_FIELD_DIVERGENCE.heatmapOpacity
-                          }
-                          onChange={(heatmapOpacity) =>
-                            updateDiv({ heatmapOpacity })
-                          }
-                        />
-                      </div>
                     )}
-                  </>
-                )}
+                  </div>
 
-                <CheckboxControl
-                  label="Center range at 0"
-                  checked={div.symmetricRange}
-                  onChange={(symmetricRange) => updateDiv({ symmetricRange })}
+                  {(dynSys.showNullclineX || dynSys.showNullclineY) && (
+                    <div className="pl-4">
+                      <SliderControl
+                        label="Nullcline width"
+                        valueText={`${dynSys.nullclineLineWidth.toFixed(1)}px`}
+                        min={0.8}
+                        max={3.5}
+                        step={0.1}
+                        value={dynSys.nullclineLineWidth}
+                        defaultValue={
+                          DEFAULT_DYNAMIC_SYSTEM_SETTINGS.nullclineLineWidth
+                        }
+                        onChange={(nullclineLineWidth) =>
+                          updateDynSys({ nullclineLineWidth })
+                        }
+                      />
+                    </div>
+                  )}
+
+                  <CheckboxControl
+                    label="Equilibrium points"
+                    checked={dynSys.showEquilibria}
+                    onChange={(showEquilibria) =>
+                      updateDynSys({ showEquilibria })
+                    }
+                  />
+
+                  <OdeInitialConditionsSection
+                    itemId={item.id}
+                    initialConditions={dynSys.initialConditions}
+                    defaultDirection={dynSys.solver.direction}
+                    coordLabels={["x₀", "y₀"]}
+                    results={odeResults}
+                    selectedIC={selectedOdeIC}
+                    onSelectIC={onSelectOdeIC}
+                    onAddIC={onAddOdeIC}
+                    onUpdateIC={onUpdateOdeIC}
+                    onRemoveIC={onRemoveOdeIC}
+                  />
+
+                  {dynSys.showEquilibria && (
+                    <OdeEquilibriaSection
+                      itemId={item.id}
+                      equilibria={equilibria}
+                      selectedEquilibrium={selectedEquilibrium}
+                      onSelectEquilibrium={onSelectEquilibrium}
+                    />
+                  )}
+
+                  <OdeSolverSection
+                    solver={dynSys.solver}
+                    isScalar={false}
+                    onChange={(patch) =>
+                      updateDynSys({ solver: { ...dynSys.solver, ...patch } })
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          <VectorFieldScalarOverlaySection
+            toggleLabel="Divergence ∇·F(x,y)"
+            contourLabel="Contour lines ∇·F = c"
+            symbolText="∇·F"
+            colorAriaLabel={`Divergence contour color for ${item.name}`}
+            config={div}
+            defaults={DEFAULT_VECTOR_FIELD_DIVERGENCE}
+            legend={divLegend}
+            supportsHeatmap={supportsHeatmap}
+            isHeatmapObscured={isDivHeatmapObscured}
+            supportsColormapRamps={supportsColormapRamps}
+            onChange={updateDiv}
+          />
+
+          <VectorFieldScalarOverlaySection
+            toggleLabel="Curl (∇×F)z (signed)"
+            contourLabel="Contour lines (∇×F)z = c"
+            symbolText="(∇×F)z"
+            colorAriaLabel={`Curl contour color for ${item.name}`}
+            config={curl}
+            defaults={DEFAULT_VECTOR_FIELD_CURL}
+            legend={curlLegend}
+            supportsHeatmap={supportsHeatmap}
+            isHeatmapObscured={isCurlHeatmapObscured}
+            supportsColormapRamps={supportsColormapRamps}
+            onChange={updateCurl}
+          />
+
+          <VectorFieldInspectionSection
+            itemId={item.id}
+            inspectionPoints={inspectionPoints}
+            vectorFieldInspectionResults={vectorFieldInspectionResults}
+            selectedInspectionPoint={selectedInspectionPoint}
+            onSelectInspectionPoint={onSelectInspectionPoint}
+            onAddInspectionPoint={onAddInspectionPoint}
+            onUpdateInspectionPoint={onUpdateInspectionPoint}
+            onRemoveInspectionPoint={onRemoveInspectionPoint}
+          />
+        </div>
+      )}
+    </ExpressionRowShell>
+  );
+}
+
+function ScalarOdeRow({
+  item,
+  compiled,
+  actions,
+  odeResults,
+  selectedOdeIC,
+  onSelectOdeIC,
+  onAddOdeIC,
+  onUpdateOdeIC,
+  onRemoveOdeIC,
+}: {
+  item: Extract<Plot2dExprItem, { kind: "scalarOde" }>;
+  compiled?: CompiledExprEntry;
+  actions: SharedRowActions;
+  odeResults?: Map<string, OdeIntegrationResult>;
+  selectedOdeIC?: { itemId: string; icId: string } | null;
+  onSelectOdeIC?: (target: { itemId: string; icId: string } | null) => void;
+  onAddOdeIC?: (itemId: string) => void;
+  onUpdateOdeIC?: (
+    itemId: string,
+    icId: string,
+    patch: Partial<OdeInitialCondition>,
+  ) => void;
+  onRemoveOdeIC?: (itemId: string, icId: string) => void;
+}) {
+  const rowParams = actions.params
+    ? extractParametersFromExpression(item.expression, "scalar2d")
+    : [];
+  const solver: OdeSolverConfig = {
+    ...DEFAULT_ODE_SOLVER_SCALAR,
+    ...item.solver,
+  };
+
+  return (
+    <ExpressionRowShell
+      name={item.name}
+      color={item.color}
+      visible={item.visible}
+      title={`Scalar ODE ${item.name}`}
+      expand={{}}
+      actions={actions}
+      error={compiled?.error}
+      rowParams={rowParams}
+    >
+      {!compiled?.error && !actions.open && compiled?.tex && (
+        <TexPreview math={`\\frac{dy}{dx} = ${compiled.tex}`} />
+      )}
+
+      {actions.open && (
+        <div className="flex flex-col gap-2 pl-6">
+          <LabeledExpressionRow
+            prefix="y'="
+            prefixClassName="w-6 shrink-0 font-mono text-[10.5px] text-text/70"
+            mode={actions.inputMode}
+            ariaLabel={`Scalar ODE dy/dx = f(x,y) for ${item.name}`}
+            keyboardLabel={`${item.name} dy/dx`}
+            value={item.expression}
+            onChange={(expression) => actions.onUpdate({ expression })}
+            hasError={Boolean(compiled?.error)}
+          />
+
+          <div className="flex flex-col gap-1.5 pt-1 border-t border-text/10 dark:border-white/10">
+            <div className="flex items-center justify-between gap-2">
+              <CheckboxControl
+                label="Slope field"
+                checked={item.showSlopeField}
+                onChange={(showSlopeField) =>
+                  actions.onUpdate({ showSlopeField })
+                }
+              />
+              {item.showSlopeField && (
+                <PlotColorSwatch
+                  color={item.slopeColor}
+                  label={`Slope field color for ${item.name}`}
+                  onChange={(slopeColor) => actions.onUpdate({ slopeColor })}
+                />
+              )}
+            </div>
+            {item.showSlopeField && (
+              <div className="flex flex-col gap-1.5 pl-5">
+                <SliderControl
+                  label="Density"
+                  valueText={`${Math.round(item.slopeDensity)}`}
+                  min={8}
+                  max={34}
+                  step={1}
+                  value={item.slopeDensity}
+                  defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeDensity}
+                  onChange={(slopeDensity) =>
+                    actions.onUpdate({ slopeDensity })
+                  }
+                />
+                <div className="grid grid-cols-2 gap-1.5">
+                  <SliderControl
+                    label="Length"
+                    valueText={`${Math.round(item.slopeLength * 100)}%`}
+                    min={0.3}
+                    max={1}
+                    step={0.05}
+                    value={item.slopeLength}
+                    defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeLength}
+                    onChange={(slopeLength) =>
+                      actions.onUpdate({ slopeLength })
+                    }
+                  />
+                  <SliderControl
+                    label="Width"
+                    valueText={`${item.slopeLineWidth.toFixed(1)}px`}
+                    min={0.6}
+                    max={3}
+                    step={0.1}
+                    value={item.slopeLineWidth}
+                    defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeLineWidth}
+                    onChange={(slopeLineWidth) =>
+                      actions.onUpdate({ slopeLineWidth })
+                    }
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <CheckboxControl
+              label="Solution curves"
+              checked={item.showSolutions}
+              onChange={(showSolutions) => actions.onUpdate({ showSolutions })}
+            />
+            {item.showSolutions && (
+              <div className="pl-5">
+                <SliderControl
+                  label="Curve width"
+                  valueText={`${item.solutionLineWidth.toFixed(1)}px`}
+                  min={1}
+                  max={4.5}
+                  step={0.1}
+                  value={item.solutionLineWidth}
+                  defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.solutionLineWidth}
+                  onChange={(solutionLineWidth) =>
+                    actions.onUpdate({ solutionLineWidth })
+                  }
                 />
               </div>
             )}
           </div>
+
+          <OdeInitialConditionsSection
+            itemId={item.id}
+            initialConditions={item.initialConditions}
+            defaultDirection={solver.direction}
+            coordLabels={["x₀", "y₀"]}
+            results={odeResults}
+            selectedIC={selectedOdeIC}
+            onSelectIC={onSelectOdeIC}
+            onAddIC={onAddOdeIC}
+            onUpdateIC={onUpdateOdeIC}
+            onRemoveIC={onRemoveOdeIC}
+          />
+
+          <OdeSolverSection
+            solver={solver}
+            isScalar={true}
+            onChange={(patch) =>
+              actions.onUpdate({ solver: { ...solver, ...patch } })
+            }
+          />
         </div>
       )}
     </ExpressionRowShell>
@@ -1695,11 +2549,21 @@ export default function PlotExpressionsSection({
   legendById,
   params,
   inspectionResults,
+  vectorFieldInspectionResults,
   selectedInspectionPoint,
   onSelectInspectionPoint,
   onAddInspectionPoint,
   onUpdateInspectionPoint,
   onRemoveInspectionPoint,
+  odeResults,
+  odeEquilibria,
+  selectedOdeIC,
+  onSelectOdeIC,
+  onAddOdeIC,
+  onUpdateOdeIC,
+  onRemoveOdeIC,
+  selectedEquilibrium,
+  onSelectEquilibrium,
 }: PlotExpressionsSectionProps) {
   const [inputMode, setInputMode] = useState<ExprInputMode>("canvas");
   const angleStep = angleUnit === "deg" ? 15 : 0.25;
@@ -1711,6 +2575,9 @@ export default function PlotExpressionsSection({
     { kind: "parametric", label: "Parametric (x(t), y(t))" },
     { kind: "contour", label: "Function f(x,y)" },
     { kind: "quiver", label: "Vector field (P, Q)" },
+    ...(coordMode === "cartesian"
+      ? [{ kind: "scalarOde" as Plot2dAddKind, label: "Scalar ODE" }]
+      : []),
   ];
 
   return (
@@ -1825,23 +2692,49 @@ export default function PlotExpressionsSection({
               <VectorFieldRow
                 key={item.id}
                 item={item}
+                coordMode={coordMode}
                 compiled={quiverCompiledMap.get(item.id)}
                 legend={legendById?.get(item.id)}
                 divLegend={
                   legendById?.get(`${item.id}:div`) ??
                   legendById?.get(`${item.id}:div:contour`)
                 }
+                curlLegend={
+                  legendById?.get(`${item.id}:curl`) ??
+                  legendById?.get(`${item.id}:curl:contour`)
+                }
                 supportsHeatmap={supportsHeatmap}
-                isHeatmapObscured={
+                isDivHeatmapObscured={
                   supportsHeatmap &&
                   item.visible &&
                   Boolean(
                     item.divergence?.enabled && item.divergence?.showHeatmap,
                   ) &&
-                  visibleHeatmapIds[0] !== item.id
+                  visibleHeatmapIds[0] !== `${item.id}:div`
+                }
+                isCurlHeatmapObscured={
+                  supportsHeatmap &&
+                  item.visible &&
+                  Boolean(item.curl?.enabled && item.curl?.showHeatmap) &&
+                  visibleHeatmapIds[0] !== `${item.id}:curl`
                 }
                 supportsColormapRamps={supportsColormapRamps}
                 actions={actions}
+                vectorFieldInspectionResults={vectorFieldInspectionResults}
+                selectedInspectionPoint={selectedInspectionPoint}
+                onSelectInspectionPoint={onSelectInspectionPoint}
+                onAddInspectionPoint={onAddInspectionPoint}
+                onUpdateInspectionPoint={onUpdateInspectionPoint}
+                onRemoveInspectionPoint={onRemoveInspectionPoint}
+                odeResults={odeResults}
+                odeEquilibria={odeEquilibria}
+                selectedOdeIC={selectedOdeIC}
+                onSelectOdeIC={onSelectOdeIC}
+                onAddOdeIC={onAddOdeIC}
+                onUpdateOdeIC={onUpdateOdeIC}
+                onRemoveOdeIC={onRemoveOdeIC}
+                selectedEquilibrium={selectedEquilibrium}
+                onSelectEquilibrium={onSelectEquilibrium}
               />
             );
           case "heatmap":
@@ -1854,6 +2747,21 @@ export default function PlotExpressionsSection({
                 isObscured={item.visible && visibleHeatmapIds[0] !== item.id}
                 supportsColormapRamps={supportsColormapRamps}
                 actions={actions}
+              />
+            );
+          case "scalarOde":
+            return (
+              <ScalarOdeRow
+                key={item.id}
+                item={item}
+                compiled={scalarCompiledMap.get(item.id)}
+                actions={actions}
+                odeResults={odeResults}
+                selectedOdeIC={selectedOdeIC}
+                onSelectOdeIC={onSelectOdeIC}
+                onAddOdeIC={onAddOdeIC}
+                onUpdateOdeIC={onUpdateOdeIC}
+                onRemoveOdeIC={onRemoveOdeIC}
               />
             );
         }

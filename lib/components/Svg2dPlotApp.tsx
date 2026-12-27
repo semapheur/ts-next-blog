@@ -39,11 +39,28 @@ import {
 import {
   BIVARIATE_POINT_COLORS,
   DEFAULT_BIVARIATE_GRADIENT_FIELD,
+  DEFAULT_VECTOR_FIELD_CURL,
   DEFAULT_VECTOR_FIELD_DIVERGENCE,
   evaluateBivariateDiff,
+  evaluateVectorFieldInspect,
   nextBivariatePointLabel,
   type BivariateDiffResult,
+  type VectorFieldInspectResult,
 } from "lib/graphing/bivariateCalculus";
+import { getWorldBounds } from "lib/graphing/mathEngine";
+import {
+  DEFAULT_ODE_SOLVER_SCALAR,
+  DEFAULT_SCALAR_ODE_SETTINGS,
+  DEFAULT_VECTOR_FIELD_DYNAMICAL_SYSTEM,
+  ODE_IC_COLORS,
+  findEquilibria,
+  integrateDynamicSystem,
+  integrateScalarOde,
+  nextOdeIcLabel,
+  resolveVectorFieldDynamicalSystem,
+  type EquilibriumAnalysis,
+  type OdeIntegrationResult,
+} from "lib/graphing/odeEngine";
 import { convertAngle } from "lib/graphing/polarMath";
 import {
   DEFAULT_CURVE_COLORS,
@@ -52,11 +69,13 @@ import {
   type BivariateInspectionPoint,
   type ExtremumItem,
   type IntegralItem,
+  type OdeInitialCondition,
   type ParametricCurveItem,
   type PolarFunctionItem,
   type PolarIntegralItem,
   type PolarTangentItem,
   type RealFunctionItem,
+  type ScalarOdeItem,
   type SnappingConfig,
   type TangentItem,
   type ViewTransform,
@@ -140,10 +159,17 @@ const MODE_OPTIONS: Array<{
   },
   {
     id: "inspect",
-    label: "Inspect f(x,y)",
+    label: "Inspect",
     title:
-      "Click to add differential inspection points on a Function f(x,y); drag markers to move",
-    hint: "Click to add a differential inspection point on a visible Function f(x,y) · Drag markers to move",
+      "Click to add inspection points on a Function f(x,y) or Vector field (P, Q); drag markers to move",
+    hint: "Click to add an inspection point on a Function f(x,y) or Vector field · Drag markers to move · Shift+click moves selected",
+  },
+  {
+    id: "ic",
+    label: "IC",
+    title:
+      "Click to place initial conditions on a Scalar ODE or Dynamical System; drag markers to reposition",
+    hint: "Click to place an initial condition on a visible Scalar ODE or Dynamical System vector field · Drag markers to reposition · Shift+click moves selected",
   },
 ];
 
@@ -177,6 +203,7 @@ export default function InteractiveSvgPlotApp() {
   >([]);
   const [contourPlots, setContourPlots] = useState<SvgContourPlotItem[]>([]);
   const [quiverFields, setQuiverFields] = useState<SvgQuiverFieldItem[]>([]);
+  const [scalarOdes, setScalarOdes] = useState<ScalarOdeItem[]>([]);
   const [itemOrder, setItemOrder] = useState<string[]>(() => [
     ...INITIAL_REAL_FUNCTIONS.map((f) => f.id),
     ...INITIAL_POLAR_FUNCTIONS.map((f) => f.id),
@@ -192,6 +219,14 @@ export default function InteractiveSvgPlotApp() {
   const [selectedInspectionPoint, setSelectedInspectionPoint] = useState<{
     functionId: string;
     pointId: string;
+  } | null>(null);
+  const [selectedOdeIC, setSelectedOdeIC] = useState<{
+    itemId: string;
+    icId: string;
+  } | null>(null);
+  const [selectedEquilibrium, setSelectedEquilibrium] = useState<{
+    itemId: string;
+    eqIndex: number;
   } | null>(null);
 
   // View revision counter so extrema and legends recalculate on pan/zoom
@@ -251,6 +286,7 @@ export default function InteractiveSvgPlotApp() {
       parametricCurves,
       contourPlots,
       quiverFields,
+      scalarOdes,
       tangents,
       polarTangents,
       integrals,
@@ -260,6 +296,8 @@ export default function InteractiveSvgPlotApp() {
       paramValues: params.values,
       drawOrder: itemOrder,
       selectedInspectionPoint,
+      selectedOdeIC,
+      selectedEquilibrium,
     }),
     [
       coordMode,
@@ -273,6 +311,7 @@ export default function InteractiveSvgPlotApp() {
       parametricCurves,
       contourPlots,
       quiverFields,
+      scalarOdes,
       tangents,
       polarTangents,
       integrals,
@@ -282,6 +321,8 @@ export default function InteractiveSvgPlotApp() {
       params.values,
       itemOrder,
       selectedInspectionPoint,
+      selectedOdeIC,
+      selectedEquilibrium,
     ],
   );
 
@@ -312,6 +353,9 @@ export default function InteractiveSvgPlotApp() {
     for (const c of compiled.contours) {
       scalarMap.set(c.item.id, { tex: c.tex, error: c.error });
     }
+    for (const c of compiled.scalarOdes) {
+      scalarMap.set(c.item.id, { tex: c.tex, error: c.error });
+    }
     const quiverMap = new Map<string, CompiledQuiverEntry>();
     for (const c of compiled.quivers) {
       quiverMap.set(c.item.id, {
@@ -339,6 +383,96 @@ export default function InteractiveSvgPlotApp() {
     return map;
   }, [compiled.contours]);
 
+  const vectorFieldInspectionResults = useMemo(() => {
+    const map = new Map<string, VectorFieldInspectResult>();
+    for (const entry of compiled.quivers) {
+      if (!entry.pFn || !entry.qFn) continue;
+      const pts = entry.item.inspectionPoints;
+      if (!pts || pts.length === 0) continue;
+      for (const pt of pts) {
+        map.set(
+          `${entry.item.id}:${pt.id}`,
+          evaluateVectorFieldInspect(entry.pFn, entry.qFn, pt.x, pt.y),
+        );
+      }
+    }
+    return map;
+  }, [compiled.quivers]);
+
+  const odeResults = useMemo(() => {
+    const map = new Map<string, OdeIntegrationResult>();
+    if (coordMode !== "cartesian") return map;
+    const ctrl = controllerRef.current;
+    const bounds = ctrl
+      ? getWorldBounds(
+          ctrl.getTransform(),
+          ctrl.getViewportSize().width,
+          ctrl.getViewportSize().height,
+        )
+      : { xMin: -8, xMax: 8, yMin: -6, yMax: 6 };
+    for (const entry of compiled.scalarOdes) {
+      if (!entry.fn) continue;
+      for (const ic of entry.item.initialConditions) {
+        map.set(
+          `${entry.item.id}:${ic.id}`,
+          integrateScalarOde(
+            entry.fn,
+            ic.x,
+            ic.y,
+            entry.item.solver,
+            bounds,
+            ic.direction,
+          ),
+        );
+      }
+    }
+    for (const entry of compiled.quivers) {
+      if (!entry.pFn || !entry.qFn || !entry.item.dynamicalSystem?.enabled) {
+        continue;
+      }
+      const dynSys = resolveVectorFieldDynamicalSystem(
+        entry.item.dynamicalSystem,
+      );
+      for (const ic of dynSys.initialConditions) {
+        map.set(
+          `${entry.item.id}:${ic.id}`,
+          integrateDynamicSystem(
+            entry.pFn,
+            entry.qFn,
+            ic.x,
+            ic.y,
+            dynSys.solver,
+            bounds,
+            ic.direction,
+          ),
+        );
+      }
+    }
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coordMode, compiled.scalarOdes, compiled.quivers, viewTick]);
+
+  const odeEquilibria = useMemo(() => {
+    const map = new Map<string, EquilibriumAnalysis[]>();
+    if (coordMode !== "cartesian") return map;
+    const ctrl = controllerRef.current;
+    const bounds = ctrl
+      ? getWorldBounds(
+          ctrl.getTransform(),
+          ctrl.getViewportSize().width,
+          ctrl.getViewportSize().height,
+        )
+      : { xMin: -8, xMax: 8, yMin: -6, yMax: 6 };
+    for (const entry of compiled.quivers) {
+      if (!entry.pFn || !entry.qFn || !entry.item.dynamicalSystem?.enabled) {
+        continue;
+      }
+      map.set(entry.item.id, findEquilibria(entry.pFn, entry.qFn, bounds));
+    }
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coordMode, compiled.quivers, viewTick]);
+
   const addInspectionPoint = useCallback(
     (functionId: string, x?: number, y?: number) => {
       const pointId = makeId("bpt");
@@ -357,9 +491,15 @@ export default function InteractiveSvgPlotApp() {
       })();
       const nx = Number(center.x.toFixed(3));
       const ny = Number(center.y.toFixed(3));
-      setContourPlots((prev) =>
-        prev.map((item) => {
+      const appendPt = <
+        T extends { id: string; inspectionPoints?: BivariateInspectionPoint[] },
+      >(
+        prev: T[],
+      ): T[] => {
+        let changed = false;
+        const next = prev.map((item) => {
           if (item.id !== functionId) return item;
+          changed = true;
           const existing = item.inspectionPoints ?? [];
           const label = nextBivariatePointLabel(
             existing.map((p) => p.label),
@@ -378,8 +518,11 @@ export default function InteractiveSvgPlotApp() {
             visible: true,
           };
           return { ...item, inspectionPoints: [...existing, nextPt] };
-        }),
-      );
+        });
+        return changed ? next : prev;
+      };
+      setContourPlots(appendPt);
+      setQuiverFields(appendPt);
       setSelectedInspectionPoint({ functionId, pointId });
     },
     [],
@@ -391,40 +534,215 @@ export default function InteractiveSvgPlotApp() {
       pointId: string,
       patch: Partial<BivariateInspectionPoint>,
     ) => {
-      setContourPlots((prev) =>
-        prev.map((item) => {
+      const applyPatch = <
+        T extends { id: string; inspectionPoints?: BivariateInspectionPoint[] },
+      >(
+        prev: T[],
+      ): T[] => {
+        let changed = false;
+        const next = prev.map((item) => {
           if (item.id !== functionId) return item;
-          return {
-            ...item,
-            inspectionPoints: (item.inspectionPoints ?? []).map((pt) =>
-              pt.id === pointId ? { ...pt, ...patch } : pt,
-            ),
-          };
-        }),
-      );
+          const pts = item.inspectionPoints ?? [];
+          const idx = pts.findIndex((pt) => pt.id === pointId);
+          if (idx === -1) return item;
+          const pt = pts[idx];
+          const same =
+            (patch.x === undefined || pt.x === patch.x) &&
+            (patch.y === undefined || pt.y === patch.y) &&
+            (patch.color === undefined || pt.color === patch.color) &&
+            (patch.visible === undefined || pt.visible === patch.visible) &&
+            (patch.label === undefined || pt.label === patch.label);
+          if (same) return item;
+          changed = true;
+          const nextPts = pts.slice();
+          nextPts[idx] = { ...pt, ...patch };
+          return { ...item, inspectionPoints: nextPts };
+        });
+        return changed ? next : prev;
+      };
+      setContourPlots(applyPatch);
+      setQuiverFields(applyPatch);
     },
     [],
   );
 
   const removeInspectionPoint = useCallback(
     (functionId: string, pointId: string) => {
-      setContourPlots((prev) =>
-        prev.map((item) => {
+      const dropPt = <
+        T extends { id: string; inspectionPoints?: BivariateInspectionPoint[] },
+      >(
+        prev: T[],
+      ): T[] => {
+        let changed = false;
+        const next = prev.map((item) => {
           if (item.id !== functionId) return item;
-          return {
-            ...item,
-            inspectionPoints: (item.inspectionPoints ?? []).filter(
-              (pt) => pt.id !== pointId,
-            ),
-          };
-        }),
-      );
+          const pts = item.inspectionPoints ?? [];
+          const filtered = pts.filter((pt) => pt.id !== pointId);
+          if (filtered.length === pts.length) return item;
+          changed = true;
+          return { ...item, inspectionPoints: filtered };
+        });
+        return changed ? next : prev;
+      };
+      setContourPlots(dropPt);
+      setQuiverFields(dropPt);
       setSelectedInspectionPoint((sel) =>
         sel?.functionId === functionId && sel?.pointId === pointId ? null : sel,
       );
     },
     [],
   );
+
+  const addOdeIC = useCallback((itemId: string, x?: number, y?: number) => {
+    const icId = makeId("ic");
+    const ctrl = controllerRef.current;
+    const center = (() => {
+      if (x !== undefined && y !== undefined) return { x, y };
+      if (ctrl) {
+        const { width, height } = ctrl.getViewportSize();
+        const t = ctrl.getTransform();
+        return {
+          x: (width * 0.5 - t.offsetX) / t.scaleX,
+          y: -(height * 0.5 - t.offsetY) / t.scaleY,
+        };
+      }
+      return { x: 0, y: 1 };
+    })();
+    const nx = Number(center.x.toFixed(3));
+    const ny = Number(center.y.toFixed(3));
+    setScalarOdes((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (item.id !== itemId) return item;
+        changed = true;
+        const existing = item.initialConditions;
+        const nextIc: OdeInitialCondition = {
+          id: icId,
+          label: nextOdeIcLabel(
+            existing.map((c) => c.label),
+            "C",
+          ),
+          x: nx,
+          y: ny,
+          color: ODE_IC_COLORS[existing.length % ODE_IC_COLORS.length],
+          visible: true,
+        };
+        return { ...item, initialConditions: [...existing, nextIc] };
+      });
+      return changed ? next : prev;
+    });
+    setQuiverFields((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (item.id !== itemId || !item.dynamicalSystem?.enabled) return item;
+        changed = true;
+        const dynSys = resolveVectorFieldDynamicalSystem(item.dynamicalSystem);
+        const existing = dynSys.initialConditions;
+        const nextIc: OdeInitialCondition = {
+          id: icId,
+          label: nextOdeIcLabel(
+            existing.map((c) => c.label),
+            "C",
+          ),
+          x: nx,
+          y: ny,
+          color: ODE_IC_COLORS[existing.length % ODE_IC_COLORS.length],
+          visible: true,
+        };
+        return {
+          ...item,
+          dynamicalSystem: {
+            ...dynSys,
+            initialConditions: [...existing, nextIc],
+          },
+        };
+      });
+      return changed ? next : prev;
+    });
+    setSelectedOdeIC({ itemId, icId });
+  }, []);
+
+  const updateOdeIC = useCallback(
+    (itemId: string, icId: string, patch: Partial<OdeInitialCondition>) => {
+      const applyIcPatch = (ics: OdeInitialCondition[]) => {
+        const idx = ics.findIndex((c) => c.id === icId);
+        if (idx === -1) return null;
+        const ic = ics[idx];
+        const same =
+          (patch.x === undefined || ic.x === patch.x) &&
+          (patch.y === undefined || ic.y === patch.y) &&
+          (patch.color === undefined || ic.color === patch.color) &&
+          (patch.visible === undefined || ic.visible === patch.visible) &&
+          (patch.label === undefined || ic.label === patch.label) &&
+          (!("direction" in patch) || ic.direction === patch.direction);
+        if (same) return null;
+        const nextIcs = ics.slice();
+        nextIcs[idx] = { ...ic, ...patch };
+        return nextIcs;
+      };
+      setScalarOdes((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          if (item.id !== itemId) return item;
+          const nextIcs = applyIcPatch(item.initialConditions);
+          if (!nextIcs) return item;
+          changed = true;
+          return { ...item, initialConditions: nextIcs };
+        });
+        return changed ? next : prev;
+      });
+      setQuiverFields((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          if (item.id !== itemId || !item.dynamicalSystem?.enabled) return item;
+          const dynSys = resolveVectorFieldDynamicalSystem(
+            item.dynamicalSystem,
+          );
+          const nextIcs = applyIcPatch(dynSys.initialConditions);
+          if (!nextIcs) return item;
+          changed = true;
+          return {
+            ...item,
+            dynamicalSystem: { ...dynSys, initialConditions: nextIcs },
+          };
+        });
+        return changed ? next : prev;
+      });
+    },
+    [],
+  );
+
+  const removeOdeIC = useCallback((itemId: string, icId: string) => {
+    setScalarOdes((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (item.id !== itemId) return item;
+        const filtered = item.initialConditions.filter((c) => c.id !== icId);
+        if (filtered.length === item.initialConditions.length) return item;
+        changed = true;
+        return { ...item, initialConditions: filtered };
+      });
+      return changed ? next : prev;
+    });
+    setQuiverFields((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (item.id !== itemId || !item.dynamicalSystem) return item;
+        const dynSys = resolveVectorFieldDynamicalSystem(item.dynamicalSystem);
+        const filtered = dynSys.initialConditions.filter((c) => c.id !== icId);
+        if (filtered.length === dynSys.initialConditions.length) return item;
+        changed = true;
+        return {
+          ...item,
+          dynamicalSystem: { ...dynSys, initialConditions: filtered },
+        };
+      });
+      return changed ? next : prev;
+    });
+    setSelectedOdeIC((sel) =>
+      sel?.itemId === itemId && sel?.icId === icId ? null : sel,
+    );
+  }, []);
 
   // Store latest handlers in ref so the controller always invokes fresh state setters
   const callbacksRef = useRef<SvgPlotCallbacks>({});
@@ -593,6 +911,20 @@ export default function InteractiveSvgPlotApp() {
     ) => {
       updateInspectionPoint(functionId, pointId, { x, y });
     },
+    onAddOdeIC: (itemId: string, x: number, y: number) => {
+      addOdeIC(itemId, x, y);
+    },
+    onSelectOdeIC: (target: { itemId: string; icId: string } | null) => {
+      setSelectedOdeIC(target);
+    },
+    onUpdateOdeIC: (itemId: string, icId: string, x: number, y: number) => {
+      updateOdeIC(itemId, icId, { x, y });
+    },
+    onSelectEquilibrium: (
+      target: { itemId: string; eqIndex: number } | null,
+    ) => {
+      setSelectedEquilibrium(target);
+    },
   };
 
   // Mount / unmount imperative SVG controller
@@ -613,6 +945,13 @@ export default function InteractiveSvgPlotApp() {
         callbacksRef.current.onSelectInspectionPoint?.(target),
       onUpdateInspectionPoint: (fid, pid, x, y) =>
         callbacksRef.current.onUpdateInspectionPoint?.(fid, pid, x, y),
+      onAddOdeIC: (itemId, x, y) =>
+        callbacksRef.current.onAddOdeIC?.(itemId, x, y),
+      onSelectOdeIC: (target) => callbacksRef.current.onSelectOdeIC?.(target),
+      onUpdateOdeIC: (itemId, icId, x, y) =>
+        callbacksRef.current.onUpdateOdeIC?.(itemId, icId, x, y),
+      onSelectEquilibrium: (target) =>
+        callbacksRef.current.onSelectEquilibrium?.(target),
     });
     controllerRef.current = ctrl;
     return () => {
@@ -651,10 +990,11 @@ export default function InteractiveSvgPlotApp() {
       ctrl.getTransform(),
       width,
       height,
+      coordMode,
     );
     // viewTick triggers recomputation when panning/zooming changes visible domain
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [compiled, viewTick]);
+  }, [compiled, coordMode, viewTick]);
 
   const legendById = useMemo(() => {
     const map = new Map<string, CodomainLegendMeta>();
@@ -678,7 +1018,8 @@ export default function InteractiveSvgPlotApp() {
     polarFunctions.length +
     parametricCurves.length +
     contourPlots.length +
-    quiverFields.length;
+    quiverFields.length +
+    scalarOdes.length;
 
   const addPlot = useCallback(
     (kind: Plot2dAddKind) => {
@@ -788,6 +1129,13 @@ export default function InteractiveSvgPlotApp() {
             streamLineWidth: 1.4,
             streamColorByMagnitude: true,
             divergence: { ...DEFAULT_VECTOR_FIELD_DIVERGENCE },
+            curl: { ...DEFAULT_VECTOR_FIELD_CURL },
+            inspectionPoints: [],
+            dynamicalSystem: {
+              ...DEFAULT_VECTOR_FIELD_DYNAMICAL_SYSTEM,
+              solver: { ...DEFAULT_VECTOR_FIELD_DYNAMICAL_SYSTEM.solver },
+              initialConditions: [],
+            },
             color,
             visible: true,
             rampId: "plasma",
@@ -795,6 +1143,44 @@ export default function InteractiveSvgPlotApp() {
         ]);
         setExpandedIds((prev) => new Set(prev).add(id));
         setItemOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
+        return;
+      }
+      if (kind === "scalarOde") {
+        const id = makeId("ode");
+        const icId = makeId("ic");
+        setScalarOdes((prev) => [
+          ...prev,
+          {
+            id,
+            kind: "scalarOde",
+            name: prev.length === 0 ? "y′" : `y′${prev.length + 1}`,
+            expression: DEFAULT_SCALAR_ODE_SETTINGS.expression,
+            showSlopeField: DEFAULT_SCALAR_ODE_SETTINGS.showSlopeField,
+            slopeDensity: DEFAULT_SCALAR_ODE_SETTINGS.slopeDensity,
+            slopeLength: DEFAULT_SCALAR_ODE_SETTINGS.slopeLength,
+            slopeLineWidth: DEFAULT_SCALAR_ODE_SETTINGS.slopeLineWidth,
+            slopeColor: DEFAULT_SCALAR_ODE_SETTINGS.slopeColor,
+            showSolutions: DEFAULT_SCALAR_ODE_SETTINGS.showSolutions,
+            solutionLineWidth: DEFAULT_SCALAR_ODE_SETTINGS.solutionLineWidth,
+            solver: { ...DEFAULT_ODE_SOLVER_SCALAR },
+            initialConditions: [
+              {
+                id: icId,
+                label: "C₁",
+                x: 0,
+                y: 1,
+                color: ODE_IC_COLORS[0],
+                visible: true,
+              },
+            ],
+            color,
+            visible: true,
+          },
+        ]);
+        setSelectedOdeIC({ itemId: id, icId });
+        setExpandedIds((prev) => new Set(prev).add(id));
+        setItemOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
+        return;
       }
     },
     [angleUnit, coordMode, totalPlots],
@@ -837,6 +1223,13 @@ export default function InteractiveSvgPlotApp() {
             )
           : prev,
       );
+      setScalarOdes((prev) =>
+        prev.some((o) => o.id === id)
+          ? prev.map((o) =>
+              o.id === id ? ({ ...o, ...patch } as ScalarOdeItem) : o,
+            )
+          : prev,
+      );
     },
     [],
   );
@@ -855,13 +1248,18 @@ export default function InteractiveSvgPlotApp() {
     setParametricCurves((prev) => prev.filter((p) => p.id !== id));
     setContourPlots((prev) => prev.filter((c) => c.id !== id));
     setQuiverFields((prev) => prev.filter((q) => q.id !== id));
+    setScalarOdes((prev) => prev.filter((o) => o.id !== id));
     setItemOrder((prev) => prev.filter((itemId) => itemId !== id));
     setSelectedInspectionPoint((sel) => (sel?.functionId === id ? null : sel));
+    setSelectedOdeIC((sel) => (sel?.itemId === id ? null : sel));
+    setSelectedEquilibrium((sel) => (sel?.itemId === id ? null : sel));
   }, []);
 
   const exprItems: Plot2dExprItem[] = useMemo(() => {
     const base: Plot2dExprItem[] = [
-      ...(coordMode === "cartesian" ? realFunctions : polarFunctions),
+      ...(coordMode === "cartesian"
+        ? [...realFunctions, ...scalarOdes]
+        : polarFunctions),
       ...parametricCurves,
       ...contourPlots,
       ...quiverFields,
@@ -878,6 +1276,7 @@ export default function InteractiveSvgPlotApp() {
     parametricCurves,
     contourPlots,
     quiverFields,
+    scalarOdes,
     itemOrder,
   ]);
 
@@ -908,7 +1307,9 @@ export default function InteractiveSvgPlotApp() {
 
   const toolbarModes = useMemo(
     () =>
-      MODE_OPTIONS.map((opt) => ({
+      MODE_OPTIONS.filter(
+        (opt) => !(coordMode === "polar" && opt.id === "ic"),
+      ).map((opt) => ({
         id: opt.id,
         label:
           opt.id === "integral" && coordMode === "polar" ? "Sector" : opt.label,
@@ -976,7 +1377,12 @@ export default function InteractiveSvgPlotApp() {
               <PlotSegmented<SvgCoordMode>
                 ariaLabel="Coordinate system"
                 value={coordMode}
-                onChange={setCoordMode}
+                onChange={(nextCoord) => {
+                  setCoordMode(nextCoord);
+                  if (nextCoord === "polar" && mode === "ic") {
+                    setMode("pan");
+                  }
+                }}
                 size="xs"
                 variant="solid"
                 fullWidth={false}
@@ -1051,11 +1457,21 @@ export default function InteractiveSvgPlotApp() {
               supportsColormapRamps={true}
               legendById={legendById}
               inspectionResults={inspectionResults}
+              vectorFieldInspectionResults={vectorFieldInspectionResults}
               selectedInspectionPoint={selectedInspectionPoint}
               onSelectInspectionPoint={setSelectedInspectionPoint}
               onAddInspectionPoint={(fnId) => addInspectionPoint(fnId)}
               onUpdateInspectionPoint={updateInspectionPoint}
               onRemoveInspectionPoint={removeInspectionPoint}
+              odeResults={odeResults}
+              odeEquilibria={odeEquilibria}
+              selectedOdeIC={selectedOdeIC}
+              onSelectOdeIC={setSelectedOdeIC}
+              onAddOdeIC={(itemId) => addOdeIC(itemId)}
+              onUpdateOdeIC={updateOdeIC}
+              onRemoveOdeIC={removeOdeIC}
+              selectedEquilibrium={selectedEquilibrium}
+              onSelectEquilibrium={setSelectedEquilibrium}
               params={params}
             />
 

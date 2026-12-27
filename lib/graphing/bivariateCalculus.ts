@@ -1,6 +1,7 @@
 import type { Scalar2DEvaluator } from "./mathEngine";
 import type {
   BivariateGradientFieldConfig,
+  VectorFieldCurlConfig,
   VectorFieldDivergenceConfig,
 } from "./types";
 import {
@@ -23,6 +24,31 @@ export interface BivariateDiffResult {
   laplacian: number | null;
   classification: "min" | "max" | "saddle" | "inconclusive" | null;
   note: string | null;
+}
+
+export interface VectorFieldInspectResult {
+  valid: boolean;
+  x: number;
+  y: number;
+  p: number | null;
+  q: number | null;
+  mag: number | null;
+  angleRad: number | null;
+  divergence: number | null;
+  curl: number | null;
+  note: string | null;
+}
+
+export interface InspectArrowScreen {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  wing1X: number;
+  wing1Y: number;
+  wing2X: number;
+  wing2Y: number;
+  length: number;
 }
 
 export const BIVARIATE_POINT_COLORS = [
@@ -65,6 +91,20 @@ export const DEFAULT_VECTOR_FIELD_DIVERGENCE: VectorFieldDivergenceConfig = {
   rampId: "coolwarm",
   showHeatmap: false,
   heatmapColormap: "coolwarm",
+  heatmapOpacity: 0.5,
+  symmetricRange: true,
+};
+
+export const DEFAULT_VECTOR_FIELD_CURL: VectorFieldCurlConfig = {
+  enabled: false,
+  showContours: true,
+  levels: 11,
+  lineWidth: 1.5,
+  color: "#8b5cf6",
+  useColormap: true,
+  rampId: "geoid",
+  showHeatmap: false,
+  heatmapColormap: "geoid",
   heatmapOpacity: 0.5,
   symmetricRange: true,
 };
@@ -266,6 +306,34 @@ export function createDivergenceEvaluator(
 }
 
 /**
+ * Returns a numerical signed 2D curl evaluator (∇×F)z = ∂Q/∂x − ∂P/∂y using
+ * adaptive central finite differences (+ for CCW rotation, − for CW rotation).
+ */
+export function createCurlEvaluator(
+  pFn: Scalar2DEvaluator,
+  qFn: Scalar2DEvaluator,
+): Scalar2DEvaluator {
+  return (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return Number.NaN;
+    const h = Math.max(1e-4, 1e-4 * (1 + Math.max(Math.abs(x), Math.abs(y))));
+    const qxp = qFn(x + h, y);
+    const qxm = qFn(x - h, y);
+    const pyp = pFn(x, y + h);
+    const pym = pFn(x, y - h);
+    if (
+      !Number.isFinite(qxp) ||
+      !Number.isFinite(qxm) ||
+      !Number.isFinite(pyp) ||
+      !Number.isFinite(pym)
+    ) {
+      return Number.NaN;
+    }
+    const curl = (qxp - qxm - (pyp - pym)) / (2 * h);
+    return Number.isFinite(curl) ? curl : Number.NaN;
+  };
+}
+
+/**
  * Resolves the display range [min, max] for a scalar field such as divergence,
  * optionally centering symmetrically at 0 and guarding constant fields.
  */
@@ -325,6 +393,165 @@ export function formatDiffCompactReadout(
     return `${label}: undef`;
   }
   return `${label}  f=${fmtCompact(res.value)}  |∇f|=${fmtCompact(res.gradNorm)}`;
+}
+
+/**
+ * Evaluates a 2D vector field F(x, y) = (P, Q), its magnitude ‖F‖, direction
+ * angle, divergence ∇·F = ∂P/∂x + ∂Q/∂y, and signed scalar curl
+ * (∇×F)z = ∂Q/∂x − ∂P/∂y using adaptive central finite differences matching
+ * createDivergenceEvaluator and createCurlEvaluator.
+ */
+export function evaluateVectorFieldInspect(
+  pFn: Scalar2DEvaluator,
+  qFn: Scalar2DEvaluator,
+  x: number,
+  y: number,
+): VectorFieldInspectResult {
+  const invalid = (note: string): VectorFieldInspectResult => ({
+    valid: false,
+    x,
+    y,
+    p: null,
+    q: null,
+    mag: null,
+    angleRad: null,
+    divergence: null,
+    curl: null,
+    note,
+  });
+
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    return invalid("Non-finite coordinates");
+  }
+
+  const p = pFn(x, y);
+  const q = qFn(x, y);
+  if (!Number.isFinite(p) || !Number.isFinite(q)) {
+    return invalid("F(x, y) is undefined at this point");
+  }
+
+  const mag = Math.hypot(p, q);
+  if (!Number.isFinite(mag)) {
+    return invalid("Vector magnitude overflow");
+  }
+  const angleRad = mag > 1e-12 ? Math.atan2(q, p) : null;
+
+  const h = Math.max(1e-4, 1e-4 * (1 + Math.max(Math.abs(x), Math.abs(y))));
+  const pxp = pFn(x + h, y);
+  const pxm = pFn(x - h, y);
+  const pyp = pFn(x, y + h);
+  const pym = pFn(x, y - h);
+  const qxp = qFn(x + h, y);
+  const qxm = qFn(x - h, y);
+  const qyp = qFn(x, y + h);
+  const qym = qFn(x, y - h);
+
+  let divergence: number | null = null;
+  if (
+    Number.isFinite(pxp) &&
+    Number.isFinite(pxm) &&
+    Number.isFinite(qyp) &&
+    Number.isFinite(qym)
+  ) {
+    const d = (pxp - pxm + (qyp - qym)) / (2 * h);
+    if (Number.isFinite(d)) divergence = d;
+  }
+
+  let curl: number | null = null;
+  if (
+    Number.isFinite(qxp) &&
+    Number.isFinite(qxm) &&
+    Number.isFinite(pyp) &&
+    Number.isFinite(pym)
+  ) {
+    const c = (qxp - qxm - (pyp - pym)) / (2 * h);
+    if (Number.isFinite(c)) curl = c;
+  }
+
+  const note =
+    divergence === null || curl === null
+      ? "Partial derivatives undefined near this point"
+      : null;
+
+  return {
+    valid: true,
+    x,
+    y,
+    p,
+    q,
+    mag,
+    angleRad,
+    divergence,
+    curl,
+    note,
+  };
+}
+
+/**
+ * Shared screen-space geometry for inspection point vector/gradient arrows so
+ * WebGPU/WebGL and SVG render identical orientation, length, and arrowheads.
+ */
+export function computeInspectArrowScreen(
+  originX: number,
+  originY: number,
+  vx: number,
+  vy: number,
+  scaleX: number,
+  scaleY: number,
+): InspectArrowScreen | null {
+  if (!Number.isFinite(vx) || !Number.isFinite(vy)) return null;
+  const mag = Math.hypot(vx, vy);
+  if (!Number.isFinite(mag) || mag <= 1e-6) return null;
+  const dx = vx * scaleX;
+  const dy = -vy * scaleY;
+  const screenMag = Math.hypot(dx, dy);
+  if (!Number.isFinite(screenMag) || screenMag <= 1e-9) return null;
+  const ux = dx / screenMag;
+  const uy = dy / screenMag;
+  const length = Math.min(72, Math.max(24, 18 + 20 * Math.log1p(mag)));
+  const x2 = originX + ux * length;
+  const y2 = originY + uy * length;
+  const headLen = 9;
+  const headHalf = 4.2;
+  const px = -uy;
+  const py = ux;
+  return {
+    x1: originX,
+    y1: originY,
+    x2,
+    y2,
+    wing1X: x2 - ux * headLen + px * headHalf,
+    wing1Y: y2 - uy * headLen + py * headHalf,
+    wing2X: x2 - ux * headLen - px * headHalf,
+    wing2Y: y2 - uy * headLen - py * headHalf,
+    length,
+  };
+}
+
+function fmtCompactScalar(v: number): string {
+  if (!Number.isFinite(v)) return "—";
+  return fmtCompact(Math.abs(v) < 1e-9 ? 0 : v);
+}
+
+/**
+ * Formats a compact single-line canvas callout for a vector field inspection
+ * point. Uses only characters present in lib/graphing/glyphAtlas.ts.
+ */
+export function formatVectorFieldCompactReadout(
+  label: string,
+  res: VectorFieldInspectResult,
+): string {
+  if (!res.valid || res.mag === null) {
+    return `${label}: undef`;
+  }
+  const parts = [`${label}`, `‖F‖=${fmtCompactScalar(res.mag)}`];
+  if (res.divergence !== null) {
+    parts.push(`∇·F=${fmtCompactScalar(res.divergence)}`);
+  }
+  if (res.curl !== null) {
+    parts.push(`∇×F=${fmtCompactScalar(res.curl)}`);
+  }
+  return parts.join("  ");
 }
 
 export function formatDiffNum(v: number | null, digits = 3): string {

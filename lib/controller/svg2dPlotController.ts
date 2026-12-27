@@ -30,11 +30,16 @@ import {
 } from "lib/graphing/mathEngine";
 import {
   DEFAULT_BIVARIATE_GRADIENT_FIELD,
+  DEFAULT_VECTOR_FIELD_CURL,
   DEFAULT_VECTOR_FIELD_DIVERGENCE,
+  computeInspectArrowScreen,
+  createCurlEvaluator,
   createDivergenceEvaluator,
   createGradientFieldEvaluators,
   evaluateBivariateDiff,
+  evaluateVectorFieldInspect,
   formatDiffCompactReadout,
+  formatVectorFieldCompactReadout,
   resolveScalarDisplayRange,
 } from "lib/graphing/bivariateCalculus";
 import {
@@ -57,6 +62,18 @@ import {
   samplePolarCurve,
   toRadians,
 } from "lib/graphing/polarMath";
+import {
+  DEFAULT_DYNAMIC_SYSTEM_SETTINGS,
+  EQUILIBRIUM_COLORS,
+  buildNullclineSegments,
+  buildSlopeFieldSegments,
+  computeOdeFlowArrows,
+  findEquilibria,
+  formatEquilibriumCompactReadout,
+  integrateDynamicSystem,
+  integrateScalarOde,
+  resolveVectorFieldDynamicalSystem,
+} from "lib/graphing/odeEngine";
 import { getRampDef, makeRamp, type RampId } from "lib/graphing/ramp";
 import {
   DARK_THEME_PALETTE,
@@ -80,6 +97,7 @@ import {
   type QuiverFieldItem,
   type RealFunctionItem,
   type RGBA,
+  type ScalarOdeItem,
   type SnapHit,
   type SnappingConfig,
   type TangentItem,
@@ -100,7 +118,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 export type SvgCoordMode = "cartesian" | "polar";
 
 export type SvgInteractionMode =
-  "pan" | "tangent" | "integral" | "extremum" | "inspect";
+  "pan" | "tangent" | "integral" | "extremum" | "inspect" | "ic";
 
 export interface SvgContourPlotItem extends ContourPlotItem {
   useColormap: boolean;
@@ -131,6 +149,7 @@ export interface SvgSceneState {
   parametricCurves: ParametricCurveItem[];
   contourPlots: SvgContourPlotItem[];
   quiverFields: SvgQuiverFieldItem[];
+  scalarOdes: ScalarOdeItem[];
   tangents: TangentItem[];
   polarTangents: PolarTangentItem[];
   integrals: IntegralItem[];
@@ -140,6 +159,8 @@ export interface SvgSceneState {
   paramValues?: Record<string, number>;
   drawOrder?: string[];
   selectedInspectionPoint?: { functionId: string; pointId: string } | null;
+  selectedOdeIC?: { itemId: string; icId: string } | null;
+  selectedEquilibrium?: { itemId: string; eqIndex: number } | null;
 }
 
 export interface SvgPlotCallbacks {
@@ -162,6 +183,12 @@ export interface SvgPlotCallbacks {
     pointId: string,
     x: number,
     y: number,
+  ) => void;
+  onAddOdeIC?: (itemId: string, x: number, y: number) => void;
+  onSelectOdeIC?: (target: { itemId: string; icId: string } | null) => void;
+  onUpdateOdeIC?: (itemId: string, icId: string, x: number, y: number) => void;
+  onSelectEquilibrium?: (
+    target: { itemId: string; eqIndex: number } | null,
   ) => void;
 }
 
@@ -200,8 +227,16 @@ export interface CompiledQuiverEntry {
   pFn: Scalar2DEvaluator | null;
   qFn: Scalar2DEvaluator | null;
   divFn: Scalar2DEvaluator | null;
+  curlFn: Scalar2DEvaluator | null;
   pTex: string;
   qTex: string;
+  error: string | null;
+}
+
+export interface CompiledScalarOdeEntry {
+  item: ScalarOdeItem;
+  fn: Scalar2DEvaluator | null;
+  tex: string;
   error: string | null;
 }
 
@@ -574,13 +609,22 @@ export function compileSvgSceneItems(state: SvgSceneState) {
       pFn,
       qFn,
       divFn: pFn && qFn ? createDivergenceEvaluator(pFn, qFn) : null,
+      curlFn: pFn && qFn ? createCurlEvaluator(pFn, qFn) : null,
       pTex: rp.tex,
       qTex: rq.tex,
       error: err,
     };
   });
 
-  return { real, polar, parametric, contours, quivers };
+  const scalarOdes: CompiledScalarOdeEntry[] = state.scalarOdes.map((item) => {
+    const res = compileScalarField(
+      item.expression,
+      scopeForExpr(item.expression, "scalar2d", pv),
+    );
+    return { item, fn: res.evaluator, tex: res.tex, error: res.error };
+  });
+
+  return { real, polar, parametric, contours, quivers, scalarOdes };
 }
 
 export type ContourQuality = "interactive" | "high";
@@ -1332,6 +1376,7 @@ export function computeSvgColormapLegends(
   transform: ViewTransform,
   width: number,
   height: number,
+  coordMode: SvgCoordMode = "cartesian",
 ): SvgColormapLegendEntry[] {
   const legends: SvgColormapLegendEntry[] = [];
 
@@ -1429,8 +1474,14 @@ export function computeSvgColormapLegends(
 
   for (const entry of compiled.quivers) {
     if (!entry.item.visible || !entry.pFn || !entry.qFn) continue;
+    const dynSys = entry.item.dynamicalSystem
+      ? resolveVectorFieldDynamicalSystem(entry.item.dynamicalSystem)
+      : null;
+    const dynSysActive = coordMode === "cartesian" && Boolean(dynSys?.enabled);
+    const showDirField = !dynSysActive || Boolean(dynSys?.showDirectionField);
+    const codomainLabel = dynSysActive ? "‖(f, g)‖" : "‖F(x, y)‖";
     const vfMode = entry.item.mode ?? "quiver";
-    if (vfMode === "streamlines") {
+    if (showDirField && vfMode === "streamlines") {
       const colorByMag =
         entry.item.streamColorByMagnitude ??
         DEFAULT_STREAMLINE_SETTINGS.streamColorByMagnitude;
@@ -1467,14 +1518,14 @@ export function computeSvgColormapLegends(
             id: entry.item.id,
             name: entry.item.name,
             kind: "quiver",
-            codomainLabel: "‖F(x, y)‖",
+            codomainLabel,
             rampId: entry.item.rampId,
             min: 0,
             max: result.maxMag,
           });
         }
       }
-    } else if (entry.item.colorByMagnitude) {
+    } else if (showDirField && entry.item.colorByMagnitude) {
       const sampled = sampleQuiverVectors(
         entry.pFn,
         entry.qFn,
@@ -1488,7 +1539,7 @@ export function computeSvgColormapLegends(
           id: entry.item.id,
           name: entry.item.name,
           kind: "quiver",
-          codomainLabel: "‖F(x, y)‖",
+          codomainLabel,
           rampId: entry.item.rampId,
           min: 0,
           max: sampled.maxMag,
@@ -1496,12 +1547,32 @@ export function computeSvgColormapLegends(
       }
     }
 
-    const div = entry.item.divergence
-      ? { ...DEFAULT_VECTOR_FIELD_DIVERGENCE, ...entry.item.divergence }
-      : null;
-    if (div?.enabled && div.showContours && entry.divFn) {
+    const scalarOverlays = [
+      {
+        suffix: "div",
+        namePrefix: "∇·",
+        codomainLabel: "∇·F",
+        cfg: entry.item.divergence
+          ? { ...DEFAULT_VECTOR_FIELD_DIVERGENCE, ...entry.item.divergence }
+          : null,
+        fn: entry.divFn,
+      },
+      {
+        suffix: "curl",
+        namePrefix: "∇×",
+        codomainLabel: "(∇×F)z",
+        cfg: entry.item.curl
+          ? { ...DEFAULT_VECTOR_FIELD_CURL, ...entry.item.curl }
+          : null,
+        fn: entry.curlFn,
+      },
+    ];
+    for (const overlay of scalarOverlays) {
+      if (!overlay.cfg?.enabled || !overlay.cfg.showContours || !overlay.fn) {
+        continue;
+      }
       const sampled = sampleContourField(
-        entry.divFn,
+        overlay.fn,
         transform,
         width,
         height,
@@ -1511,12 +1582,12 @@ export function computeSvgColormapLegends(
         ? resolveScalarDisplayRange(
             sampled.min,
             sampled.max,
-            div.symmetricRange,
+            overlay.cfg.symmetricRange,
           )
         : null;
       if (!resolved) {
         const bounds = getWorldBounds(transform, width, height);
-        const probe = entry.divFn(
+        const probe = overlay.fn(
           0.5 * (bounds.xMin + bounds.xMax),
           0.5 * (bounds.yMin + bounds.yMax),
         );
@@ -1524,17 +1595,17 @@ export function computeSvgColormapLegends(
           resolved = resolveScalarDisplayRange(
             probe,
             probe,
-            div.symmetricRange,
+            overlay.cfg.symmetricRange,
           );
         }
       }
-      if (resolved && (div.useColormap || resolved.isConstant)) {
+      if (resolved && (overlay.cfg.useColormap || resolved.isConstant)) {
         legends.push({
-          id: `${entry.item.id}:div`,
-          name: `∇·${entry.item.name}`,
+          id: `${entry.item.id}:${overlay.suffix}`,
+          name: `${overlay.namePrefix}${entry.item.name}`,
           kind: "contour",
-          codomainLabel: "∇·F",
-          rampId: div.rampId,
+          codomainLabel: overlay.codomainLabel,
+          rampId: overlay.cfg.rampId,
           min: resolved.min,
           max: resolved.max,
           isConstant: resolved.isConstant,
@@ -1793,7 +1864,8 @@ interface ActiveDragHandle {
     | "integralB"
     | "polarIntegralA"
     | "polarIntegralB"
-    | "bivariateInspect";
+    | "bivariateInspect"
+    | "odeIC";
   pointerId: number;
   startX: number;
   startY: number;
@@ -1807,6 +1879,14 @@ interface HandleTarget {
   kind: ActiveDragHandle["kind"];
   itemId: string;
   functionId: string;
+  sx: number;
+  sy: number;
+  radius: number;
+}
+
+interface EquilibriumTarget {
+  itemId: string;
+  eqIndex: number;
   sx: number;
   sy: number;
   radius: number;
@@ -1867,6 +1947,8 @@ export class Svg2dPlot {
   #themeObserver: MutationObserver | null = null;
 
   #handleTargets: HandleTarget[] = [];
+  #eqTargets: EquilibriumTarget[] = [];
+  #hoveredEquilibrium: { itemId: string; eqIndex: number } | null = null;
 
   constructor(container: HTMLDivElement, callbacks: SvgPlotCallbacks = {}) {
     this.#container = container;
@@ -2320,7 +2402,8 @@ export class Svg2dPlot {
       mode === "tangent" ||
       mode === "integral" ||
       mode === "extremum" ||
-      mode === "inspect"
+      mode === "inspect" ||
+      mode === "ic"
     ) {
       this.#svg.style.cursor = "crosshair";
     }
@@ -2468,6 +2551,11 @@ export class Svg2dPlot {
             functionId: handle.functionId,
             pointId: handle.itemId,
           });
+        } else if (handle.kind === "odeIC") {
+          this.#callbacks.onSelectOdeIC?.({
+            itemId: handle.functionId,
+            icId: handle.itemId,
+          });
         }
         event.preventDefault();
         this.#svg.setPointerCapture(event.pointerId);
@@ -2482,6 +2570,19 @@ export class Svg2dPlot {
           moved: false,
         };
         this.#updateCursor();
+        return;
+      }
+
+      // Equilibrium selection click check
+      const eqHit = this.#eqTargets.find(
+        (t) => Math.hypot(pos.x - t.sx, pos.y - t.sy) <= t.radius,
+      );
+      if (eqHit) {
+        this.#callbacks.onSelectEquilibrium?.({
+          itemId: eqHit.itemId,
+          eqIndex: eqHit.eqIndex,
+        });
+        event.preventDefault();
         return;
       }
 
@@ -2603,14 +2704,67 @@ export class Svg2dPlot {
       }
 
       if (this.#state.mode === "inspect") {
-        const target =
-          this.#compiled.contours.find((e) => e.item.visible && e.fn) ?? null;
-        if (!target) return;
-        this.#callbacks.onAddInspectionPoint?.(
-          target.item.id,
-          Number(world.x.toFixed(3)),
-          Number(world.y.toFixed(3)),
+        const sel = this.#state.selectedInspectionPoint;
+        const visibleContours = this.#compiled.contours.filter(
+          (e) => e.item.visible && e.fn,
         );
+        const visibleQuivers = this.#compiled.quivers.filter(
+          (e) => e.item.visible && e.pFn && e.qFn,
+        );
+        const targetId =
+          (sel &&
+            (visibleContours.find((e) => e.item.id === sel.functionId)?.item
+              .id ??
+              visibleQuivers.find((e) => e.item.id === sel.functionId)?.item
+                .id)) ??
+          visibleContours[0]?.item.id ??
+          visibleQuivers[0]?.item.id ??
+          null;
+        if (!targetId) return;
+        const nx = Number(world.x.toFixed(3));
+        const ny = Number(world.y.toFixed(3));
+        if (event.shiftKey && sel && sel.functionId === targetId) {
+          this.#callbacks.onUpdateInspectionPoint?.(
+            targetId,
+            sel.pointId,
+            nx,
+            ny,
+          );
+          return;
+        }
+        this.#callbacks.onAddInspectionPoint?.(targetId, nx, ny);
+        return;
+      }
+
+      if (this.#state.mode === "ic") {
+        if (this.#state.coordMode !== "cartesian") return;
+        const sel = this.#state.selectedOdeIC;
+        const visibleOdes = this.#compiled.scalarOdes.filter(
+          (e) => e.item.visible && e.fn,
+        );
+        const visibleDynQuivers = this.#compiled.quivers.filter(
+          (e) =>
+            e.item.visible &&
+            e.pFn &&
+            e.qFn &&
+            Boolean(e.item.dynamicalSystem?.enabled),
+        );
+        const targetId =
+          (sel &&
+            (visibleOdes.find((e) => e.item.id === sel.itemId)?.item.id ??
+              visibleDynQuivers.find((e) => e.item.id === sel.itemId)?.item
+                .id)) ??
+          visibleOdes[0]?.item.id ??
+          visibleDynQuivers[0]?.item.id ??
+          null;
+        if (!targetId) return;
+        const nx = Number(world.x.toFixed(3));
+        const ny = Number(world.y.toFixed(3));
+        if (event.shiftKey && sel && sel.itemId === targetId) {
+          this.#callbacks.onUpdateOdeIC?.(targetId, sel.icId, nx, ny);
+          return;
+        }
+        this.#callbacks.onAddOdeIC?.(targetId, nx, ny);
       }
     };
 
@@ -2727,18 +2881,52 @@ export class Svg2dPlot {
           );
           return;
         }
+        if (
+          this.#activeDrag.kind === "odeIC" &&
+          this.#activeDrag.itemId &&
+          this.#activeDrag.functionId
+        ) {
+          this.#callbacks.onUpdateOdeIC?.(
+            this.#activeDrag.functionId,
+            this.#activeDrag.itemId,
+            Number(world.x.toFixed(4)),
+            Number(world.y.toFixed(4)),
+          );
+          return;
+        }
       }
 
-      // Hover cursor feedback over draggable handles
+      // Hover cursor feedback over draggable handles and equilibrium points
       if (!this.#activeDrag) {
         if (this.#ctrlHeld) {
           this.#updateCursor();
         } else {
           const handle = this.#hitTestHandle(pos.x, pos.y);
+          const eqHit = !handle
+            ? (this.#eqTargets.find(
+                (t) => Math.hypot(pos.x - t.sx, pos.y - t.sy) <= t.radius,
+              ) ?? null)
+            : null;
+          const prevEq = this.#hoveredEquilibrium;
+          const changedEq =
+            (prevEq?.itemId ?? null) !== (eqHit?.itemId ?? null) ||
+            (prevEq?.eqIndex ?? -1) !== (eqHit?.eqIndex ?? -1);
+          if (changedEq) {
+            this.#hoveredEquilibrium = eqHit
+              ? { itemId: eqHit.itemId, eqIndex: eqHit.eqIndex }
+              : null;
+            this.#scheduleRender();
+          }
           if (handle) {
             this.#svg.style.cursor =
-              handle.kind === "bivariateInspect" ? "move" : "ew-resize";
-          } else this.#updateCursor();
+              handle.kind === "bivariateInspect" || handle.kind === "odeIC"
+                ? "move"
+                : "ew-resize";
+          } else if (eqHit) {
+            this.#svg.style.cursor = "pointer";
+          } else {
+            this.#updateCursor();
+          }
         }
       }
 
@@ -2930,6 +3118,7 @@ export class Svg2dPlot {
   #render() {
     if (!this.#state || !this.#compiled) return;
     this.#handleTargets = [];
+    this.#eqTargets = [];
 
     clearGroup(this.#gridGroup);
     clearGroup(this.#axisGroup);
@@ -2954,10 +3143,16 @@ export class Svg2dPlot {
       this.#renderContours();
       this.#renderQuivers();
       this.#renderCurves();
+      if (this.#state.coordMode === "cartesian") {
+        for (const entry of this.#compiled.scalarOdes) {
+          this.#renderScalarOdeEntry(entry, this.#curveGroup);
+        }
+      }
     }
     this.#renderTangents();
     this.#renderCriticalPoints();
     this.#renderBivariateInspectionPoints();
+    this.#renderOdeHandlesAndEquilibria();
     this.#renderCrosshair();
     this.#renderAxisScaleIndicator();
   }
@@ -3296,6 +3491,9 @@ export class Svg2dPlot {
     const quiverMap = new Map(
       this.#compiled.quivers.map((e) => [e.item.id, e]),
     );
+    const scalarOdeMap = new Map(
+      this.#compiled.scalarOdes.map((e) => [e.item.id, e]),
+    );
     const realMap = new Map(this.#compiled.real.map((e) => [e.item.id, e]));
     const polarMap = new Map(this.#compiled.polar.map((e) => [e.item.id, e]));
     const paramMap = new Map(
@@ -3318,6 +3516,11 @@ export class Svg2dPlot {
         return;
       }
       if (this.#state!.coordMode === "cartesian") {
+        const ode = scalarOdeMap.get(id);
+        if (ode) {
+          this.#renderScalarOdeEntry(ode, target);
+          return;
+        }
         const real = realMap.get(id);
         if (real) {
           this.#renderRealEntry(real, target);
@@ -3342,6 +3545,7 @@ export class Svg2dPlot {
     for (const e of this.#compiled.contours) renderId(e.item.id);
     for (const e of this.#compiled.quivers) renderId(e.item.id);
     if (this.#state.coordMode === "cartesian") {
+      for (const e of this.#compiled.scalarOdes) renderId(e.item.id);
       for (const e of this.#compiled.real) renderId(e.item.id);
     } else {
       for (const e of this.#compiled.polar) renderId(e.item.id);
@@ -3433,24 +3637,38 @@ export class Svg2dPlot {
     target: SVGGElement,
   ) {
     if (!entry.item.visible || !entry.pFn || !entry.qFn) return;
-    const div = entry.item.divergence
-      ? { ...DEFAULT_VECTOR_FIELD_DIVERGENCE, ...entry.item.divergence }
-      : null;
-    if (div?.enabled && div.showContours && entry.divFn) {
-      const divBatches = buildColoredContourBatches(
-        entry.divFn,
+    const scalarOverlays = [
+      {
+        cfg: entry.item.divergence
+          ? { ...DEFAULT_VECTOR_FIELD_DIVERGENCE, ...entry.item.divergence }
+          : null,
+        fn: entry.divFn,
+      },
+      {
+        cfg: entry.item.curl
+          ? { ...DEFAULT_VECTOR_FIELD_CURL, ...entry.item.curl }
+          : null,
+        fn: entry.curlFn,
+      },
+    ];
+    for (const overlay of scalarOverlays) {
+      if (!overlay.cfg?.enabled || !overlay.cfg.showContours || !overlay.fn) {
+        continue;
+      }
+      const batches = buildColoredContourBatches(
+        overlay.fn,
         this.#transform,
         this.#width,
         this.#height,
-        div.levels,
-        div.lineWidth,
-        div.color,
-        div.useColormap,
-        div.rampId,
+        overlay.cfg.levels,
+        overlay.cfg.lineWidth,
+        overlay.cfg.color,
+        overlay.cfg.useColormap,
+        overlay.cfg.rampId,
         this.#contourQuality,
-        div.symmetricRange,
+        overlay.cfg.symmetricRange,
       );
-      for (const b of divBatches) {
+      for (const b of batches) {
         addChildElement(target, "path", {
           d: b.d,
           fill: "none",
@@ -3461,23 +3679,205 @@ export class Svg2dPlot {
         });
       }
     }
-    const batches = buildColoredQuiverBatches(
-      entry.pFn,
-      entry.qFn,
-      this.#transform,
-      this.#width,
-      this.#height,
-      entry.item,
-    );
-    for (const b of batches) {
-      addChildElement(target, "path", {
-        d: b.d,
-        fill: "none",
-        stroke: b.stroke,
-        "stroke-width": b.strokeWidth.toFixed(2),
-        "stroke-linecap": "round",
-        "stroke-linejoin": "round",
-      });
+
+    const dynSys = entry.item.dynamicalSystem
+      ? resolveVectorFieldDynamicalSystem(entry.item.dynamicalSystem)
+      : null;
+    const dynSysActive =
+      this.#state?.coordMode === "cartesian" && Boolean(dynSys?.enabled);
+    const showDirField = !dynSysActive || Boolean(dynSys?.showDirectionField);
+
+    if (showDirField) {
+      const batches = buildColoredQuiverBatches(
+        entry.pFn,
+        entry.qFn,
+        this.#transform,
+        this.#width,
+        this.#height,
+        entry.item,
+      );
+      for (const b of batches) {
+        addChildElement(target, "path", {
+          d: b.d,
+          fill: "none",
+          stroke: b.stroke,
+          ...(dynSysActive ? { "stroke-opacity": "0.78" } : {}),
+          "stroke-width": b.strokeWidth.toFixed(2),
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        });
+      }
+    }
+
+    if (dynSysActive && dynSys) {
+      const bounds = getWorldBounds(this.#transform, this.#width, this.#height);
+      const nullW =
+        dynSys.nullclineLineWidth ??
+        DEFAULT_DYNAMIC_SYSTEM_SETTINGS.nullclineLineWidth;
+      if (dynSys.showNullclineX) {
+        const segs = buildNullclineSegments(entry.pFn, bounds);
+        if (segs.length > 0) {
+          const d = segs
+            .map((s) => {
+              const a = worldToScreen(s.x1, s.y1, this.#transform);
+              const b = worldToScreen(s.x2, s.y2, this.#transform);
+              return `M${a.x.toFixed(1)},${a.y.toFixed(1)}L${b.x.toFixed(1)},${b.y.toFixed(1)}`;
+            })
+            .join("");
+          addChildElement(target, "path", {
+            d,
+            fill: "none",
+            stroke: dynSys.nullclineXColor,
+            "stroke-opacity": "0.86",
+            "stroke-width": nullW.toFixed(2),
+            "stroke-dasharray": "6 4",
+            "stroke-linecap": "round",
+          });
+        }
+      }
+      if (dynSys.showNullclineY) {
+        const segs = buildNullclineSegments(entry.qFn, bounds);
+        if (segs.length > 0) {
+          const d = segs
+            .map((s) => {
+              const a = worldToScreen(s.x1, s.y1, this.#transform);
+              const b = worldToScreen(s.x2, s.y2, this.#transform);
+              return `M${a.x.toFixed(1)},${a.y.toFixed(1)}L${b.x.toFixed(1)},${b.y.toFixed(1)}`;
+            })
+            .join("");
+          addChildElement(target, "path", {
+            d,
+            fill: "none",
+            stroke: dynSys.nullclineYColor,
+            "stroke-opacity": "0.86",
+            "stroke-width": nullW.toFixed(2),
+            "stroke-linecap": "round",
+          });
+        }
+      }
+
+      if (dynSys.showTrajectories) {
+        for (const ic of dynSys.initialConditions) {
+          if (!ic.visible) continue;
+          const result = integrateDynamicSystem(
+            entry.pFn,
+            entry.qFn,
+            ic.x,
+            ic.y,
+            dynSys.solver,
+            bounds,
+            ic.direction,
+          );
+          for (const poly of result.polylines) {
+            if (poly.length < 2) continue;
+            const d = poly
+              .map((p, i) => {
+                const sp = worldToScreen(p.x, p.y, this.#transform);
+                return `${i === 0 ? "M" : "L"}${sp.x.toFixed(1)},${sp.y.toFixed(1)}`;
+              })
+              .join("");
+            addChildElement(target, "path", {
+              d,
+              fill: "none",
+              stroke: ic.color,
+              "stroke-width": dynSys.trajectoryLineWidth.toFixed(2),
+              "stroke-linecap": "round",
+              "stroke-linejoin": "round",
+            });
+          }
+          if (dynSys.showTrajectoryArrows) {
+            const arrows = computeOdeFlowArrows(
+              result.polylines,
+              this.#transform,
+              this.#width,
+              this.#height,
+            );
+            if (arrows.length > 0) {
+              const da = arrows
+                .map(
+                  (a) =>
+                    `M${a.wing1X.toFixed(1)},${a.wing1Y.toFixed(1)}L${a.x.toFixed(1)},${a.y.toFixed(1)}L${a.wing2X.toFixed(1)},${a.wing2Y.toFixed(1)}`,
+                )
+                .join("");
+              addChildElement(target, "path", {
+                d: da,
+                fill: "none",
+                stroke: ic.color,
+                "stroke-width": Math.max(
+                  1.5,
+                  dynSys.trajectoryLineWidth,
+                ).toFixed(2),
+                "stroke-linecap": "round",
+                "stroke-linejoin": "round",
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  #renderScalarOdeEntry(entry: CompiledScalarOdeEntry, target: SVGGElement) {
+    if (!entry.item.visible || !entry.fn) return;
+    if (entry.item.showSlopeField) {
+      const segs = buildSlopeFieldSegments(
+        entry.fn,
+        this.#transform,
+        this.#width,
+        this.#height,
+        entry.item.slopeDensity,
+        entry.item.slopeLength,
+        hexToRgba(entry.item.slopeColor, 0.72),
+        entry.item.slopeLineWidth * 0.5,
+      );
+      if (segs.length > 0) {
+        const d = segs
+          .map(
+            (s) =>
+              `M${s.x1.toFixed(1)},${s.y1.toFixed(1)}L${s.x2.toFixed(1)},${s.y2.toFixed(1)}`,
+          )
+          .join("");
+        addChildElement(target, "path", {
+          d,
+          fill: "none",
+          stroke: entry.item.slopeColor,
+          "stroke-opacity": "0.72",
+          "stroke-width": entry.item.slopeLineWidth.toFixed(2),
+          "stroke-linecap": "round",
+        });
+      }
+    }
+
+    if (entry.item.showSolutions) {
+      const bounds = getWorldBounds(this.#transform, this.#width, this.#height);
+      for (const ic of entry.item.initialConditions) {
+        if (!ic.visible) continue;
+        const result = integrateScalarOde(
+          entry.fn,
+          ic.x,
+          ic.y,
+          entry.item.solver,
+          bounds,
+          ic.direction,
+        );
+        for (const poly of result.polylines) {
+          if (poly.length < 2) continue;
+          const d = poly
+            .map((p, i) => {
+              const sp = worldToScreen(p.x, p.y, this.#transform);
+              return `${i === 0 ? "M" : "L"}${sp.x.toFixed(1)},${sp.y.toFixed(1)}`;
+            })
+            .join("");
+          addChildElement(target, "path", {
+            d,
+            fill: "none",
+            stroke: ic.color,
+            "stroke-width": entry.item.solutionLineWidth.toFixed(2),
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+          });
+        }
+      }
     }
   }
 
@@ -4042,27 +4442,20 @@ export class Svg2dPlot {
           res.gradNorm !== null &&
           res.gradNorm > 1e-6
         ) {
-          const dx = res.fx * this.#transform.scaleX;
-          const dy = -res.fy * this.#transform.scaleY;
-          const screenMag = Math.hypot(dx, dy);
-          if (screenMag > 1e-9) {
-            const ux = dx / screenMag;
-            const uy = dy / screenMag;
-            const len = Math.min(
-              72,
-              Math.max(24, 18 + 20 * Math.log1p(res.gradNorm)),
-            );
-            const tx = s.x + ux * len;
-            const ty = s.y + uy * len;
-            const headLen = 9;
-            const headHalf = 4.2;
-            const px = -uy;
-            const py = ux;
+          const arrow = computeInspectArrowScreen(
+            s.x,
+            s.y,
+            res.fx,
+            res.fy,
+            this.#transform.scaleX,
+            this.#transform.scaleY,
+          );
+          if (arrow) {
             const dArrow =
-              `M${s.x.toFixed(1)},${s.y.toFixed(1)}L${tx.toFixed(1)},${ty.toFixed(1)}` +
-              `M${(tx - ux * headLen + px * headHalf).toFixed(1)},${(ty - uy * headLen + py * headHalf).toFixed(1)}` +
-              `L${tx.toFixed(1)},${ty.toFixed(1)}` +
-              `L${(tx - ux * headLen - px * headHalf).toFixed(1)},${(ty - uy * headLen - py * headHalf).toFixed(1)}`;
+              `M${arrow.x1.toFixed(1)},${arrow.y1.toFixed(1)}L${arrow.x2.toFixed(1)},${arrow.y2.toFixed(1)}` +
+              `M${arrow.wing1X.toFixed(1)},${arrow.wing1Y.toFixed(1)}` +
+              `L${arrow.x2.toFixed(1)},${arrow.y2.toFixed(1)}` +
+              `L${arrow.wing2X.toFixed(1)},${arrow.wing2Y.toFixed(1)}`;
             addChildElement(this.#handleGroup, "path", {
               d: dArrow,
               fill: "none",
@@ -4123,6 +4516,324 @@ export class Svg2dPlot {
           labelBg,
           10.5,
           pt.color,
+        );
+      }
+    }
+
+    for (const entry of this.#compiled.quivers) {
+      if (!entry.item.visible || !entry.pFn || !entry.qFn) continue;
+      const pts = entry.item.inspectionPoints;
+      if (!pts || pts.length === 0) continue;
+
+      for (const pt of pts) {
+        if (!pt.visible) continue;
+        const s = worldToScreen(pt.x, pt.y, this.#transform);
+        if (
+          s.x < -36 ||
+          s.x > this.#width + 36 ||
+          s.y < -36 ||
+          s.y > this.#height + 36
+        ) {
+          continue;
+        }
+        const isSel =
+          sel?.functionId === entry.item.id && sel?.pointId === pt.id;
+        const res = evaluateVectorFieldInspect(
+          entry.pFn,
+          entry.qFn,
+          pt.x,
+          pt.y,
+        );
+
+        if (res.valid && res.p !== null && res.q !== null) {
+          const arrow = computeInspectArrowScreen(
+            s.x,
+            s.y,
+            res.p,
+            res.q,
+            this.#transform.scaleX,
+            this.#transform.scaleY,
+          );
+          if (arrow) {
+            const dArrow =
+              `M${arrow.x1.toFixed(1)},${arrow.y1.toFixed(1)}L${arrow.x2.toFixed(1)},${arrow.y2.toFixed(1)}` +
+              `M${arrow.wing1X.toFixed(1)},${arrow.wing1Y.toFixed(1)}` +
+              `L${arrow.x2.toFixed(1)},${arrow.y2.toFixed(1)}` +
+              `L${arrow.wing2X.toFixed(1)},${arrow.wing2Y.toFixed(1)}`;
+            addChildElement(this.#handleGroup, "path", {
+              d: dArrow,
+              fill: "none",
+              stroke: "rgba(255,255,255,0.88)",
+              "stroke-width": "4.6",
+              "stroke-linecap": "round",
+              "stroke-linejoin": "round",
+            });
+            addChildElement(this.#handleGroup, "path", {
+              d: dArrow,
+              fill: "none",
+              stroke: pt.color,
+              "stroke-width": "2.4",
+              "stroke-linecap": "round",
+              "stroke-linejoin": "round",
+            });
+          }
+        }
+
+        if (isSel) {
+          addChildElement(this.#handleGroup, "circle", {
+            cx: s.x.toFixed(1),
+            cy: s.y.toFixed(1),
+            r: "9.5",
+            fill: pt.color,
+            "fill-opacity": "0.18",
+            stroke: pt.color,
+            "stroke-width": "1.6",
+          });
+        }
+        addChildElement(this.#handleGroup, "circle", {
+          cx: s.x.toFixed(1),
+          cy: s.y.toFixed(1),
+          r: "5.8",
+          fill: pt.color,
+          stroke: "#ffffff",
+          "stroke-width": "2",
+        });
+
+        this.#handleTargets.push({
+          kind: "bivariateInspect",
+          itemId: pt.id,
+          functionId: entry.item.id,
+          sx: s.x,
+          sy: s.y,
+          radius: 15,
+        });
+
+        const readout = formatVectorFieldCompactReadout(pt.label, res);
+        drawCallout(
+          this.#handleGroup,
+          readout,
+          s.x + 10,
+          s.y - 10,
+          s.x > this.#width - 230 ? "right" : "left",
+          s.y < 36 ? "top" : "bottom",
+          labelColor,
+          labelBg,
+          10.5,
+          pt.color,
+        );
+      }
+    }
+  }
+
+  #renderOdeHandlesAndEquilibria() {
+    if (
+      !this.#state ||
+      !this.#compiled ||
+      this.#state.coordMode !== "cartesian"
+    ) {
+      return;
+    }
+    const bounds = getWorldBounds(this.#transform, this.#width, this.#height);
+    const labelBg = rgbaCss(this.#palette.labelBg);
+    const labelColor = rgbaCss(this.#palette.labelText);
+    const bgCss = rgbaCss(this.#palette.background);
+    const selIC = this.#state.selectedOdeIC;
+    const selEq = this.#state.selectedEquilibrium;
+    const hovEq = this.#hoveredEquilibrium;
+
+    // 1. Stability-coded equilibrium shapes (compact label on hover or selection)
+    for (const entry of this.#compiled.quivers) {
+      const dynSys = entry.item.dynamicalSystem
+        ? resolveVectorFieldDynamicalSystem(entry.item.dynamicalSystem)
+        : null;
+      if (
+        !entry.item.visible ||
+        !dynSys?.enabled ||
+        !dynSys.showEquilibria ||
+        !entry.pFn ||
+        !entry.qFn
+      ) {
+        continue;
+      }
+      const eqs = findEquilibria(entry.pFn, entry.qFn, bounds);
+      eqs.forEach((eq, idx) => {
+        const s = worldToScreen(eq.x, eq.y, this.#transform);
+        if (
+          s.x < -20 ||
+          s.x > this.#width + 20 ||
+          s.y < -20 ||
+          s.y > this.#height + 20
+        ) {
+          return;
+        }
+        const color = EQUILIBRIUM_COLORS[eq.category];
+        const isSel = selEq?.itemId === entry.item.id && selEq?.eqIndex === idx;
+        const isHov = hovEq?.itemId === entry.item.id && hovEq?.eqIndex === idx;
+
+        if (isSel || isHov) {
+          addChildElement(this.#handleGroup, "circle", {
+            cx: s.x.toFixed(1),
+            cy: s.y.toFixed(1),
+            r: "10.5",
+            fill: color,
+            "fill-opacity": isSel ? "0.2" : "0.12",
+            stroke: color,
+            "stroke-width": isSel ? "1.6" : "1.1",
+          });
+        }
+
+        if (eq.category === "stable") {
+          addChildElement(this.#handleGroup, "circle", {
+            cx: s.x.toFixed(1),
+            cy: s.y.toFixed(1),
+            r: "6.2",
+            fill: color,
+            stroke: bgCss,
+            "stroke-width": "2",
+          });
+        } else if (eq.category === "unstable") {
+          addChildElement(this.#handleGroup, "circle", {
+            cx: s.x.toFixed(1),
+            cy: s.y.toFixed(1),
+            r: "6.2",
+            fill: bgCss,
+            stroke: color,
+            "stroke-width": "2.4",
+          });
+        } else if (eq.category === "saddle") {
+          const half = 7.2;
+          addChildElement(this.#handleGroup, "polygon", {
+            points: `${s.x.toFixed(1)},${(s.y - half).toFixed(1)} ${(s.x + half).toFixed(1)},${s.y.toFixed(1)} ${s.x.toFixed(1)},${(s.y + half).toFixed(1)} ${(s.x - half).toFixed(1)},${s.y.toFixed(1)}`,
+            fill: color,
+            "fill-opacity": "0.22",
+            stroke: color,
+            "stroke-width": "2",
+            "stroke-linejoin": "round",
+          });
+        } else {
+          const half = 5.8;
+          addChildElement(this.#handleGroup, "rect", {
+            x: (s.x - half).toFixed(1),
+            y: (s.y - half).toFixed(1),
+            width: (half * 2).toFixed(1),
+            height: (half * 2).toFixed(1),
+            fill: bgCss,
+            stroke: color,
+            "stroke-width": "2.2",
+          });
+        }
+
+        this.#eqTargets.push({
+          itemId: entry.item.id,
+          eqIndex: idx,
+          sx: s.x,
+          sy: s.y,
+          radius: 13,
+        });
+
+        if (isSel || isHov) {
+          drawCallout(
+            this.#handleGroup,
+            formatEquilibriumCompactReadout(eq),
+            s.x + 12,
+            s.y - 12,
+            s.x > this.#width - 230 ? "right" : "left",
+            s.y < 36 ? "top" : "bottom",
+            labelColor,
+            labelBg,
+            10.5,
+            color,
+          );
+        }
+      });
+    }
+
+    // 2. Draggable Initial Condition handles
+    const odeItems: Array<{
+      id: string;
+      initialConditions: Array<{
+        id: string;
+        label: string;
+        x: number;
+        y: number;
+        color: string;
+        visible: boolean;
+      }>;
+    }> = [
+      ...this.#compiled.scalarOdes
+        .filter((e) => e.item.visible && e.fn && e.item.showSolutions)
+        .map((e) => ({
+          id: e.item.id,
+          initialConditions: e.item.initialConditions,
+        })),
+      ...this.#compiled.quivers
+        .filter((e) => {
+          if (!e.item.visible || !e.pFn || !e.qFn) return false;
+          const dynSys = e.item.dynamicalSystem;
+          return Boolean(dynSys?.enabled && dynSys.showTrajectories);
+        })
+        .map((e) => ({
+          id: e.item.id,
+          initialConditions: e.item.dynamicalSystem?.initialConditions ?? [],
+        })),
+    ];
+
+    for (const ode of odeItems) {
+      for (const ic of ode.initialConditions) {
+        if (!ic.visible) continue;
+        const s = worldToScreen(ic.x, ic.y, this.#transform);
+        if (
+          s.x < -28 ||
+          s.x > this.#width + 28 ||
+          s.y < -28 ||
+          s.y > this.#height + 28
+        ) {
+          continue;
+        }
+        const isSel = selIC?.itemId === ode.id && selIC?.icId === ic.id;
+        if (isSel) {
+          addChildElement(this.#handleGroup, "circle", {
+            cx: s.x.toFixed(1),
+            cy: s.y.toFixed(1),
+            r: "9.5",
+            fill: ic.color,
+            "fill-opacity": "0.2",
+            stroke: ic.color,
+            "stroke-width": "1.6",
+          });
+        }
+        addChildElement(this.#handleGroup, "circle", {
+          cx: s.x.toFixed(1),
+          cy: s.y.toFixed(1),
+          r: "5.2",
+          fill: ic.color,
+          stroke: "#ffffff",
+          "stroke-width": "2",
+        });
+
+        this.#handleTargets.push({
+          kind: "odeIC",
+          itemId: ic.id,
+          functionId: ode.id,
+          sx: s.x,
+          sy: s.y,
+          radius: 14,
+        });
+
+        const text = isSel
+          ? `${ic.label} (${formatValue(ic.x, 2)}, ${formatValue(ic.y, 2)})`
+          : ic.label;
+        drawCallout(
+          this.#handleGroup,
+          text,
+          s.x + 9,
+          s.y - 9,
+          s.x > this.#width - 140 ? "right" : "left",
+          s.y < 32 ? "top" : "bottom",
+          labelColor,
+          labelBg,
+          10.5,
+          ic.color,
         );
       }
     }
