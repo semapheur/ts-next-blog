@@ -59,15 +59,57 @@ import {
 } from "lib/mathEditor/mathParameters";
 import type { MathExprContextKind } from "lib/mathEditor/mathCatalog";
 import {
-  computeLineIntegralParametric,
-  computeLineIntegralPolyline,
+  computeCurveIntegrals3D,
+  computeDoubleIntegral3D,
   computeSurfaceFlux3D,
-  computeSurfaceIntegral3D,
+  computeSurfaceIntegralDomain3D,
+  computeSurfaceLineIntegral3D,
+  computeVectorLineIntegral3D,
+  computeVolumeIntegral3D,
   detectCriticalPoints3D,
+  evaluateCurveDiffPoint3D,
   evaluateDivergence3D,
   evaluateSurfaceDiffPoint,
+  evaluateVectorFieldDiffPoint3D,
+  sampleCurlField3D,
+  sampleDivergenceVolume3D,
   sampleSurfaceGradientField,
 } from "lib/graphing/plot3dCalculus";
+import {
+  collectSelectableHandles3D,
+  pushBoxOverlay3D,
+  pushCylinderOverlay3D,
+  pushSphereOverlay3D,
+  renderCriticalPointsOverlay,
+  renderCurlFieldOverlay,
+  renderCurveCalculusOverlay,
+  renderDivergenceVolumeOverlay,
+  renderFluxSurfaceOverlay,
+  renderGradientFieldOverlay,
+  renderPlanarPolygonAndVolumeOverlay,
+  renderSurfaceDiffPointOverlay,
+  renderSurfaceLineIntegralOverlay,
+  renderVectorFieldDiffPointsOverlay,
+  renderVectorFieldLineIntegralOverlay,
+  resolveSelectedHandleWorldPos,
+  type CalculusOverlayCollectors,
+} from "lib/graphing/plot3dCalculusGeometry";
+import {
+  buildGizmoMesh3D,
+  computeGizmoScale,
+  pickGizmoHandle,
+  projectPointOntoCurve3D,
+  projectPointOntoParametricSurface3D,
+  projectPointOntoPolyline3D,
+  solveGizmoWorldTarget,
+} from "lib/graphing/plot3dGizmo";
+import {
+  SurfaceCalculusSections3D,
+  ParametricSurfaceCalculusSections3D,
+  CurveCalculusSections3D,
+  VectorFieldCalculusSections3D,
+  type PerItemCalculusResults3D,
+} from "lib/components/plot/Plot3DCalculusControls";
 import {
   buildAxesAndGrid3D,
   buildComplex3DSurfaceGeometry,
@@ -78,6 +120,7 @@ import {
   concatFloat32,
   evaluateComplexHeight,
   intersectRayPlaneZ,
+  LineBufferBuilder,
   pickScene3D,
   selectBackWalls3D,
   SurfaceMeshBuilder,
@@ -120,12 +163,9 @@ import {
   DEFAULT_BOUNDS_3D,
   DEFAULT_CAMERA_3D,
   DEFAULT_COMPLEX_3D_CONFIG,
-  DEFAULT_DIFF_CONFIG,
-  DEFAULT_GRADIENT_FIELD_CONFIG,
-  DEFAULT_LINE_INTEGRAL_CONFIG,
-  DEFAULT_SURFACE_INTEGRAL_CONFIG,
-  DEFAULT_VECTOR_CALC_CONFIG,
+  ensureItemCalculusDefaults3D,
   INITIAL_PLOT3D_ITEMS,
+  migrateLegacyCalculus3DState,
   PLOT3D_PRESETS,
   type AxisLayout3D,
   type Bounds3D,
@@ -134,29 +174,30 @@ import {
   type ComplexDimension,
   type CoordSystem3D,
   type CriticalPoint3D,
-  type DifferentialAnalysisConfig,
-  type DiffPoint3D,
+  type CurlFieldSample3D,
+  type CurveDiffPointResult3D,
+  type CurveIntegralsResult3D,
   type DiffPointResult3D,
-  type DivergenceProbeResult,
+  type DivergenceVolumeData3D,
   type DomainMode3D,
   type ExplicitSurface3DItem,
-  type GradientFieldConfig3D,
+  type GizmoAxisHandle,
   type IntegralResult3D,
   type InteractionMode3D,
-  type LineIntegralConfig,
+  type ParametricCurve3DItem,
   type ParametricSurface3DItem,
   type PickHit3D,
   type PinnedPoint3D,
   type Plot3DItem,
   type Plot3DSceneData,
   type ProjectionMode3D,
+  type SelectedHandle3D,
   type SurfaceColormap3D,
   type SurfaceGradientSample3D,
-  type SurfaceIntegralConfig,
   type SurfaceRenderStyle3D,
   type Vec3,
-  type VectorCalculusConfig,
   type VectorField3DItem,
+  type VectorFieldDiffPointResult3D,
   type WorkspaceTab,
 } from "lib/graphing/plot3dTypes";
 import { detectComplexFeatures } from "lib/graphing/complexAnalysis";
@@ -831,40 +872,57 @@ function CheckRow3D({
   );
 }
 
-const DIFF_POINT_COLORS = [
-  "#f97316",
-  "#06b6d4",
-  "#a855f7",
-  "#eab308",
-  "#ec4899",
-  "#22c55e",
-];
-
-function diffPointLabel(num: number): string {
-  const sub: Record<string, string> = {
-    "0": "₀",
-    "1": "₁",
-    "2": "₂",
-    "3": "₃",
-    "4": "₄",
-    "5": "₅",
-    "6": "₆",
-    "7": "₇",
-    "8": "₈",
-    "9": "₉",
-  };
-  return `P${String(num)
-    .split("")
-    .map((d) => sub[d] ?? d)
-    .join("")}`;
+function compileBound1D(
+  raw: string,
+  _varName: "x" | "u",
+  paramValues: Record<string, number>,
+): ((val: number) => number) | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const mapped = trimmed.replace(/\b(u|t)\b/g, "x");
+  const compiled = compileScalarField3D(mapped, paramValues);
+  if (!compiled.fn) return undefined;
+  const fn = compiled.fn;
+  return (val: number) => fn(val, 0, 0);
 }
 
-function nextDiffPointNumber(existing: DiffPoint3D[]): number {
-  const used = new Set(existing.map((p) => p.label));
-  for (let i = 1; i <= existing.length + 1; i++) {
-    if (!used.has(diffPointLabel(i))) return i;
-  }
-  return existing.length + 1;
+function isCurveBoundHandle3D(handle: SelectedHandle3D): boolean {
+  return (
+    handle.kind === "curveDiffPoint" ||
+    handle.kind === "curveIntegralBound" ||
+    handle.kind === "surfaceLineBound" ||
+    handle.kind === "vectorFieldLineBound"
+  );
+}
+
+function formatHandleDragReadout(
+  handle: SelectedHandle3D,
+  world: Vec3,
+  extra?: string,
+): string {
+  const base = `(${world.x.toFixed(3)}, ${world.y.toFixed(3)}, ${world.z.toFixed(3)})`;
+  const kindLabel =
+    handle.kind === "surfaceDiffPoint" ||
+    handle.kind === "paramSurfaceDiffPoint" ||
+    handle.kind === "curveDiffPoint" ||
+    handle.kind === "vectorFieldDiffPoint"
+      ? "Point"
+      : handle.kind === "surfaceLineVertex" ||
+          handle.kind === "vectorFieldLineVertex"
+        ? `V${handle.index + 1}`
+        : handle.kind === "surfaceDoublePolyVertex" ||
+            handle.kind === "surfaceScalarPolyVertex"
+          ? `P${handle.index + 1}`
+          : handle.kind === "surfaceLineBound" ||
+              handle.kind === "curveIntegralBound" ||
+              handle.kind === "vectorFieldLineBound"
+            ? handle.bound === "a"
+              ? "Bound a"
+              : "Bound b"
+            : handle.corner === "min"
+              ? "Min corner"
+              : "Max corner";
+  return extra ? `${kindLabel} · ${base} · ${extra}` : `${kindLabel} · ${base}`;
 }
 
 function buildSurfacePosFn(
@@ -955,17 +1013,9 @@ interface Plot3dSidebarProps {
   expandedIds: Set<string>;
   onToggleExpanded: (id: string) => void;
   itemErrors: Map<string, string>;
-  diffConfig: DifferentialAnalysisConfig;
-  diffPointResults: Map<string, DiffPointResult3D>;
-  gradientFieldMaxMag: number;
-  criticalPoints: CriticalPoint3D[];
-  lineIntConfig: LineIntegralConfig;
-  lineIntResult: IntegralResult3D | null;
-  surfIntConfig: SurfaceIntegralConfig;
-  surfIntResult: IntegralResult3D | null;
-  vecCalcConfig: VectorCalculusConfig;
-  fluxResult: IntegralResult3D | null;
-  divergenceProbe: DivergenceProbeResult | null;
+  calcResults: PerItemCalculusResults3D;
+  selectedHandle: SelectedHandle3D | null;
+  onSelectHandle: (h: SelectedHandle3D | null) => void;
   pins: PinnedPoint3D[];
   onChangeDomainMode: (mode: DomainMode3D) => void;
   onUpdateBounds: (patch: Partial<Bounds3D>) => void;
@@ -974,18 +1024,6 @@ interface Plot3dSidebarProps {
   onUpdateItem: (id: string, patch: Record<string, unknown>) => void;
   onRemoveItem: (id: string) => void;
   onMoveItem?: (id: string, direction: "up" | "down") => void;
-  onUpdateDiffConfig: (patch: Partial<DifferentialAnalysisConfig>) => void;
-  onAddDiffPoint: (surfaceId: string, u?: number, v?: number) => void;
-  onUpdateDiffPoint: (id: string, patch: Partial<DiffPoint3D>) => void;
-  onRemoveDiffPoint: (id: string) => void;
-  onSelectDiffPoint: (id: string | null) => void;
-  onUpdateGradientField: (patch: Partial<GradientFieldConfig3D>) => void;
-  onUpdateLineIntConfig: (patch: Partial<LineIntegralConfig>) => void;
-  onAddLineVertex: () => void;
-  onRemoveLineVertex: (idx: number) => void;
-  onUpdateLineVertex: (idx: number, axis: "x" | "y" | "z", val: number) => void;
-  onUpdateSurfIntConfig: (patch: Partial<SurfaceIntegralConfig>) => void;
-  onUpdateVecCalcConfig: (patch: Partial<VectorCalculusConfig>) => void;
   onRemovePin: (id: string) => void;
   onClearPins: () => void;
   params: ParameterStoreController;
@@ -1287,17 +1325,9 @@ function Plot3dSidebar({
   expandedIds,
   onToggleExpanded,
   itemErrors,
-  diffConfig,
-  diffPointResults,
-  gradientFieldMaxMag,
-  criticalPoints,
-  lineIntConfig,
-  lineIntResult,
-  surfIntConfig,
-  surfIntResult,
-  vecCalcConfig,
-  fluxResult,
-  divergenceProbe,
+  calcResults,
+  selectedHandle,
+  onSelectHandle,
   pins,
   onChangeDomainMode,
   onUpdateBounds,
@@ -1306,18 +1336,6 @@ function Plot3dSidebar({
   onUpdateItem,
   onRemoveItem,
   onMoveItem,
-  onUpdateDiffConfig,
-  onAddDiffPoint,
-  onUpdateDiffPoint,
-  onRemoveDiffPoint,
-  onSelectDiffPoint,
-  onUpdateGradientField,
-  onUpdateLineIntConfig,
-  onAddLineVertex,
-  onRemoveLineVertex,
-  onUpdateLineVertex,
-  onUpdateSurfIntConfig,
-  onUpdateVecCalcConfig,
   onRemovePin,
   onClearPins,
   params,
@@ -1332,15 +1350,9 @@ function Plot3dSidebar({
     return map;
   }, [colormapLegends]);
 
-  const explicitSurfaces = items.filter(
-    (it): it is ExplicitSurface3DItem => it.kind === "surface",
-  );
   const surfacesAll = items.filter(
     (it): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
       it.kind === "surface" || it.kind === "parametricSurface",
-  );
-  const vectorFields = items.filter(
-    (it): it is VectorField3DItem => it.kind === "quiver",
   );
 
   const coordLabels =
@@ -1823,6 +1835,13 @@ function Plot3dSidebar({
                       activeBounds={activeBounds}
                       onUpdateItem={onUpdateItem}
                     />
+                    <SurfaceCalculusSections3D
+                      item={item}
+                      results={calcResults}
+                      selectedHandle={selectedHandle}
+                      onSelectHandle={onSelectHandle}
+                      onUpdateItem={onUpdateItem}
+                    />
                   </div>
                 )}
               </div>
@@ -2008,6 +2027,13 @@ function Plot3dSidebar({
                       activeBounds={activeBounds}
                       onUpdateItem={onUpdateItem}
                     />
+                    <ParametricSurfaceCalculusSections3D
+                      item={item}
+                      results={calcResults}
+                      selectedHandle={selectedHandle}
+                      onSelectHandle={onSelectHandle}
+                      onUpdateItem={onUpdateItem}
+                    />
                   </div>
                 )}
               </div>
@@ -2155,6 +2181,13 @@ function Plot3dSidebar({
                       onChange={(v) =>
                         onUpdateItem(item.id, { samples: Math.round(v) })
                       }
+                    />
+                    <CurveCalculusSections3D
+                      item={item}
+                      results={calcResults}
+                      selectedHandle={selectedHandle}
+                      onSelectHandle={onSelectHandle}
+                      onUpdateItem={onUpdateItem}
                     />
                   </div>
                 )}
@@ -2357,6 +2390,15 @@ function Plot3dSidebar({
                       />
                     </div>
                   )}
+                  <VectorFieldCalculusSections3D
+                    item={item}
+                    allSurfaces={surfacesAll}
+                    activeBounds={activeBounds}
+                    results={calcResults}
+                    selectedHandle={selectedHandle}
+                    onSelectHandle={onSelectHandle}
+                    onUpdateItem={onUpdateItem}
+                  />
                 </div>
               )}
             </div>
@@ -2364,1066 +2406,7 @@ function Plot3dSidebar({
         })}
       </PlotSection>
 
-      {/* 3. Differential Calculus */}
-      <PlotSection
-        title="Differential Calculus"
-        defaultOpen={false}
-        summary={
-          !diffConfig.enabled
-            ? "Off"
-            : diffConfig.points.length > 0
-              ? `${diffConfig.points.length} pt${diffConfig.points.length === 1 ? "" : "s"}`
-              : "On"
-        }
-      >
-        <CheckRow3D
-          label="Enable analysis"
-          checked={diffConfig.enabled}
-          onChange={(enabled) => onUpdateDiffConfig({ enabled })}
-        />
-        {diffConfig.enabled &&
-          (() => {
-            const activeTargetSurf =
-              surfacesAll.find((s) => s.id === diffConfig.targetSurfaceId) ??
-              surfacesAll[0] ??
-              null;
-            const isTargetCartesianExplicit = Boolean(
-              activeTargetSurf &&
-              activeTargetSurf.kind === "surface" &&
-              coordSystem3d === "cartesian",
-            );
-            const gf = diffConfig.gradientField;
-
-            return (
-              <div className="flex flex-col gap-2.5">
-                {surfacesAll.length > 0 ? (
-                  <label className="block text-[11px] text-text/75">
-                    Target surface (field &amp; new points)
-                    <select
-                      value={activeTargetSurf?.id ?? ""}
-                      onChange={(e) =>
-                        onUpdateDiffConfig({ targetSurfaceId: e.target.value })
-                      }
-                      className="mt-0.5 w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text"
-                    >
-                      {surfacesAll.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} ({s.kind === "surface" ? "scalar" : "param"}
-                          ): {s.kind === "surface" ? s.expression : "r(u,v)"}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ) : (
-                  <p className="text-[11px] text-text/55">
-                    Add a scalar or parametric surface to inspect derivatives.
-                  </p>
-                )}
-
-                {/* Evaluation points list */}
-                <div className="pt-1.5 border-t border-text/10 dark:border-white/10 flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10.5px] uppercase tracking-wider text-text/55">
-                      Evaluation points ({diffConfig.points.length})
-                    </span>
-                    <button
-                      type="button"
-                      disabled={!activeTargetSurf}
-                      onClick={() => {
-                        if (activeTargetSurf)
-                          onAddDiffPoint(activeTargetSurf.id);
-                      }}
-                      className="rounded-sm border border-text/20 dark:border-white/20 px-1.5 py-0.5 text-[10.5px] font-medium text-text/85 hover:bg-text/5 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
-                    >
-                      + Add point
-                    </button>
-                  </div>
-
-                  {diffConfig.points.length === 0 ? (
-                    <p className="text-[11px] text-text/55">
-                      Click a surface in Edit mode or use + Add point.
-                    </p>
-                  ) : (
-                    <div className="flex flex-col gap-1.5">
-                      {diffConfig.points.map((pt) => {
-                        const ptSurf =
-                          surfacesAll.find((s) => s.id === pt.surfaceId) ??
-                          null;
-                        const isCartesianPt = Boolean(
-                          ptSurf &&
-                          ptSurf.kind === "surface" &&
-                          coordSystem3d === "cartesian",
-                        );
-                        const isSel = diffConfig.selectedPointId === pt.id;
-                        const res = diffPointResults.get(pt.id) ?? null;
-                        const rad = (pt.dirAngleDeg * Math.PI) / 180;
-                        const dirDx = Math.cos(rad);
-                        const dirDy = Math.sin(rad);
-                        const uLabel = isCartesianPt ? "x" : "u";
-                        const vLabel = isCartesianPt ? "y" : "v";
-                        const clampU = (val: number) =>
-                          ptSurf
-                            ? Math.max(ptSurf.uMin, Math.min(ptSurf.uMax, val))
-                            : val;
-                        const clampV = (val: number) =>
-                          ptSurf
-                            ? Math.max(ptSurf.vMin, Math.min(ptSurf.vMax, val))
-                            : val;
-
-                        return (
-                          <div
-                            key={pt.id}
-                            className={`rounded-sm border px-2 py-1.5 transition-colors ${
-                              isSel
-                                ? "border-secondary/60 bg-secondary/4 dark:border-indigo-400/50 dark:bg-indigo-500/10"
-                                : "border-text/12 dark:border-white/12"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-1.5">
-                              <div className="flex min-w-0 items-center gap-1.5">
-                                <PlotColorSwatch
-                                  color={pt.color}
-                                  label={`Color for ${pt.label}`}
-                                  onChange={(color) =>
-                                    onUpdateDiffPoint(pt.id, { color })
-                                  }
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onSelectDiffPoint(isSel ? null : pt.id)
-                                  }
-                                  className="flex min-w-0 items-center gap-1.5 text-left cursor-pointer"
-                                >
-                                  <span className="text-xs font-semibold text-text/90">
-                                    {pt.label}
-                                  </span>
-                                  {ptSurf && (
-                                    <span className="truncate font-mono text-[10px] text-text/55">
-                                      {ptSurf.name}
-                                    </span>
-                                  )}
-                                </button>
-                              </div>
-                              <div className="flex items-center gap-0.5 shrink-0">
-                                <PlotExpandButton
-                                  expanded={isSel}
-                                  onToggle={() =>
-                                    onSelectDiffPoint(isSel ? null : pt.id)
-                                  }
-                                />
-                                <PlotVisibilityButton
-                                  visible={pt.visible}
-                                  label={`Toggle ${pt.label} visibility`}
-                                  onToggle={() =>
-                                    onUpdateDiffPoint(pt.id, {
-                                      visible: !pt.visible,
-                                    })
-                                  }
-                                />
-                                <PlotRemoveButton
-                                  onClick={() => onRemoveDiffPoint(pt.id)}
-                                  label={`Remove ${pt.label}`}
-                                />
-                              </div>
-                            </div>
-
-                            {isSel && (
-                              <div className="mt-2 pt-2 border-t border-text/10 dark:border-white/10 flex flex-col gap-2">
-                                {surfacesAll.length > 1 && (
-                                  <label className="block text-[10.5px] text-text/70">
-                                    Surface
-                                    <select
-                                      value={pt.surfaceId}
-                                      onChange={(e) => {
-                                        const nextId = e.target.value;
-                                        const nextS = surfacesAll.find(
-                                          (s) => s.id === nextId,
-                                        );
-                                        if (nextS) {
-                                          onUpdateDiffPoint(pt.id, {
-                                            surfaceId: nextId,
-                                            u: Math.max(
-                                              nextS.uMin,
-                                              Math.min(nextS.uMax, pt.u),
-                                            ),
-                                            v: Math.max(
-                                              nextS.vMin,
-                                              Math.min(nextS.vMax, pt.v),
-                                            ),
-                                          });
-                                        }
-                                      }}
-                                      className="mt-0.5 w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-1 text-[11px] font-mono text-text"
-                                    >
-                                      {surfacesAll.map((s) => (
-                                        <option key={s.id} value={s.id}>
-                                          {s.name} (
-                                          {s.kind === "surface"
-                                            ? "scalar"
-                                            : "param"}
-                                          )
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </label>
-                                )}
-
-                                <div className="grid grid-cols-2 gap-1.5">
-                                  <PlotNumField
-                                    label={uLabel}
-                                    value={pt.u}
-                                    step={
-                                      ptSurf
-                                        ? Math.max(
-                                            0.05,
-                                            (ptSurf.uMax - ptSurf.uMin) / 40,
-                                          )
-                                        : 0.1
-                                    }
-                                    onChange={(u) =>
-                                      onUpdateDiffPoint(pt.id, { u: clampU(u) })
-                                    }
-                                  />
-                                  <PlotNumField
-                                    label={vLabel}
-                                    value={pt.v}
-                                    step={
-                                      ptSurf
-                                        ? Math.max(
-                                            0.05,
-                                            (ptSurf.vMax - ptSurf.vMin) / 40,
-                                          )
-                                        : 0.1
-                                    }
-                                    onChange={(v) =>
-                                      onUpdateDiffPoint(pt.id, { v: clampV(v) })
-                                    }
-                                  />
-                                </div>
-
-                                <div className="flex flex-col gap-1">
-                                  <CheckRow3D
-                                    label="Tangent plane"
-                                    checked={pt.showTangentPlane}
-                                    onChange={(showTangentPlane) =>
-                                      onUpdateDiffPoint(pt.id, {
-                                        showTangentPlane,
-                                      })
-                                    }
-                                  />
-                                  <CheckRow3D
-                                    label="Normal vector"
-                                    checked={pt.showNormal}
-                                    onChange={(showNormal) =>
-                                      onUpdateDiffPoint(pt.id, { showNormal })
-                                    }
-                                  />
-                                  <CheckRow3D
-                                    label={
-                                      isCartesianPt
-                                        ? "Gradient vector ∇f"
-                                        : "Gradient vector ∇_S z"
-                                    }
-                                    checked={pt.showGradient}
-                                    onChange={(showGradient) =>
-                                      onUpdateDiffPoint(pt.id, { showGradient })
-                                    }
-                                  />
-                                  <CheckRow3D
-                                    label={
-                                      isCartesianPt
-                                        ? "Directional derivative D_u f"
-                                        : "Directional derivative D_u z"
-                                    }
-                                    checked={pt.showDirectional}
-                                    onChange={(showDirectional) =>
-                                      onUpdateDiffPoint(pt.id, {
-                                        showDirectional,
-                                      })
-                                    }
-                                  />
-                                </div>
-
-                                {pt.showDirectional && (
-                                  <div className="flex flex-col gap-1.5 pl-2 border-l border-text/12 dark:border-white/12">
-                                    <SliderRow3D
-                                      label="Direction angle"
-                                      value={pt.dirAngleDeg}
-                                      defaultValue={0}
-                                      min={0}
-                                      max={360}
-                                      step={1}
-                                      format={(v) => `${Math.round(v)}°`}
-                                      onChange={(dirAngleDeg) =>
-                                        onUpdateDiffPoint(pt.id, {
-                                          dirAngleDeg:
-                                            ((dirAngleDeg % 360) + 360) % 360,
-                                        })
-                                      }
-                                    />
-                                    <div className="grid grid-cols-2 gap-1.5">
-                                      <PlotNumField
-                                        label="dx"
-                                        value={Number(dirDx.toFixed(3))}
-                                        step={0.1}
-                                        onChange={(nextDx) => {
-                                          if (
-                                            Math.hypot(nextDx, dirDy) > 1e-6
-                                          ) {
-                                            const ang =
-                                              ((Math.atan2(dirDy, nextDx) *
-                                                180) /
-                                                Math.PI +
-                                                360) %
-                                              360;
-                                            onUpdateDiffPoint(pt.id, {
-                                              dirAngleDeg: ang,
-                                            });
-                                          }
-                                        }}
-                                      />
-                                      <PlotNumField
-                                        label="dy"
-                                        value={Number(dirDy.toFixed(3))}
-                                        step={0.1}
-                                        onChange={(nextDy) => {
-                                          if (
-                                            Math.hypot(dirDx, nextDy) > 1e-6
-                                          ) {
-                                            const ang =
-                                              ((Math.atan2(nextDy, dirDx) *
-                                                180) /
-                                                Math.PI +
-                                                360) %
-                                              360;
-                                            onUpdateDiffPoint(pt.id, {
-                                              dirAngleDeg: ang,
-                                            });
-                                          }
-                                        }}
-                                      />
-                                    </div>
-                                  </div>
-                                )}
-
-                                <div className="grid grid-cols-2 gap-2">
-                                  <SliderRow3D
-                                    label="Plane size"
-                                    value={pt.planeSize}
-                                    defaultValue={0.95}
-                                    min={0.3}
-                                    max={2.4}
-                                    step={0.05}
-                                    onChange={(planeSize) =>
-                                      onUpdateDiffPoint(pt.id, { planeSize })
-                                    }
-                                  />
-                                  <SliderRow3D
-                                    label="Arrow scale"
-                                    value={pt.vectorScale}
-                                    defaultValue={1.0}
-                                    min={0.3}
-                                    max={2.2}
-                                    step={0.05}
-                                    onChange={(vectorScale) =>
-                                      onUpdateDiffPoint(pt.id, { vectorScale })
-                                    }
-                                  />
-                                </div>
-
-                                {res?.valid && res.world && res.normal ? (
-                                  <div className="pt-1.5 border-t border-text/10 dark:border-white/10 space-y-1 text-[10.5px] font-mono tabular-nums">
-                                    <div className="flex justify-between gap-2">
-                                      <span className="text-text/55">P</span>
-                                      <span>
-                                        ({res.world.x.toFixed(2)},{" "}
-                                        {res.world.y.toFixed(2)},{" "}
-                                        {res.world.z.toFixed(2)})
-                                      </span>
-                                    </div>
-                                    <div className="flex justify-between gap-2">
-                                      <span className="text-text/55">n</span>
-                                      <span>
-                                        ({res.normal.x.toFixed(2)},{" "}
-                                        {res.normal.y.toFixed(2)},{" "}
-                                        {res.normal.z.toFixed(2)})
-                                      </span>
-                                    </div>
-                                    {res.gradient2d ? (
-                                      <>
-                                        <div className="flex justify-between gap-2">
-                                          <span className="text-text/55">
-                                            ∇f
-                                          </span>
-                                          <span>
-                                            ({res.gradient2d.gx.toFixed(3)},{" "}
-                                            {res.gradient2d.gy.toFixed(3)})
-                                          </span>
-                                        </div>
-                                        <div className="flex justify-between gap-2">
-                                          <span className="text-text/55">
-                                            |∇f|
-                                          </span>
-                                          <span>
-                                            {res.gradient2d.norm.toFixed(4)}
-                                          </span>
-                                        </div>
-                                      </>
-                                    ) : (
-                                      res.surfaceGradient && (
-                                        <>
-                                          <div className="flex justify-between gap-2">
-                                            <span className="text-text/55">
-                                              ∇_S z
-                                            </span>
-                                            <span>
-                                              (
-                                              {res.surfaceGradient.x.toFixed(2)}
-                                              ,{" "}
-                                              {res.surfaceGradient.y.toFixed(2)}
-                                              ,{" "}
-                                              {res.surfaceGradient.z.toFixed(2)}
-                                              )
-                                            </span>
-                                          </div>
-                                          <div className="flex justify-between gap-2">
-                                            <span className="text-text/55">
-                                              |∇_S z|
-                                            </span>
-                                            <span>
-                                              {res.gradientNorm.toFixed(4)}
-                                            </span>
-                                          </div>
-                                        </>
-                                      )
-                                    )}
-                                    {res.directionalDerivative !== null && (
-                                      <div className="flex justify-between gap-2">
-                                        <span className="text-text/55">
-                                          {isCartesianPt ? "D_u f" : "D_u z"}
-                                        </span>
-                                        <span>
-                                          {res.directionalDerivative.toFixed(4)}
-                                        </span>
-                                      </div>
-                                    )}
-                                    {res.hessian && (
-                                      <div className="flex justify-between gap-2">
-                                        <span className="text-text/55">
-                                          det(H)
-                                        </span>
-                                        <span>
-                                          {res.hessian.det.toFixed(3)}
-                                        </span>
-                                      </div>
-                                    )}
-                                  </div>
-                                ) : (
-                                  res?.note && (
-                                    <p className="text-[10.5px] text-amber-700 dark:text-amber-300">
-                                      {res.note}
-                                    </p>
-                                  )
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* Plotwise Field & Extrema */}
-                <div className="pt-1.5 border-t border-text/10 dark:border-white/10 flex flex-col gap-2">
-                  <span className="text-[10.5px] uppercase tracking-wider text-text/55">
-                    Plotwise Field &amp; Extrema
-                  </span>
-                  <CheckRow3D
-                    label="Gradient field on surface"
-                    checked={gf.enabled}
-                    onChange={(enabled) => onUpdateGradientField({ enabled })}
-                  />
-                  {gf.enabled && (
-                    <div className="flex flex-col gap-2 pl-2 border-l border-text/12 dark:border-white/12">
-                      <div className="grid grid-cols-2 gap-2">
-                        <SliderRow3D
-                          label="Density"
-                          value={gf.density}
-                          defaultValue={DEFAULT_GRADIENT_FIELD_CONFIG.density}
-                          min={3}
-                          max={16}
-                          step={1}
-                          format={(v) => `${Math.round(v)}×${Math.round(v)}`}
-                          onChange={(v) =>
-                            onUpdateGradientField({ density: Math.round(v) })
-                          }
-                        />
-                        <SliderRow3D
-                          label="Arrow scale"
-                          value={gf.scale}
-                          defaultValue={DEFAULT_GRADIENT_FIELD_CONFIG.scale}
-                          min={0.2}
-                          max={1.8}
-                          step={0.05}
-                          onChange={(scale) => onUpdateGradientField({ scale })}
-                        />
-                      </div>
-                      <CheckRow3D
-                        label="Color by magnitude"
-                        checked={gf.colorByMagnitude}
-                        onChange={(colorByMagnitude) =>
-                          onUpdateGradientField({ colorByMagnitude })
-                        }
-                      />
-                      {gf.colorByMagnitude ? (
-                        <div className="flex flex-col gap-1">
-                          <RampSelect
-                            value={gf.colormap}
-                            reverse={false}
-                            onChange={(colormap) =>
-                              onUpdateGradientField({ colormap })
-                            }
-                          />
-                          {gradientFieldMaxMag > 0 && (
-                            <div className="flex justify-between text-[10px] font-mono tabular-nums text-text/55">
-                              <span>0</span>
-                              <span>max {gradientFieldMaxMag.toFixed(2)}</span>
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="flex items-center justify-between text-[11px] text-text/75">
-                          <span>Field color</span>
-                          <PlotColorSwatch
-                            color={gf.color}
-                            label="Gradient field arrow color"
-                            onChange={(color) =>
-                              onUpdateGradientField({ color })
-                            }
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {isTargetCartesianExplicit && (
-                    <>
-                      <CheckRow3D
-                        label="Detect critical points"
-                        checked={diffConfig.detectCriticalPoints}
-                        onChange={(detectCriticalPoints) =>
-                          onUpdateDiffConfig({ detectCriticalPoints })
-                        }
-                      />
-                      {diffConfig.detectCriticalPoints && (
-                        <>
-                          <SliderRow3D
-                            label="Critical search grid"
-                            value={diffConfig.criticalGridSize}
-                            defaultValue={DEFAULT_DIFF_CONFIG.criticalGridSize}
-                            min={8}
-                            max={28}
-                            step={2}
-                            format={(v) => `${Math.round(v)}×${Math.round(v)}`}
-                            onChange={(v) =>
-                              onUpdateDiffConfig({
-                                criticalGridSize: Math.round(v),
-                              })
-                            }
-                          />
-                          {criticalPoints.length > 0 && (
-                            <div className="pt-1 border-t border-text/10 dark:border-white/10 space-y-1 max-h-40 overflow-y-auto">
-                              <div className="text-[10px] uppercase tracking-wider text-text/55">
-                                Critical points ({criticalPoints.length})
-                              </div>
-                              {criticalPoints.map((cp) => (
-                                <button
-                                  key={cp.id}
-                                  type="button"
-                                  onClick={() => {
-                                    if (!activeTargetSurf) return;
-                                    const sel = diffConfig.points.find(
-                                      (p) =>
-                                        p.id === diffConfig.selectedPointId &&
-                                        p.surfaceId === activeTargetSurf.id,
-                                    );
-                                    if (sel) {
-                                      onUpdateDiffPoint(sel.id, {
-                                        u: cp.x,
-                                        v: cp.y,
-                                      });
-                                    } else {
-                                      onAddDiffPoint(
-                                        activeTargetSurf.id,
-                                        cp.x,
-                                        cp.y,
-                                      );
-                                    }
-                                  }}
-                                  className="w-full flex items-center justify-between text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-sm hover:bg-text/5 dark:hover:bg-white/8 cursor-pointer"
-                                >
-                                  <span
-                                    className={
-                                      cp.kind === "max"
-                                        ? "text-emerald-700 dark:text-emerald-300"
-                                        : cp.kind === "min"
-                                          ? "text-sky-700 dark:text-sky-300"
-                                          : cp.kind === "saddle"
-                                            ? "text-amber-700 dark:text-amber-300"
-                                            : "text-text/60"
-                                    }
-                                  >
-                                    {cp.kind}
-                                  </span>
-                                  <span className="text-text/80">
-                                    ({cp.x.toFixed(2)}, {cp.y.toFixed(2)},{" "}
-                                    {cp.z.toFixed(2)})
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </>
-                  )}
-                </div>
-              </div>
-            );
-          })()}
-      </PlotSection>
-
-      {/* 4. Integral Calculus */}
-      <PlotSection
-        title="Integral Calculus"
-        defaultOpen={false}
-        summary={lineIntConfig.enabled || surfIntConfig.enabled ? "On" : "Off"}
-      >
-        <CheckRow3D
-          label="Scalar line integral ∫_C f ds"
-          checked={lineIntConfig.enabled}
-          onChange={(enabled) => onUpdateLineIntConfig({ enabled })}
-        />
-        {lineIntConfig.enabled && (
-          <div className="flex flex-col gap-2 pl-2 border-l border-text/12 dark:border-white/12">
-            <PlotSegmented<"polyline" | "parametric">
-              ariaLabel="Line integral path mode"
-              value={lineIntConfig.mode}
-              onChange={(mode) => onUpdateLineIntConfig({ mode })}
-              size="xs"
-              variant="solid"
-              options={[
-                { value: "polyline", label: "Polyline" },
-                { value: "parametric", label: "Parametric" },
-              ]}
-            />
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-mono text-text/60 shrink-0">
-                f=
-              </span>
-              <ExpressionField3D
-                mode={inputMode}
-                ariaLabel="Line integral integrand"
-                keyboardLabel="Line integral f"
-                value={lineIntConfig.integrandExpr}
-                onChange={(integrandExpr) =>
-                  onUpdateLineIntConfig({ integrandExpr })
-                }
-              />
-            </div>
-            {(() => {
-              const rowParams = extractParametersFromExpression(
-                lineIntConfig.integrandExpr,
-                "scalar3d",
-              );
-              return rowParams.length > 0 ? (
-                <InlineParameterSliders
-                  paramNames={rowParams}
-                  params={params}
-                />
-              ) : null;
-            })()}
-
-            {lineIntConfig.mode === "polyline" ? (
-              <div className="flex flex-col gap-1">
-                {lineIntConfig.vertices.map((pt, idx) => (
-                  <div
-                    key={idx}
-                    className="grid grid-cols-[1fr_1fr_1fr_auto] gap-1 items-end"
-                  >
-                    <PlotNumField
-                      label={`P${idx + 1} x`}
-                      value={pt.x}
-                      step={0.2}
-                      onChange={(v) => onUpdateLineVertex(idx, "x", v)}
-                    />
-                    <PlotNumField
-                      label="y"
-                      value={pt.y}
-                      step={0.2}
-                      onChange={(v) => onUpdateLineVertex(idx, "y", v)}
-                    />
-                    <PlotNumField
-                      label="z"
-                      value={pt.z}
-                      step={0.2}
-                      onChange={(v) => onUpdateLineVertex(idx, "z", v)}
-                    />
-                    <button
-                      type="button"
-                      disabled={lineIntConfig.vertices.length <= 2}
-                      onClick={() => onRemoveLineVertex(idx)}
-                      className="pb-1.5 text-xs text-text/45 hover:text-red-500 disabled:opacity-30 cursor-pointer"
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  onClick={onAddLineVertex}
-                  className="self-start text-[11px] font-medium text-secondary dark:text-indigo-300 hover:underline cursor-pointer"
-                >
-                  + Add vertex (or click in Edit mode)
-                </button>
-              </div>
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                {(["xExpr", "yExpr", "zExpr"] as const).map((k) => (
-                  <div key={k} className="flex items-center gap-1.5">
-                    <span className="text-[10.5px] font-mono text-text/60 w-9 shrink-0">
-                      {k[0]}(t)
-                    </span>
-                    <ExpressionField3D
-                      mode={inputMode}
-                      ariaLabel={`Line integral path ${k[0]}(t)`}
-                      keyboardLabel={`Path ${k[0]}(t)`}
-                      value={lineIntConfig[k]}
-                      onChange={(val) => onUpdateLineIntConfig({ [k]: val })}
-                    />
-                  </div>
-                ))}
-                {(() => {
-                  const rowParams = extractParametersFromExpressions([
-                    {
-                      expr: lineIntConfig.xExpr,
-                      context: "parametric3d_curve",
-                    },
-                    {
-                      expr: lineIntConfig.yExpr,
-                      context: "parametric3d_curve",
-                    },
-                    {
-                      expr: lineIntConfig.zExpr,
-                      context: "parametric3d_curve",
-                    },
-                  ]);
-                  return rowParams.length > 0 ? (
-                    <InlineParameterSliders
-                      paramNames={rowParams}
-                      params={params}
-                    />
-                  ) : null;
-                })()}
-                <div className="grid grid-cols-2 gap-1.5">
-                  <PlotNumField
-                    label="t min"
-                    value={lineIntConfig.tMin}
-                    step={0.5}
-                    onChange={(tMin) => onUpdateLineIntConfig({ tMin })}
-                  />
-                  <PlotNumField
-                    label="t max"
-                    value={lineIntConfig.tMax}
-                    step={0.5}
-                    onChange={(tMax) => onUpdateLineIntConfig({ tMax })}
-                  />
-                </div>
-              </div>
-            )}
-
-            <SliderRow3D
-              label="Subdivisions"
-              value={lineIntConfig.subdivisions}
-              defaultValue={DEFAULT_LINE_INTEGRAL_CONFIG.subdivisions}
-              min={16}
-              max={256}
-              step={8}
-              format={(v) => `${Math.round(v)}`}
-              onChange={(v) =>
-                onUpdateLineIntConfig({ subdivisions: Math.round(v) })
-              }
-            />
-
-            {lineIntResult?.valid && lineIntResult.value !== null && (
-              <div className="text-[11px] font-mono tabular-nums flex justify-between pt-0.5">
-                <span className="text-text/65">∫_C f ds ≈</span>
-                <span className="text-text font-medium">
-                  {lineIntResult.value.toFixed(5)}
-                  {lineIntResult.errorEstimate !== null && (
-                    <span className="text-text/50 ml-1">
-                      ±{lineIntResult.errorEstimate.toExponential(1)}
-                    </span>
-                  )}
-                </span>
-              </div>
-            )}
-            {lineIntResult?.warning && (
-              <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                {lineIntResult.warning}
-              </p>
-            )}
-          </div>
-        )}
-
-        <div className="pt-2 border-t border-text/10 dark:border-white/10">
-          <CheckRow3D
-            label="Scalar surface integral ∬_S f dS"
-            checked={surfIntConfig.enabled}
-            onChange={(enabled) => onUpdateSurfIntConfig({ enabled })}
-          />
-        </div>
-        {surfIntConfig.enabled && (
-          <div className="flex flex-col gap-2 pl-2 border-l border-text/12 dark:border-white/12">
-            {surfacesAll.length > 0 && (
-              <select
-                value={surfIntConfig.targetSurfaceId ?? surfacesAll[0].id}
-                onChange={(e) =>
-                  onUpdateSurfIntConfig({ targetSurfaceId: e.target.value })
-                }
-                className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text"
-              >
-                {surfacesAll.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({kindTag3D(s.kind)})
-                  </option>
-                ))}
-              </select>
-            )}
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-mono text-text/60 shrink-0">
-                f=
-              </span>
-              <ExpressionField3D
-                mode={inputMode}
-                ariaLabel="Surface integral integrand"
-                keyboardLabel="Surface integral f"
-                value={surfIntConfig.integrandExpr}
-                onChange={(integrandExpr) =>
-                  onUpdateSurfIntConfig({ integrandExpr })
-                }
-              />
-            </div>
-            {(() => {
-              const rowParams = extractParametersFromExpression(
-                surfIntConfig.integrandExpr,
-                "scalar3d",
-              );
-              return rowParams.length > 0 ? (
-                <InlineParameterSliders
-                  paramNames={rowParams}
-                  params={params}
-                />
-              ) : null;
-            })()}
-            <div className="grid grid-cols-2 gap-1.5">
-              <PlotNumField
-                label="u min"
-                value={surfIntConfig.uMin}
-                step={0.5}
-                onChange={(uMin) => onUpdateSurfIntConfig({ uMin })}
-              />
-              <PlotNumField
-                label="u max"
-                value={surfIntConfig.uMax}
-                step={0.5}
-                onChange={(uMax) => onUpdateSurfIntConfig({ uMax })}
-              />
-              <PlotNumField
-                label="v min"
-                value={surfIntConfig.vMin}
-                step={0.5}
-                onChange={(vMin) => onUpdateSurfIntConfig({ vMin })}
-              />
-              <PlotNumField
-                label="v max"
-                value={surfIntConfig.vMax}
-                step={0.5}
-                onChange={(vMax) => onUpdateSurfIntConfig({ vMax })}
-              />
-            </div>
-            <CheckRow3D
-              label="Highlight region on surface"
-              checked={surfIntConfig.showRegionOverlay}
-              onChange={(showRegionOverlay) =>
-                onUpdateSurfIntConfig({ showRegionOverlay })
-              }
-            />
-            <SliderRow3D
-              label="Grid resolution"
-              value={surfIntConfig.resolution}
-              defaultValue={DEFAULT_SURFACE_INTEGRAL_CONFIG.resolution}
-              min={8}
-              max={48}
-              step={2}
-              format={(v) => `${Math.round(v)}×${Math.round(v)}`}
-              onChange={(v) =>
-                onUpdateSurfIntConfig({ resolution: Math.round(v) })
-              }
-            />
-            {surfIntResult?.valid && surfIntResult.value !== null && (
-              <div className="text-[11px] font-mono tabular-nums flex justify-between">
-                <span className="text-text/65">∬_S f dS ≈</span>
-                <span className="text-text font-medium">
-                  {surfIntResult.value.toFixed(5)}
-                  {surfIntResult.errorEstimate !== null && (
-                    <span className="text-text/50 ml-1">
-                      ±{surfIntResult.errorEstimate.toExponential(1)}
-                    </span>
-                  )}
-                </span>
-              </div>
-            )}
-            {surfIntResult?.warning && (
-              <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                {surfIntResult.warning}
-              </p>
-            )}
-          </div>
-        )}
-      </PlotSection>
-
-      {/* 5. Vector Calculus */}
-      <PlotSection
-        title="Vector Calculus"
-        defaultOpen={false}
-        summary={vecCalcConfig.enabled ? "On" : "Off"}
-      >
-        <CheckRow3D
-          label="Enable divergence & flux"
-          checked={vecCalcConfig.enabled}
-          onChange={(enabled) => onUpdateVecCalcConfig({ enabled })}
-        />
-        {vecCalcConfig.enabled && (
-          <div className="flex flex-col gap-2">
-            {vectorFields.length === 0 ? (
-              <button
-                type="button"
-                onClick={() => onAddItem("quiver")}
-                className="self-start text-[11px] font-medium text-secondary dark:text-indigo-300 hover:underline cursor-pointer"
-              >
-                + Add a vector field to compute divergence &amp; flux
-              </button>
-            ) : (
-              <label className="block text-[11px] text-text/75">
-                Vector field F
-                <select
-                  value={vecCalcConfig.targetFieldId ?? vectorFields[0].id}
-                  onChange={(e) =>
-                    onUpdateVecCalcConfig({ targetFieldId: e.target.value })
-                  }
-                  className="mt-0.5 w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text"
-                >
-                  {vectorFields.map((vf) => (
-                    <option key={vf.id} value={vf.id}>
-                      {vf.name}: ({vf.pExpr}, {vf.qExpr}, {vf.rExpr})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {surfacesAll.length > 0 && (
-              <label className="block text-[11px] text-text/75">
-                Oriented surface S
-                <select
-                  value={vecCalcConfig.targetSurfaceId ?? surfacesAll[0].id}
-                  onChange={(e) =>
-                    onUpdateVecCalcConfig({ targetSurfaceId: e.target.value })
-                  }
-                  className="mt-0.5 w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-xs font-mono text-text"
-                >
-                  {surfacesAll.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({kindTag3D(s.kind)})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <CheckRow3D
-              label="Show surface normals"
-              checked={vecCalcConfig.showNormals}
-              onChange={(showNormals) => onUpdateVecCalcConfig({ showNormals })}
-            />
-            <CheckRow3D
-              label="Flip flux orientation (−n)"
-              checked={vecCalcConfig.flipOrientation}
-              onChange={(flipOrientation) =>
-                onUpdateVecCalcConfig({ flipOrientation })
-              }
-            />
-            <CheckRow3D
-              label="Color surface by ∇·F"
-              checked={vecCalcConfig.showDivergenceOnSurface}
-              onChange={(showDivergenceOnSurface) =>
-                onUpdateVecCalcConfig({ showDivergenceOnSurface })
-              }
-            />
-            {vecCalcConfig.showNormals && (
-              <SliderRow3D
-                label="Normal density"
-                value={vecCalcConfig.normalDensity}
-                defaultValue={DEFAULT_VECTOR_CALC_CONFIG.normalDensity}
-                min={3}
-                max={12}
-                step={1}
-                format={(v) => `${Math.round(v)}×${Math.round(v)}`}
-                onChange={(v) =>
-                  onUpdateVecCalcConfig({ normalDensity: Math.round(v) })
-                }
-              />
-            )}
-            <SliderRow3D
-              label="Flux resolution"
-              value={vecCalcConfig.fluxResolution}
-              defaultValue={DEFAULT_VECTOR_CALC_CONFIG.fluxResolution}
-              min={8}
-              max={40}
-              step={2}
-              format={(v) => `${Math.round(v)}×${Math.round(v)}`}
-              onChange={(v) =>
-                onUpdateVecCalcConfig({ fluxResolution: Math.round(v) })
-              }
-            />
-
-            {fluxResult?.valid && fluxResult.value !== null && (
-              <div className="pt-1.5 border-t border-text/10 dark:border-white/10 text-[11px] font-mono tabular-nums flex justify-between">
-                <span className="text-text/65">Φ = ∬ F·n dS ≈</span>
-                <span className="text-text font-medium">
-                  {fluxResult.value.toFixed(5)}
-                  {fluxResult.errorEstimate !== null && (
-                    <span className="text-text/50 ml-1">
-                      ±{fluxResult.errorEstimate.toExponential(1)}
-                    </span>
-                  )}
-                </span>
-              </div>
-            )}
-            {divergenceProbe?.valid && divergenceProbe.value !== null && (
-              <div className="text-[11px] font-mono tabular-nums flex justify-between">
-                <span className="text-text/65">∇·F at probe</span>
-                <span className="text-text font-medium">
-                  {divergenceProbe.value.toFixed(4)}
-                </span>
-              </div>
-            )}
-          </div>
-        )}
-      </PlotSection>
-
-      {/* 6. Pinned Points */}
+      {/* 3. Pinned Points */}
       <PlotSection
         title="Pinned Points"
         defaultOpen={false}
@@ -3591,7 +2574,9 @@ export default function Gpu2dPlotApp() {
   const [showColormapLegend, setShowColormapLegend] = useState(true);
   const [panelOpen, setPanelOpen] = useState(true);
   const [toolbarOpen, setToolbarOpen] = useState(true);
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(
+    () => new Set(INITIAL_PLOT3D_ITEMS[0] ? [INITIAL_PLOT3D_ITEMS[0].id] : []),
+  );
   const params = useExpressionParameters();
 
   // Independent 3D plotting & complex relief state
@@ -3641,8 +2626,9 @@ export default function Gpu2dPlotApp() {
   const [mode3d, setMode3d] = useState<InteractionMode3D>("orbit");
   const stableDynamicBoundsRef = useRef<Bounds3D>(DEFAULT_BOUNDS_3D);
   const meshRev3dRef = useRef(0);
-  const [plot3dItems, setPlot3dItems] =
-    useState<Plot3DItem[]>(INITIAL_PLOT3D_ITEMS);
+  const [plot3dItems, setPlot3dItems] = useState<Plot3DItem[]>(() =>
+    migrateLegacyCalculus3DState(INITIAL_PLOT3D_ITEMS),
+  );
   const [selectedPlot3dId, setSelectedPlot3dId] = useState<string | null>(
     INITIAL_PLOT3D_ITEMS[0]?.id ?? null,
   );
@@ -3651,16 +2637,15 @@ export default function Gpu2dPlotApp() {
   );
   const [pins3d, setPins3d] = useState<PinnedPoint3D[]>([]);
   const [hoverHit3d, setHoverHit3d] = useState<PickHit3D | null>(null);
-  const [diffConfig, setDiffConfig] =
-    useState<DifferentialAnalysisConfig>(DEFAULT_DIFF_CONFIG);
-  const [lineIntConfig, setLineIntConfig] = useState<LineIntegralConfig>(
-    DEFAULT_LINE_INTEGRAL_CONFIG,
-  );
-  const [surfIntConfig, setSurfIntConfig] = useState<SurfaceIntegralConfig>(
-    DEFAULT_SURFACE_INTEGRAL_CONFIG,
-  );
-  const [vecCalcConfig, setVecCalcConfig] = useState<VectorCalculusConfig>(
-    DEFAULT_VECTOR_CALC_CONFIG,
+  const [selectedHandle3d, setSelectedHandle3d] =
+    useState<SelectedHandle3D | null>(null);
+  const [hoveredGizmoHandle3d, setHoveredGizmoHandle3d] =
+    useState<GizmoAxisHandle | null>(null);
+  const [activeGizmoHandle3d, setActiveGizmoHandle3d] =
+    useState<GizmoAxisHandle | null>(null);
+  const [gizmoDragReadout, setGizmoDragReadout] = useState<string | null>(null);
+  const activeGizmoOriginRef = useRef<{ origin: Vec3; scale: number } | null>(
+    null,
   );
 
   const is3DViewport =
@@ -3700,15 +2685,12 @@ export default function Gpu2dPlotApp() {
         startBounds: Bounds3D;
         startDomainMode: DomainMode3D;
       }
-    | { kind: "editVertex"; pointerId: number; index: number; zPlane: number }
     | {
-        kind: "editDiffPoint";
+        kind: "gizmo";
         pointerId: number;
-        pointId: string;
-        surfaceId: string;
-        zPlane: number;
-        planeNormal: Vec3;
-        planePoint: Vec3;
+        handle: SelectedHandle3D;
+        axisHandle: GizmoAxisHandle;
+        anchorOrigin: Vec3;
       }
     | {
         kind: "complexContourVertex";
@@ -7876,250 +6858,641 @@ export default function Gpu2dPlotApp() {
     return { errors, surfaceEvals, paramSurfEvals, curveEvals, fieldEvals };
   }, [plot3dItems, coordSystem3d, params.values]);
 
-  // 3D Calculus results (memoized separately from camera)
+  // 3D Per-object Calculus results & compiled helper caches (memoized separately from camera)
   const calc3d = useMemo<{
-    diffPointResults: Map<string, DiffPointResult3D>;
-    gradientField: { samples: SurfaceGradientSample3D[]; maxMag: number };
-    criticalPoints: ReturnType<typeof detectCriticalPoints3D>;
-    lineIntResult: IntegralResult3D | null;
-    surfIntResult: IntegralResult3D | null;
-    fluxResult: IntegralResult3D | null;
-    divergenceProbe: DivergenceProbeResult | null;
+    results: PerItemCalculusResults3D;
+    gradientFields: Map<
+      string,
+      {
+        samples: SurfaceGradientSample3D[];
+        maxMag: number;
+        scale: number;
+        colorByMagnitude: boolean;
+        colormap: SurfaceColormap3D;
+        color: string;
+        name: string;
+        codomainLabel: string;
+      }
+    >;
+    curlFields: Map<string, { samples: CurlFieldSample3D[]; maxMag: number }>;
+    divVolumes: Map<string, DivergenceVolumeData3D>;
+    curvePosFns: Map<string, (t: number) => Vec3>;
+    surfaceLineParamFns: Map<
+      string,
+      { fx: (t: number) => number; fy: (t: number) => number }
+    >;
+    vfLineParamFns: Map<
+      string,
+      {
+        fx: (t: number) => number;
+        fy: (t: number) => number;
+        fz: (t: number) => number;
+      }
+    >;
+    fluxSurfaces: Map<
+      string,
+      {
+        posFn: (u: number, v: number) => Vec3;
+        uMin: number;
+        uMax: number;
+        vMin: number;
+        vMax: number;
+        renderPatchMesh: boolean;
+      }
+    >;
   }>(() => {
-    const emptyGradField = {
-      samples: [] as SurfaceGradientSample3D[],
-      maxMag: 0,
+    const results: PerItemCalculusResults3D = {
+      diffPoints: new Map(),
+      gradientFieldMax: new Map(),
+      criticalPoints: new Map(),
+      surfaceLineInt: new Map(),
+      surfaceDoubleInt: new Map(),
+      surfaceScalarInt: new Map(),
+      paramVolumeInt: new Map(),
+      curveDiffPoints: new Map(),
+      curveIntegrals: new Map(),
+      vfDiffPoints: new Map(),
+      vfLineInt: new Map(),
+      vfFluxInt: new Map(),
+      vfVolumeInt: new Map(),
+      vfDivMaxAbs: new Map(),
+      vfCurlMax: new Map(),
     };
+    const gradientFields = new Map<
+      string,
+      {
+        samples: SurfaceGradientSample3D[];
+        maxMag: number;
+        scale: number;
+        colorByMagnitude: boolean;
+        colormap: SurfaceColormap3D;
+        color: string;
+        name: string;
+        codomainLabel: string;
+      }
+    >();
+    const curlFields = new Map<
+      string,
+      { samples: CurlFieldSample3D[]; maxMag: number }
+    >();
+    const divVolumes = new Map<string, DivergenceVolumeData3D>();
+    const curvePosFns = new Map<string, (t: number) => Vec3>();
+    const surfaceLineParamFns = new Map<
+      string,
+      { fx: (t: number) => number; fy: (t: number) => number }
+    >();
+    const vfLineParamFns = new Map<
+      string,
+      {
+        fx: (t: number) => number;
+        fy: (t: number) => number;
+        fz: (t: number) => number;
+      }
+    >();
+    const fluxSurfaces = new Map<
+      string,
+      {
+        posFn: (u: number, v: number) => Vec3;
+        uMin: number;
+        uMax: number;
+        vMin: number;
+        vMax: number;
+        renderPatchMesh: boolean;
+      }
+    >();
+
     if (workspaceTab !== "3d") {
       return {
-        diffPointResults: new Map(),
-        gradientField: emptyGradField,
-        criticalPoints: [],
-        lineIntResult: null,
-        surfIntResult: null,
-        fluxResult: null,
-        divergenceProbe: null,
+        results,
+        gradientFields,
+        curlFields,
+        divVolumes,
+        curvePosFns,
+        surfaceLineParamFns,
+        vfLineParamFns,
+        fluxSurfaces,
       };
     }
+
+    const scopeForScalar = (expr: string) =>
+      Object.fromEntries(
+        extractParametersFromExpression(expr, "scalar3d").map((n) => [
+          n,
+          params.values[n] ?? DEFAULT_PARAM_CONFIG.value,
+        ]),
+      );
+    const scopeForCurve = (expr: string) =>
+      Object.fromEntries(
+        extractParametersFromExpression(expr, "parametric3d_curve").map((n) => [
+          n,
+          params.values[n] ?? DEFAULT_PARAM_CONFIG.value,
+        ]),
+      );
+    const compileIntegrand = (expr: string) =>
+      compileScalarField3D(expr, scopeForScalar(expr));
 
     const allSurfs = plot3dItems.filter(
       (it): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
         it.kind === "surface" || it.kind === "parametricSurface",
     );
-    const fields = plot3dItems.filter(
-      (it): it is VectorField3DItem => it.kind === "quiver",
-    );
 
-    // Differential analysis (multi-point + plotwise surface gradient field + critical points)
-    const diffPointResults = new Map<string, DiffPointResult3D>();
-    let gradientField = emptyGradField;
-    let criticalPoints: ReturnType<typeof detectCriticalPoints3D> = [];
-    if (diffConfig.enabled) {
-      for (const pt of diffConfig.points) {
-        const surf = allSurfs.find((s) => s.id === pt.surfaceId);
-        if (!surf) continue;
+    for (const rawItem of plot3dItems) {
+      if (!rawItem.visible) continue;
+      if (rawItem.kind === "surface") {
+        const item = ensureItemCalculusDefaults3D(rawItem);
         const spec = buildSurfacePosFn(
-          surf,
+          item,
           compiled3d.surfaceEvals,
           compiled3d.paramSurfEvals,
           coordSystem3d,
         );
         if (!spec) continue;
-        diffPointResults.set(pt.id, evaluateSurfaceDiffPoint(pt, spec));
-      }
-
-      if (allSurfs.length > 0) {
-        const target =
-          allSurfs.find((s) => s.id === diffConfig.targetSurfaceId) ??
-          allSurfs[0];
-        const targetSpec = buildSurfacePosFn(
-          target,
-          compiled3d.surfaceEvals,
-          compiled3d.paramSurfEvals,
-          coordSystem3d,
-        );
-        if (targetSpec) {
-          if (diffConfig.gradientField.enabled) {
-            gradientField = sampleSurfaceGradientField({
-              ...targetSpec,
-              uMin: target.uMin,
-              uMax: target.uMax,
-              vMin: target.vMin,
-              vMax: target.vMax,
-              density: diffConfig.gradientField.density,
+        const diff = item.diff;
+        if (diff?.enabled) {
+          for (const pt of diff.points) {
+            results.diffPoints.set(
+              `${item.id}:${pt.id}`,
+              evaluateSurfaceDiffPoint(pt, spec),
+            );
+          }
+          if (diff.gradientField.enabled) {
+            const gf = sampleSurfaceGradientField({
+              ...spec,
+              uMin: item.uMin,
+              uMax: item.uMax,
+              vMin: item.vMin,
+              vMax: item.vMax,
+              density: diff.gradientField.density,
               bounds: effectiveBounds3d,
             });
+            results.gradientFieldMax.set(item.id, gf.maxMag);
+            gradientFields.set(item.id, {
+              ...gf,
+              scale: diff.gradientField.scale,
+              colorByMagnitude: diff.gradientField.colorByMagnitude,
+              colormap: diff.gradientField.colormap,
+              color: diff.gradientField.color,
+              name: item.name,
+              codomainLabel: coordSystem3d === "cartesian" ? "‖∇f‖" : "‖∇_S z‖",
+            });
           }
-          if (
-            diffConfig.detectCriticalPoints &&
-            targetSpec.surfaceKind === "surface" &&
-            targetSpec.explicitCartesianFn
-          ) {
-            criticalPoints = detectCriticalPoints3D(
-              targetSpec.explicitCartesianFn,
-              target.uMin,
-              target.uMax,
-              target.vMin,
-              target.vMax,
-              diffConfig.criticalGridSize,
-            );
-          }
-        }
-      }
-    }
-
-    // Line integral
-    let lineIntResult: IntegralResult3D | null = null;
-    if (lineIntConfig.enabled) {
-      const intScope = Object.fromEntries(
-        extractParametersFromExpression(
-          lineIntConfig.integrandExpr,
-          "scalar3d",
-        ).map((n) => [n, params.values[n] ?? DEFAULT_PARAM_CONFIG.value]),
-      );
-      const intCompiled = compileScalarField3D(
-        lineIntConfig.integrandExpr,
-        intScope,
-      );
-      if (intCompiled.fn) {
-        if (lineIntConfig.mode === "polyline") {
-          lineIntResult = computeLineIntegralPolyline(
-            intCompiled.fn,
-            lineIntConfig.vertices,
-            lineIntConfig.subdivisions,
-          );
-        } else {
-          const curveScope = (expr: string) =>
-            Object.fromEntries(
-              extractParametersFromExpression(expr, "parametric3d_curve").map(
-                (n) => [n, params.values[n] ?? DEFAULT_PARAM_CONFIG.value],
+          if (diff.detectCriticalPoints && spec.explicitCartesianFn) {
+            results.criticalPoints.set(
+              item.id,
+              detectCriticalPoints3D(
+                spec.explicitCartesianFn,
+                item.uMin,
+                item.uMax,
+                item.vMin,
+                item.vMax,
+                diff.criticalGridSize,
               ),
             );
-          const cx = compileParametricCurveComponent(
-            lineIntConfig.xExpr,
-            curveScope(lineIntConfig.xExpr),
-          );
-          const cy = compileParametricCurveComponent(
-            lineIntConfig.yExpr,
-            curveScope(lineIntConfig.yExpr),
-          );
-          const cz = compileParametricCurveComponent(
-            lineIntConfig.zExpr,
-            curveScope(lineIntConfig.zExpr),
-          );
-          if (cx.fn && cy.fn && cz.fn) {
-            lineIntResult = computeLineIntegralParametric(
-              intCompiled.fn,
-              cx.fn,
-              cy.fn,
-              cz.fn,
-              lineIntConfig.tMin,
-              lineIntConfig.tMax,
-              lineIntConfig.subdivisions,
+          }
+        }
+
+        const integ = item.integration;
+        if (integ?.lineIntegral.enabled) {
+          const li = integ.lineIntegral;
+          const ic = compileIntegrand(li.integrandExpr);
+          if (!ic.fn) {
+            results.surfaceLineInt.set(item.id, {
+              valid: false,
+              value: null,
+              errorEstimate: null,
+              samples: 0,
+              warning: ic.error ?? "Invalid integrand",
+            });
+          } else {
+            let fx: ((t: number) => number) | undefined;
+            let fy: ((t: number) => number) | undefined;
+            if (li.mode === "parametric") {
+              const cx = compileParametricCurveComponent(
+                li.xExpr,
+                scopeForCurve(li.xExpr),
+              );
+              const cy = compileParametricCurveComponent(
+                li.yExpr,
+                scopeForCurve(li.yExpr),
+              );
+              if (cx.fn && cy.fn) {
+                fx = cx.fn;
+                fy = cy.fn;
+                surfaceLineParamFns.set(item.id, { fx, fy });
+              }
+            }
+            if (li.mode === "polyline" || (fx && fy)) {
+              results.surfaceLineInt.set(
+                item.id,
+                computeSurfaceLineIntegral3D(
+                  ic.fn,
+                  spec.explicitCartesianFn ?? null,
+                  {
+                    mode: li.mode,
+                    vertices: li.vertices,
+                    fx,
+                    fy,
+                    tMin: li.tMin,
+                    tMax: li.tMax,
+                    boundA: li.boundA,
+                    boundB: li.boundB,
+                    tolerance: li.tolerance,
+                  },
+                ),
+              );
+            }
+          }
+        }
+        if (integ?.doubleIntegral.enabled && spec.explicitCartesianFn) {
+          const di = integ.doubleIntegral;
+          const ic = compileIntegrand(di.integrandExpr);
+          if (!ic.fn) {
+            results.surfaceDoubleInt.set(item.id, {
+              valid: false,
+              value: null,
+              errorEstimate: null,
+              samples: 0,
+              warning: ic.error ?? "Invalid integrand",
+            });
+          } else {
+            results.surfaceDoubleInt.set(
+              item.id,
+              computeDoubleIntegral3D(spec.explicitCartesianFn, ic.fn, {
+                domainMode: di.domainMode,
+                xMin: di.xMin,
+                xMax: di.xMax,
+                yMin: di.yMin,
+                yMax: di.yMax,
+                polygon: di.polygon,
+                paramUMin: di.paramUMin,
+                paramUMax: di.paramUMax,
+                paramYMinFn: compileBound1D(
+                  di.paramYMinExpr,
+                  "x",
+                  params.values,
+                ),
+                paramYMaxFn: compileBound1D(
+                  di.paramYMaxExpr,
+                  "x",
+                  params.values,
+                ),
+                tolerance: di.tolerance,
+              }),
             );
           }
         }
-      } else {
-        lineIntResult = {
-          valid: false,
-          value: null,
-          errorEstimate: null,
-          samples: 0,
-          warning: intCompiled.error ?? "Invalid integrand",
-        };
-      }
-    }
-
-    // Surface integral
-    let surfIntResult: IntegralResult3D | null = null;
-    if (surfIntConfig.enabled && allSurfs.length > 0) {
-      const target =
-        allSurfs.find((s) => s.id === surfIntConfig.targetSurfaceId) ??
-        allSurfs[0];
-      const surfScope = Object.fromEntries(
-        extractParametersFromExpression(
-          surfIntConfig.integrandExpr,
-          "scalar3d",
-        ).map((n) => [n, params.values[n] ?? DEFAULT_PARAM_CONFIG.value]),
-      );
-      const intCompiled = compileScalarField3D(
-        surfIntConfig.integrandExpr,
-        surfScope,
-      );
-      if (intCompiled.fn) {
+        if (integ?.surfaceIntegral.enabled) {
+          const si = integ.surfaceIntegral;
+          const ic = compileIntegrand(si.integrandExpr);
+          if (!ic.fn) {
+            results.surfaceScalarInt.set(item.id, {
+              valid: false,
+              value: null,
+              errorEstimate: null,
+              samples: 0,
+              warning: ic.error ?? "Invalid integrand",
+            });
+          } else {
+            results.surfaceScalarInt.set(
+              item.id,
+              computeSurfaceIntegralDomain3D(spec.posFn, ic.fn, {
+                domainMode: si.domainMode,
+                uMin: si.uMin,
+                uMax: si.uMax,
+                vMin: si.vMin,
+                vMax: si.vMax,
+                polygon: si.polygon,
+                paramUMin: si.paramUMin,
+                paramUMax: si.paramUMax,
+                paramVMinFn: compileBound1D(
+                  si.paramVMinExpr,
+                  "u",
+                  params.values,
+                ),
+                paramVMaxFn: compileBound1D(
+                  si.paramVMaxExpr,
+                  "u",
+                  params.values,
+                ),
+                tolerance: si.tolerance,
+              }),
+            );
+          }
+        }
+      } else if (rawItem.kind === "parametricSurface") {
+        const item = ensureItemCalculusDefaults3D(rawItem);
         const spec = buildSurfacePosFn(
-          target,
+          item,
           compiled3d.surfaceEvals,
           compiled3d.paramSurfEvals,
           coordSystem3d,
         );
-        if (spec) {
-          surfIntResult = computeSurfaceIntegral3D(
-            spec.posFn,
-            intCompiled.fn,
-            surfIntConfig.uMin,
-            surfIntConfig.uMax,
-            surfIntConfig.vMin,
-            surfIntConfig.vMax,
-            surfIntConfig.resolution,
+        if (!spec) continue;
+        const diff = item.diff;
+        if (diff?.enabled) {
+          for (const pt of diff.points) {
+            results.diffPoints.set(
+              `${item.id}:${pt.id}`,
+              evaluateSurfaceDiffPoint(pt, spec),
+            );
+          }
+        }
+        const integ = item.integration;
+        if (integ?.surfaceIntegral.enabled) {
+          const si = integ.surfaceIntegral;
+          const ic = compileIntegrand(si.integrandExpr);
+          if (!ic.fn) {
+            results.surfaceScalarInt.set(item.id, {
+              valid: false,
+              value: null,
+              errorEstimate: null,
+              samples: 0,
+              warning: ic.error ?? "Invalid integrand",
+            });
+          } else {
+            results.surfaceScalarInt.set(
+              item.id,
+              computeSurfaceIntegralDomain3D(spec.posFn, ic.fn, {
+                domainMode: si.domainMode,
+                uMin: si.uMin,
+                uMax: si.uMax,
+                vMin: si.vMin,
+                vMax: si.vMax,
+                polygon: si.polygon,
+                paramUMin: si.paramUMin,
+                paramUMax: si.paramUMax,
+                paramVMinFn: compileBound1D(
+                  si.paramVMinExpr,
+                  "u",
+                  params.values,
+                ),
+                paramVMaxFn: compileBound1D(
+                  si.paramVMaxExpr,
+                  "u",
+                  params.values,
+                ),
+                tolerance: si.tolerance,
+              }),
+            );
+          }
+        }
+        if (integ?.volumeIntegral.enabled) {
+          const vi = integ.volumeIntegral;
+          const ic = compileIntegrand(vi.integrandExpr);
+          if (!ic.fn) {
+            results.paramVolumeInt.set(item.id, {
+              valid: false,
+              value: null,
+              errorEstimate: null,
+              samples: 0,
+              warning: ic.error ?? "Invalid integrand",
+            });
+          } else {
+            results.paramVolumeInt.set(
+              item.id,
+              computeVolumeIntegral3D(ic.fn, {
+                domainMode: vi.domainMode,
+                xMin: vi.xMin,
+                xMax: vi.xMax,
+                yMin: vi.yMin,
+                yMax: vi.yMax,
+                zMin: vi.zMin,
+                zMax: vi.zMax,
+                paramShape: vi.paramShape,
+                paramRadius: vi.paramRadius,
+                paramZMin: vi.paramZMin,
+                paramZMax: vi.paramZMax,
+                tolerance: vi.tolerance,
+              }),
+            );
+          }
+        }
+      } else if (rawItem.kind === "curve") {
+        const item = ensureItemCalculusDefaults3D(rawItem);
+        const ev = compiled3d.curveEvals.get(item.id);
+        if (!ev) continue;
+        const posFn = (t: number): Vec3 =>
+          fromNativeCoords3D(ev.f1(t), ev.f2(t), ev.f3(t), coordSystem3d);
+        curvePosFns.set(item.id, posFn);
+        const tSpan = Math.max(1e-3, item.tMax - item.tMin);
+        if (item.diff?.enabled) {
+          for (const pt of item.diff.points) {
+            results.curveDiffPoints.set(
+              `${item.id}:${pt.id}`,
+              evaluateCurveDiffPoint3D(pt, posFn, tSpan),
+            );
+          }
+        }
+        if (item.integration?.enabled) {
+          results.curveIntegrals.set(
+            item.id,
+            computeCurveIntegrals3D(
+              posFn,
+              item.integration.tA,
+              item.integration.tB,
+              item.integration.tolerance,
+            ),
           );
         }
-      } else {
-        surfIntResult = {
-          valid: false,
-          value: null,
-          errorEstimate: null,
-          samples: 0,
-          warning: intCompiled.error ?? "Invalid integrand",
-        };
-      }
-    }
-
-    // Vector calculus flux & divergence probe
-    let fluxResult: IntegralResult3D | null = null;
-    let divergenceProbe: DivergenceProbeResult | null = null;
-    if (vecCalcConfig.enabled && fields.length > 0) {
-      const targetField =
-        fields.find((f) => f.id === vecCalcConfig.targetFieldId) ?? fields[0];
-      const vf = compiled3d.fieldEvals.get(targetField.id);
-      if (vf) {
-        const selDiffPt = diffConfig.points.find(
-          (p) => p.id === diffConfig.selectedPointId,
-        );
-        const selRes = selDiffPt ? diffPointResults.get(selDiffPt.id) : null;
-        const divX = selRes?.world?.x ?? diffConfig.probeX;
-        const divY = selRes?.world?.y ?? diffConfig.probeY;
-        const divZ = selRes?.world?.z ?? 0;
-        divergenceProbe = evaluateDivergence3D(
-          vf.p,
-          vf.q,
-          vf.r,
-          divX,
-          divY,
-          divZ,
-        );
-        if (allSurfs.length > 0) {
-          const targetSurf =
-            allSurfs.find((s) => s.id === vecCalcConfig.targetSurfaceId) ??
-            allSurfs[0];
-          const spec = buildSurfacePosFn(
-            targetSurf,
-            compiled3d.surfaceEvals,
-            compiled3d.paramSurfEvals,
-            coordSystem3d,
-          );
-          if (spec) {
-            fluxResult = computeSurfaceFlux3D(
-              spec.posFn,
+      } else if (rawItem.kind === "quiver") {
+        const item = ensureItemCalculusDefaults3D(rawItem);
+        const vf = compiled3d.fieldEvals.get(item.id);
+        if (!vf) continue;
+        const diff = item.diff;
+        if (diff?.enabled) {
+          for (const pt of diff.points) {
+            results.vfDiffPoints.set(
+              `${item.id}:${pt.id}`,
+              evaluateVectorFieldDiffPoint3D(pt, vf.p, vf.q, vf.r),
+            );
+          }
+          if (diff.showCurlField) {
+            const cf = sampleCurlField3D(
               vf.p,
               vf.q,
               vf.r,
-              targetSurf.uMin,
-              targetSurf.uMax,
-              targetSurf.vMin,
-              targetSurf.vMax,
-              vecCalcConfig.fluxResolution,
-              vecCalcConfig.flipOrientation,
+              effectiveBounds3d,
+              diff.curlDensity,
+            );
+            curlFields.set(item.id, cf);
+            results.vfCurlMax.set(item.id, cf.maxMag);
+          }
+          if (diff.showDivergenceHeatmap) {
+            const dv = sampleDivergenceVolume3D(
+              vf.p,
+              vf.q,
+              vf.r,
+              effectiveBounds3d,
+              diff.divSliceX,
+              diff.divSliceY,
+              diff.divSliceZ,
+              diff.divResolution,
+            );
+            divVolumes.set(item.id, dv);
+            results.vfDivMaxAbs.set(item.id, dv.maxAbsDiv);
+          }
+        }
+        const integ = item.integration;
+        if (integ?.lineIntegral.enabled) {
+          const li = integ.lineIntegral;
+          let fx: ((t: number) => number) | undefined;
+          let fy: ((t: number) => number) | undefined;
+          let fz: ((t: number) => number) | undefined;
+          if (li.mode === "parametric") {
+            const cx = compileParametricCurveComponent(
+              li.xExpr,
+              scopeForCurve(li.xExpr),
+            );
+            const cy = compileParametricCurveComponent(
+              li.yExpr,
+              scopeForCurve(li.yExpr),
+            );
+            const cz = compileParametricCurveComponent(
+              li.zExpr,
+              scopeForCurve(li.zExpr),
+            );
+            if (cx.fn && cy.fn && cz.fn) {
+              fx = cx.fn;
+              fy = cy.fn;
+              fz = cz.fn;
+              vfLineParamFns.set(item.id, { fx, fy, fz });
+            }
+          }
+          if (li.mode === "polyline" || (fx && fy && fz)) {
+            results.vfLineInt.set(
+              item.id,
+              computeVectorLineIntegral3D(vf.p, vf.q, vf.r, {
+                mode: li.mode,
+                vertices: li.vertices,
+                fx,
+                fy,
+                fz,
+                tMin: li.tMin,
+                tMax: li.tMax,
+                boundA: li.boundA,
+                boundB: li.boundB,
+                tolerance: li.tolerance,
+              }),
+            );
+          }
+        }
+        if (integ?.fluxIntegral.enabled) {
+          const fl = integ.fluxIntegral;
+          let surfSpec: {
+            posFn: (u: number, v: number) => Vec3;
+            uMin: number;
+            uMax: number;
+            vMin: number;
+            vMax: number;
+            renderPatchMesh: boolean;
+          } | null = null;
+          if (fl.surfaceSource === "linked" && allSurfs.length > 0) {
+            const linked =
+              allSurfs.find((s) => s.id === fl.linkedSurfaceId) ?? allSurfs[0];
+            const bs = buildSurfacePosFn(
+              linked,
+              compiled3d.surfaceEvals,
+              compiled3d.paramSurfEvals,
+              coordSystem3d,
+            );
+            if (bs) {
+              surfSpec = {
+                posFn: bs.posFn,
+                uMin: linked.uMin,
+                uMax: linked.uMax,
+                vMin: linked.vMin,
+                vMax: linked.vMax,
+                renderPatchMesh: false,
+              };
+            }
+          } else {
+            const cx = compileParametricSurfaceComponent(
+              fl.xExpr,
+              params.values,
+            );
+            const cy = compileParametricSurfaceComponent(
+              fl.yExpr,
+              params.values,
+            );
+            const cz = compileParametricSurfaceComponent(
+              fl.zExpr,
+              params.values,
+            );
+            if (cx.fn && cy.fn && cz.fn) {
+              const f1 = cx.fn;
+              const f2 = cy.fn;
+              const f3 = cz.fn;
+              surfSpec = {
+                posFn: (u, v) => ({ x: f1(u, v), y: f2(u, v), z: f3(u, v) }),
+                uMin: fl.uMin,
+                uMax: fl.uMax,
+                vMin: fl.vMin,
+                vMax: fl.vMax,
+                renderPatchMesh: true,
+              };
+            }
+          }
+          if (surfSpec) {
+            fluxSurfaces.set(item.id, surfSpec);
+            const fluxRes =
+              fl.tolerance === "fast" ? 18 : fl.tolerance === "high" ? 42 : 28;
+            results.vfFluxInt.set(
+              item.id,
+              computeSurfaceFlux3D(
+                surfSpec.posFn,
+                vf.p,
+                vf.q,
+                vf.r,
+                surfSpec.uMin,
+                surfSpec.uMax,
+                surfSpec.vMin,
+                surfSpec.vMax,
+                fluxRes,
+                fl.flipOrientation,
+              ),
+            );
+          }
+        }
+        if (integ?.volumeIntegral.enabled) {
+          const vi = integ.volumeIntegral;
+          let fn: ((x: number, y: number, z: number) => number) | null = null;
+          let err: string | undefined;
+          if (vi.quantity === "divergence") {
+            fn = (x, y, z) =>
+              evaluateDivergence3D(vf.p, vf.q, vf.r, x, y, z).value ?? 0;
+          } else if (vi.quantity === "magnitude") {
+            fn = (x, y, z) =>
+              Math.hypot(vf.p(x, y, z), vf.q(x, y, z), vf.r(x, y, z));
+          } else {
+            const ic = compileIntegrand(vi.integrandExpr);
+            fn = ic.fn;
+            err = ic.error ?? "Invalid integrand";
+          }
+          if (!fn) {
+            results.vfVolumeInt.set(item.id, {
+              valid: false,
+              value: null,
+              errorEstimate: null,
+              samples: 0,
+              warning: err ?? "Invalid integrand",
+            });
+          } else {
+            results.vfVolumeInt.set(
+              item.id,
+              computeVolumeIntegral3D(fn, {
+                domainMode: vi.domainMode,
+                xMin: vi.xMin,
+                xMax: vi.xMax,
+                yMin: vi.yMin,
+                yMax: vi.yMax,
+                zMin: vi.zMin,
+                zMax: vi.zMax,
+                paramShape: vi.paramShape,
+                paramRadius: vi.paramRadius,
+                paramZMin: vi.paramZMin,
+                paramZMax: vi.paramZMax,
+                tolerance: vi.tolerance,
+              }),
             );
           }
         }
@@ -8127,13 +7500,14 @@ export default function Gpu2dPlotApp() {
     }
 
     return {
-      diffPointResults,
-      gradientField,
-      criticalPoints,
-      lineIntResult,
-      surfIntResult,
-      fluxResult,
-      divergenceProbe,
+      results,
+      gradientFields,
+      curlFields,
+      divVolumes,
+      curvePosFns,
+      surfaceLineParamFns,
+      vfLineParamFns,
+      fluxSurfaces,
     };
   }, [
     workspaceTab,
@@ -8141,10 +7515,6 @@ export default function Gpu2dPlotApp() {
     compiled3d,
     coordSystem3d,
     effectiveBounds3d,
-    diffConfig,
-    lineIntConfig,
-    surfIntConfig,
-    vecCalcConfig,
     params.values,
   ]);
 
@@ -8845,31 +8215,11 @@ export default function Gpu2dPlotApp() {
         }
       }
     } else {
-      // Optional divergence field function for surface coloring
-      let divFieldFn: ((x: number, y: number, z: number) => number) | null =
-        null;
-      if (vecCalcConfig.enabled && vecCalcConfig.showDivergenceOnSurface) {
-        const vfList = plot3dItems.filter(
-          (it): it is VectorField3DItem => it.kind === "quiver",
-        );
-        const tf =
-          vfList.find((f) => f.id === vecCalcConfig.targetFieldId) ?? vfList[0];
-        const vf = tf ? compiled3d.fieldEvals.get(tf.id) : null;
-        if (vf) {
-          divFieldFn = (x, y, z) =>
-            evaluateDivergence3D(vf.p, vf.q, vf.r, x, y, z).value ?? 0;
-        }
-      }
-
       for (const item of plot3dItems) {
         if (!item.visible) continue;
         if (item.kind === "surface") {
           const ev = compiled3d.surfaceEvals.get(item.id);
           if (!ev) continue;
-          const useDiv =
-            divFieldFn &&
-            (vecCalcConfig.targetSurfaceId === item.id ||
-              (!vecCalcConfig.targetSurfaceId && item === plot3dItems[0]));
           const clampedSurfaceRes = clampPowerOf2Resolution3D(
             item.resolution,
             effectiveBounds,
@@ -8879,7 +8229,7 @@ export default function Gpu2dPlotApp() {
             ev,
             coordSystem3d,
             effectiveBounds,
-            useDiv ? divFieldFn : null,
+            null,
             {
               syncToDomain: coordSystem3d === "cartesian",
               strictClipZ: true,
@@ -8904,9 +8254,9 @@ export default function Gpu2dPlotApp() {
               id: item.id,
               name: item.name,
               kind: "surface",
-              codomainLabel: useDiv ? "∇·F" : "z",
-              rampId: useDiv ? "coolwarm" : item.colormap,
-              reverse: useDiv ? false : Boolean(item.reverseColormap),
+              codomainLabel: "z",
+              rampId: item.colormap,
+              reverse: Boolean(item.reverseColormap),
               min: built.scalarMin,
               max: built.scalarMax,
             });
@@ -8946,8 +8296,6 @@ export default function Gpu2dPlotApp() {
         } else if (item.kind === "parametricSurface") {
           const ev = compiled3d.paramSurfEvals.get(item.id);
           if (!ev) continue;
-          const useDiv =
-            divFieldFn && vecCalcConfig.targetSurfaceId === item.id;
           const built = buildParametricSurfaceGeometry(
             item,
             ev.f1,
@@ -8955,7 +8303,7 @@ export default function Gpu2dPlotApp() {
             ev.f3,
             coordSystem3d,
             effectiveBounds,
-            useDiv ? divFieldFn : null,
+            null,
             octantEye,
           );
           if (built.opaque.length > 0) opaqueParts.push(built.opaque);
@@ -8976,9 +8324,9 @@ export default function Gpu2dPlotApp() {
               id: item.id,
               name: item.name,
               kind: "surface",
-              codomainLabel: useDiv ? "∇·F" : "z",
-              rampId: useDiv ? "coolwarm" : item.colormap,
-              reverse: useDiv ? false : Boolean(item.reverseColormap),
+              codomainLabel: "z",
+              rampId: item.colormap,
+              reverse: Boolean(item.reverseColormap),
               min: built.scalarMin,
               max: built.scalarMax,
             });
@@ -9064,375 +8412,416 @@ export default function Gpu2dPlotApp() {
         }
       }
 
-      // Differential calculus overlays (multi-point + plotwise surface gradient field)
-      if (diffConfig.enabled) {
-        for (const pt of diffConfig.points) {
-          if (!pt.visible) continue;
-          const res = calc3d.diffPointResults.get(pt.id);
-          if (!res?.valid || !res.world || !res.normal) continue;
-          const p = res.world;
-          const n = res.normal;
-          const isSelected = diffConfig.selectedPointId === pt.id;
+      // Per-object Differential, Integral & Vector Calculus Overlays
+      const calcLb = new LineBufferBuilder();
+      const calcAb = new LineBufferBuilder();
+      const calcSmb = new SurfaceMeshBuilder();
+      const collectors: CalculusOverlayCollectors = {
+        lb: calcLb,
+        ab: calcAb,
+        smb: calcSmb,
+        screenMarkers,
+        screenLabels,
+        labelText: palette.labelText,
+        labelBg: palette.labelBg,
+      };
 
-          // Translucent shaded tangent plane patch with crisp border
-          if (pt.showTangentPlane && res.basisE1 && res.basisE2) {
-            const lift = v3Scale(n, 0.008);
-            const e1s = v3Scale(res.basisE1, pt.planeSize);
-            const e2s = v3Scale(res.basisE2, pt.planeSize);
-            const center = v3Add(p, lift);
-            const c0 = v3Add(v3Add(center, v3Scale(e1s, -1)), v3Scale(e2s, -1));
-            const c1 = v3Add(v3Add(center, e1s), v3Scale(e2s, -1));
-            const c2 = v3Add(v3Add(center, e1s), e2s);
-            const c3 = v3Add(v3Add(center, v3Scale(e1s, -1)), e2s);
-            const fillRgba = hexToRgba(pt.color, 0.26);
-            const smb = new SurfaceMeshBuilder();
-            smb.pushTriangle(c0, c1, c2, n, n, n, fillRgba, fillRgba, fillRgba);
-            smb.pushTriangle(c0, c2, c3, n, n, n, fillRgba, fillRgba, fillRgba);
-            const { translucent } = smb.toArrays();
-            if (translucent.length > 0) {
-              transParts.push(translucent);
-              sawTranslucent = true;
-              allTranslucentWireframe = false;
-            }
-            const borderCol = hexToRgba(pt.color, 0.92);
-            pushSeg(c0, c1, borderCol);
-            pushSeg(c1, c2, borderCol);
-            pushSeg(c2, c3, borderCol);
-            pushSeg(c3, c0, borderCol);
-          }
-
-          // Surface normal vector
-          if (pt.showNormal) {
-            pushArrow3d(
-              p,
-              v3Scale(n, 1.15 * pt.vectorScale),
-              [0.39, 0.4, 0.95, 0.98],
-            );
-          }
-
-          // Gradient vector drawn ON the surface starting at P
-          if (pt.showGradient && res.surfaceGradient) {
-            const gVec = res.surfaceGradient;
-            const g3Len = Math.hypot(gVec.x, gVec.y, gVec.z);
-            if (g3Len > 1e-6) {
-              const arrowLen =
-                Math.min(2.0, Math.max(0.28, res.gradientNorm)) *
-                0.85 *
-                pt.vectorScale;
-              pushArrow3d(
-                v3Add(p, v3Scale(n, 0.02)),
-                v3Scale(gVec, arrowLen / g3Len),
-                [0.94, 0.27, 0.27, 0.98],
-              );
-            }
-          }
-
-          // Directional derivative vector drawn ON the surface starting at P
-          if (pt.showDirectional && res.directionalVec) {
-            const dVec = res.directionalVec;
-            const d3Len = Math.hypot(dVec.x, dVec.y, dVec.z);
-            if (d3Len > 1e-6) {
-              const dirLen = 1.05 * pt.vectorScale;
-              pushArrow3d(
-                v3Add(p, v3Scale(n, 0.02)),
-                v3Scale(dVec, dirLen / d3Len),
-                [0.06, 0.72, 0.51, 0.98],
-              );
-            }
-          }
-
-          screenMarkers.push({
-            world: p,
-            radius: isSelected ? 7.5 : 5.5,
-            fill: hexToRgba(pt.color, 1),
-            stroke: isSelected ? [1, 1, 1, 1] : [1, 1, 1, 0.85],
-            strokeWidth: isSelected ? 2.5 : 1.5,
-            shape: 0,
-          });
-          screenLabels.push({
-            text: pt.label,
-            world: v3Add(p, v3Scale(n, 0.24)),
-            color: palette.labelText,
-            bg: palette.labelBg,
-            fontSizePx: isSelected ? 11 : 10,
-          });
-        }
-
-        // Plotwise gradient field drawn directly on the target surface
-        const gf = diffConfig.gradientField;
-        if (gf.enabled && calc3d.gradientField.samples.length > 0) {
-          const { samples, maxMag } = calc3d.gradientField;
-          const uniformCol = hexToRgba(gf.color, 0.92);
-          for (const s of samples) {
-            if (s.magnitude < 1e-6) continue;
-            const gLen = Math.hypot(s.gradient.x, s.gradient.y, s.gradient.z);
-            if (gLen < 1e-6) continue;
-            const tMag = maxMag > 1e-6 ? Math.min(1, s.magnitude / maxMag) : 0;
-            const arrowLen =
-              Math.min(1.4, Math.max(0.16, tMag * 0.95)) * gf.scale;
-            const col = gf.colorByMagnitude
-              ? sampleColormap3D(gf.colormap, tMag, 0.94, false)
-              : uniformCol;
-            pushArrow3d(
-              v3Add(s.world, v3Scale(s.normal, 0.02)),
-              v3Scale(s.gradient, arrowLen / gLen),
-              col,
-              0.28,
-            );
-          }
-          if (gf.colorByMagnitude && maxMag > 0) {
-            const allSurfs = plot3dItems.filter(
-              (it): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
-                it.kind === "surface" || it.kind === "parametricSurface",
-            );
-            const target =
-              allSurfs.find((s) => s.id === diffConfig.targetSurfaceId) ??
-              allSurfs[0];
-            colormapLegends.push({
-              id: "diff-grad-field",
-              name: target?.name ?? "Surface",
-              kind: "quiver",
-              codomainLabel:
-                target?.kind === "surface" && coordSystem3d === "cartesian"
-                  ? "‖∇f‖"
-                  : "‖∇_S z‖",
-              rampId: gf.colormap,
-              min: 0,
-              max: maxMag,
-            });
-          }
-        }
-      }
-
-      if (diffConfig.enabled && diffConfig.detectCriticalPoints) {
-        for (const cp of calc3d.criticalPoints) {
-          const fill: [number, number, number, number] =
-            cp.kind === "max"
-              ? [0.06, 0.72, 0.45, 1]
-              : cp.kind === "min"
-                ? [0.15, 0.52, 0.95, 1]
-                : cp.kind === "saddle"
-                  ? [0.95, 0.62, 0.12, 1]
-                  : [0.6, 0.6, 0.65, 1];
-          screenMarkers.push({
-            world: { x: cp.x, y: cp.y, z: cp.z },
-            radius: 5.5,
-            fill,
-            stroke: [1, 1, 1, 0.95],
-            strokeWidth: 1.5,
-            shape: cp.kind === "max" ? 2 : cp.kind === "min" ? 3 : 1,
-          });
-        }
-      }
-
-      // Line integral path overlay
-      if (lineIntConfig.enabled) {
-        const pathCol: [number, number, number, number] = [
-          0.92, 0.22, 0.58, 0.98,
-        ];
-        if (lineIntConfig.mode === "polyline") {
-          for (let i = 0; i < lineIntConfig.vertices.length - 1; i++) {
-            pushSeg(
-              lineIntConfig.vertices[i],
-              lineIntConfig.vertices[i + 1],
-              pathCol,
-            );
-          }
-          lineIntConfig.vertices.forEach((v, idx) => {
-            screenMarkers.push({
-              world: v,
-              radius: 5.5,
-              fill: pathCol,
-              stroke: [1, 1, 1, 0.95],
-              strokeWidth: 1.5,
-              shape: 0,
-            });
-            screenLabels.push({
-              text: `P${idx + 1}`,
-              world: { x: v.x, y: v.y, z: v.z + 0.18 },
-              color: palette.labelText,
-              bg: palette.labelBg,
-              fontSizePx: 10,
-            });
-          });
-        } else {
-          const curveScope = (expr: string) =>
-            Object.fromEntries(
-              extractParametersFromExpression(expr, "parametric3d_curve").map(
-                (n) => [n, params.values[n] ?? DEFAULT_PARAM_CONFIG.value],
-              ),
-            );
-          const cx = compileParametricCurveComponent(
-            lineIntConfig.xExpr,
-            curveScope(lineIntConfig.xExpr),
+      for (const rawItem of plot3dItems) {
+        if (!rawItem.visible) continue;
+        if (rawItem.kind === "surface") {
+          const item = ensureItemCalculusDefaults3D(rawItem);
+          const spec = buildSurfacePosFn(
+            item,
+            compiled3d.surfaceEvals,
+            compiled3d.paramSurfEvals,
+            coordSystem3d,
           );
-          const cy = compileParametricCurveComponent(
-            lineIntConfig.yExpr,
-            curveScope(lineIntConfig.yExpr),
-          );
-          const cz = compileParametricCurveComponent(
-            lineIntConfig.zExpr,
-            curveScope(lineIntConfig.zExpr),
-          );
-          if (cx.fn && cy.fn && cz.fn) {
-            const N = 80;
-            let prev: Vec3 | null = null;
-            for (let i = 0; i <= N; i++) {
-              const t =
-                lineIntConfig.tMin +
-                (i / N) * (lineIntConfig.tMax - lineIntConfig.tMin);
-              const pt = { x: cx.fn(t), y: cy.fn(t), z: cz.fn(t) };
-              if (
-                prev &&
-                Number.isFinite(pt.x) &&
-                Number.isFinite(pt.y) &&
-                Number.isFinite(pt.z)
-              ) {
-                pushSeg(prev, pt, pathCol);
-              }
-              prev = pt;
-            }
-          }
-        }
-      }
-
-      // Surface integral region boundary overlay
-      if (surfIntConfig.enabled && surfIntConfig.showRegionOverlay) {
-        const allSurfs = plot3dItems.filter(
-          (it): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
-            it.kind === "surface" || it.kind === "parametricSurface",
-        );
-        const target =
-          allSurfs.find((s) => s.id === surfIntConfig.targetSurfaceId) ??
-          allSurfs[0];
-        if (target) {
-          let evalPt: ((u: number, v: number) => Vec3) | null = null;
-          if (target.kind === "surface") {
-            const ev = compiled3d.surfaceEvals.get(target.id);
-            if (ev) {
-              evalPt = (u, v) => {
-                const val = ev(u, v);
-                if (coordSystem3d === "cylindrical") {
-                  return target.cylindricalSolveFor === "r"
-                    ? fromNativeCoords3D(val, u, v, "cylindrical")
-                    : fromNativeCoords3D(u, v, val, "cylindrical");
-                }
-                if (coordSystem3d === "spherical") {
-                  return fromNativeCoords3D(val, u, v, "spherical");
-                }
-                return { x: u, y: v, z: val + 0.03 };
-              };
-            }
-          } else {
-            const ev = compiled3d.paramSurfEvals.get(target.id);
-            if (ev) {
-              evalPt = (u, v) =>
-                fromNativeCoords3D(
-                  ev.f1(u, v),
-                  ev.f2(u, v),
-                  ev.f3(u, v),
-                  coordSystem3d,
+          if (item.diff?.enabled) {
+            for (const pt of item.diff.points) {
+              const res = calc3d.results.diffPoints.get(`${item.id}:${pt.id}`);
+              if (res) {
+                renderSurfaceDiffPointOverlay(
+                  collectors,
+                  item,
+                  pt,
+                  res,
+                  selectedHandle3d,
                 );
+              }
+            }
+            const gf = calc3d.gradientFields.get(item.id);
+            if (gf && gf.samples.length > 0) {
+              renderGradientFieldOverlay(
+                collectors,
+                gf.samples,
+                gf.maxMag,
+                gf.scale,
+                gf.colorByMagnitude,
+                gf.colormap,
+                gf.color,
+              );
+              if (gf.colorByMagnitude && gf.maxMag > 0) {
+                colormapLegends.push({
+                  id: `${item.id}-grad`,
+                  name: gf.name,
+                  kind: "quiver",
+                  codomainLabel: gf.codomainLabel,
+                  rampId: gf.colormap,
+                  min: 0,
+                  max: gf.maxMag,
+                });
+              }
+            }
+            if (item.diff.detectCriticalPoints) {
+              const cps = calc3d.results.criticalPoints.get(item.id) ?? [];
+              renderCriticalPointsOverlay(collectors, cps);
             }
           }
-          if (evalPt) {
+          const surfZ = spec?.explicitCartesianFn ?? null;
+          const integ = item.integration;
+          if (integ?.lineIntegral.enabled) {
+            const pf = calc3d.surfaceLineParamFns.get(item.id);
+            renderSurfaceLineIntegralOverlay(
+              collectors,
+              item,
+              integ.lineIntegral,
+              surfZ,
+              pf?.fx ?? null,
+              pf?.fy ?? null,
+              selectedHandle3d,
+            );
+          }
+          if (integ?.doubleIntegral.enabled && surfZ) {
+            const di = integ.doubleIntegral;
+            renderPlanarPolygonAndVolumeOverlay(
+              collectors,
+              item,
+              surfZ,
+              di.domainMode,
+              { xMin: di.xMin, xMax: di.xMax, yMin: di.yMin, yMax: di.yMax },
+              di.polygon,
+              {
+                uMin: di.paramUMin,
+                uMax: di.paramUMax,
+                yMinFn: compileBound1D(di.paramYMinExpr, "x", params.values),
+                yMaxFn: compileBound1D(di.paramYMaxExpr, "x", params.values),
+              },
+              di.showDomain,
+              di.showVolumeUnderSurface,
+              selectedHandle3d,
+              "surfaceDoublePolyVertex",
+              "#06b6d4",
+            );
+          }
+          if (integ?.surfaceIntegral.enabled && surfZ) {
+            const si = integ.surfaceIntegral;
+            renderPlanarPolygonAndVolumeOverlay(
+              collectors,
+              item,
+              surfZ,
+              si.domainMode,
+              { xMin: si.uMin, xMax: si.uMax, yMin: si.vMin, yMax: si.vMax },
+              si.polygon,
+              {
+                uMin: si.paramUMin,
+                uMax: si.paramUMax,
+                yMinFn: compileBound1D(si.paramVMinExpr, "u", params.values),
+                yMaxFn: compileBound1D(si.paramVMaxExpr, "u", params.values),
+              },
+              si.showRegionOverlay,
+              false,
+              selectedHandle3d,
+              "surfaceScalarPolyVertex",
+              "#10b981",
+            );
+          }
+        } else if (rawItem.kind === "parametricSurface") {
+          const item = ensureItemCalculusDefaults3D(rawItem);
+          const spec = buildSurfacePosFn(
+            item,
+            compiled3d.surfaceEvals,
+            compiled3d.paramSurfEvals,
+            coordSystem3d,
+          );
+          if (item.diff?.enabled) {
+            for (const pt of item.diff.points) {
+              const res = calc3d.results.diffPoints.get(`${item.id}:${pt.id}`);
+              if (res) {
+                renderSurfaceDiffPointOverlay(
+                  collectors,
+                  item,
+                  pt,
+                  res,
+                  selectedHandle3d,
+                );
+              }
+            }
+          }
+          const si = item.integration?.surfaceIntegral;
+          if (si?.enabled && si.showRegionOverlay && spec) {
             const regCol: [number, number, number, number] = [
               0.06, 0.72, 0.65, 0.96,
             ];
             const steps = 28;
-            const { uMin, uMax, vMin, vMax } = surfIntConfig;
             for (let i = 0; i < steps; i++) {
               const t0 = i / steps;
               const t1 = (i + 1) / steps;
-              const u0 = uMin + t0 * (uMax - uMin);
-              const u1 = uMin + t1 * (uMax - uMin);
-              const v0 = vMin + t0 * (vMax - vMin);
-              const v1 = vMin + t1 * (vMax - vMin);
-              pushSeg(evalPt(u0, vMin), evalPt(u1, vMin), regCol);
-              pushSeg(evalPt(u0, vMax), evalPt(u1, vMax), regCol);
-              pushSeg(evalPt(uMin, v0), evalPt(uMin, v1), regCol);
-              pushSeg(evalPt(uMax, v0), evalPt(uMax, v1), regCol);
+              const u0 = si.uMin + t0 * (si.uMax - si.uMin);
+              const u1 = si.uMin + t1 * (si.uMax - si.uMin);
+              const v0 = si.vMin + t0 * (si.vMax - si.vMin);
+              const v1 = si.vMin + t1 * (si.vMax - si.vMin);
+              calcLb.pushLine(
+                spec.posFn(u0, si.vMin),
+                spec.posFn(u1, si.vMin),
+                regCol,
+              );
+              calcLb.pushLine(
+                spec.posFn(u0, si.vMax),
+                spec.posFn(u1, si.vMax),
+                regCol,
+              );
+              calcLb.pushLine(
+                spec.posFn(si.uMin, v0),
+                spec.posFn(si.uMin, v1),
+                regCol,
+              );
+              calcLb.pushLine(
+                spec.posFn(si.uMax, v0),
+                spec.posFn(si.uMax, v1),
+                regCol,
+              );
+            }
+          }
+          const vi = item.integration?.volumeIntegral;
+          if (vi?.enabled && vi.showDomain) {
+            const borderCol: [number, number, number, number] = [
+              0.55, 0.36, 0.96, 0.95,
+            ];
+            const fillCol: [number, number, number, number] = [
+              0.55, 0.36, 0.96, 0.14,
+            ];
+            if (vi.domainMode === "box") {
+              pushBoxOverlay3D(
+                calcLb,
+                calcSmb,
+                vi.xMin,
+                vi.xMax,
+                vi.yMin,
+                vi.yMax,
+                vi.zMin,
+                vi.zMax,
+                borderCol,
+                fillCol,
+              );
+              screenMarkers.push(
+                {
+                  world: { x: vi.xMin, y: vi.yMin, z: vi.zMin },
+                  radius: 5,
+                  fill: borderCol,
+                  stroke: [1, 1, 1, 0.9],
+                  strokeWidth: 1.5,
+                  shape: 0,
+                },
+                {
+                  world: { x: vi.xMax, y: vi.yMax, z: vi.zMax },
+                  radius: 5,
+                  fill: borderCol,
+                  stroke: [1, 1, 1, 0.9],
+                  strokeWidth: 1.5,
+                  shape: 0,
+                },
+              );
+            } else if (vi.paramShape === "cylinder") {
+              pushCylinderOverlay3D(
+                calcLb,
+                calcSmb,
+                vi.paramRadius,
+                vi.paramZMin,
+                vi.paramZMax,
+                borderCol,
+                fillCol,
+              );
+            } else {
+              pushSphereOverlay3D(
+                calcLb,
+                calcSmb,
+                vi.paramRadius,
+                borderCol,
+                fillCol,
+              );
+            }
+          }
+        } else if (rawItem.kind === "curve") {
+          const item = ensureItemCalculusDefaults3D(rawItem);
+          const posFn = calc3d.curvePosFns.get(item.id);
+          if (posFn) {
+            renderCurveCalculusOverlay(
+              collectors,
+              item,
+              posFn,
+              calc3d.results.curveDiffPoints,
+              selectedHandle3d,
+            );
+          }
+        } else if (rawItem.kind === "quiver") {
+          const item = ensureItemCalculusDefaults3D(rawItem);
+          const diff = item.diff;
+          if (diff?.enabled) {
+            const dv = calc3d.divVolumes.get(item.id);
+            if (dv && diff.showDivergenceHeatmap) {
+              renderDivergenceVolumeOverlay(
+                collectors,
+                dv,
+                diff.showDivSlices,
+                diff.showDivPoints,
+                diff.divOpacity,
+              );
+              if (dv.maxAbsDiv > 0) {
+                colormapLegends.push({
+                  id: `${item.id}-div-vol`,
+                  name: item.name,
+                  kind: "quiver",
+                  codomainLabel: "∇·F",
+                  rampId: "coolwarm",
+                  min: -dv.maxAbsDiv,
+                  max: dv.maxAbsDiv,
+                });
+              }
+            }
+            const cf = calc3d.curlFields.get(item.id);
+            if (cf && diff.showCurlField) {
+              renderCurlFieldOverlay(
+                collectors,
+                cf.samples,
+                cf.maxMag,
+                diff.curlScale,
+                diff.curlColorByMagnitude,
+                diff.curlColormap,
+              );
+              if (diff.curlColorByMagnitude && cf.maxMag > 0) {
+                colormapLegends.push({
+                  id: `${item.id}-curl`,
+                  name: item.name,
+                  kind: "quiver",
+                  codomainLabel: "‖∇×F‖",
+                  rampId: diff.curlColormap,
+                  min: 0,
+                  max: cf.maxMag,
+                });
+              }
+            }
+            renderVectorFieldDiffPointsOverlay(
+              collectors,
+              item,
+              calc3d.results.vfDiffPoints,
+              selectedHandle3d,
+            );
+          }
+          const integ = item.integration;
+          if (integ?.lineIntegral.enabled) {
+            const pf = calc3d.vfLineParamFns.get(item.id);
+            renderVectorFieldLineIntegralOverlay(
+              collectors,
+              item,
+              integ.lineIntegral,
+              pf?.fx ?? null,
+              pf?.fy ?? null,
+              pf?.fz ?? null,
+              selectedHandle3d,
+            );
+          }
+          if (integ?.fluxIntegral.enabled) {
+            const fl = integ.fluxIntegral;
+            const fs = calc3d.fluxSurfaces.get(item.id);
+            if (fs) {
+              renderFluxSurfaceOverlay(
+                collectors,
+                fs.posFn,
+                fs.uMin,
+                fs.uMax,
+                fs.vMin,
+                fs.vMax,
+                fl.showNormals,
+                fl.normalDensity,
+                fl.flipOrientation,
+                fs.renderPatchMesh,
+              );
+            }
+          }
+          if (
+            integ?.volumeIntegral.enabled &&
+            integ.volumeIntegral.showDomain
+          ) {
+            const vi = integ.volumeIntegral;
+            const borderCol: [number, number, number, number] = [
+              0.92, 0.52, 0.14, 0.95,
+            ];
+            const fillCol: [number, number, number, number] = [
+              0.92, 0.52, 0.14, 0.14,
+            ];
+            if (vi.domainMode === "box") {
+              pushBoxOverlay3D(
+                calcLb,
+                calcSmb,
+                vi.xMin,
+                vi.xMax,
+                vi.yMin,
+                vi.yMax,
+                vi.zMin,
+                vi.zMax,
+                borderCol,
+                fillCol,
+              );
+              screenMarkers.push(
+                {
+                  world: { x: vi.xMin, y: vi.yMin, z: vi.zMin },
+                  radius: 5,
+                  fill: borderCol,
+                  stroke: [1, 1, 1, 0.9],
+                  strokeWidth: 1.5,
+                  shape: 0,
+                },
+                {
+                  world: { x: vi.xMax, y: vi.yMax, z: vi.zMax },
+                  radius: 5,
+                  fill: borderCol,
+                  stroke: [1, 1, 1, 0.9],
+                  strokeWidth: 1.5,
+                  shape: 0,
+                },
+              );
+            } else if (vi.paramShape === "cylinder") {
+              pushCylinderOverlay3D(
+                calcLb,
+                calcSmb,
+                vi.paramRadius,
+                vi.paramZMin,
+                vi.paramZMax,
+                borderCol,
+                fillCol,
+              );
+            } else {
+              pushSphereOverlay3D(
+                calcLb,
+                calcSmb,
+                vi.paramRadius,
+                borderCol,
+                fillCol,
+              );
             }
           }
         }
       }
 
-      // Surface normal arrows for vector calculus flux visualization
-      if (vecCalcConfig.enabled && vecCalcConfig.showNormals) {
-        const allSurfs = plot3dItems.filter(
-          (it): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
-            it.kind === "surface" || it.kind === "parametricSurface",
-        );
-        const target =
-          allSurfs.find((s) => s.id === vecCalcConfig.targetSurfaceId) ??
-          allSurfs[0];
-        if (target) {
-          let evalPt: ((u: number, v: number) => Vec3) | null = null;
-          if (target.kind === "surface") {
-            const ev = compiled3d.surfaceEvals.get(target.id);
-            if (ev) {
-              evalPt = (u, v) => {
-                const val = ev(u, v);
-                if (coordSystem3d === "cylindrical") {
-                  return target.cylindricalSolveFor === "r"
-                    ? fromNativeCoords3D(val, u, v, "cylindrical")
-                    : fromNativeCoords3D(u, v, val, "cylindrical");
-                }
-                if (coordSystem3d === "spherical") {
-                  return fromNativeCoords3D(val, u, v, "spherical");
-                }
-                return { x: u, y: v, z: val };
-              };
-            }
-          } else {
-            const ev = compiled3d.paramSurfEvals.get(target.id);
-            if (ev) {
-              evalPt = (u, v) =>
-                fromNativeCoords3D(
-                  ev.f1(u, v),
-                  ev.f2(u, v),
-                  ev.f3(u, v),
-                  coordSystem3d,
-                );
-            }
-          }
-          if (evalPt) {
-            const nDen = Math.max(2, vecCalcConfig.normalDensity);
-            const eps = 1e-3;
-            const flip = vecCalcConfig.flipOrientation ? -1 : 1;
-            const nCol: [number, number, number, number] =
-              vecCalcConfig.flipOrientation
-                ? [0.92, 0.36, 0.18, 0.9]
-                : [0.14, 0.56, 0.95, 0.9];
-            for (let iv = 1; iv < nDen; iv++) {
-              const v = target.vMin + (iv / nDen) * (target.vMax - target.vMin);
-              for (let iu = 1; iu < nDen; iu++) {
-                const u =
-                  target.uMin + (iu / nDen) * (target.uMax - target.uMin);
-                const p = evalPt(u, v);
-                const pU = evalPt(u + eps, v);
-                const pV = evalPt(u, v + eps);
-                if (
-                  !Number.isFinite(p.x) ||
-                  !Number.isFinite(p.y) ||
-                  !Number.isFinite(p.z) ||
-                  !Number.isFinite(pU.z) ||
-                  !Number.isFinite(pV.z)
-                ) {
-                  continue;
-                }
-                const du = { x: pU.x - p.x, y: pU.y - p.y, z: pU.z - p.z };
-                const dv = { x: pV.x - p.x, y: pV.y - p.y, z: pV.z - p.z };
-                const n = v3Normalize({
-                  x: du.y * dv.z - du.z * dv.y,
-                  y: du.z * dv.x - du.x * dv.z,
-                  z: du.x * dv.y - du.y * dv.x,
-                });
-                pushArrow3d(p, v3Scale(n, 0.55 * flip), nCol, 0.28);
-              }
-            }
-          }
-        }
+      const calcLines = calcLb.toArray();
+      if (calcLines.length > 0) lineParts.push(calcLines);
+      const calcAxisLines = calcAb.toArray();
+      if (calcAxisLines.length > 0) axisLineParts.push(calcAxisLines);
+      const { translucent: calcTrans } = calcSmb.toArrays();
+      if (calcTrans.length > 0) {
+        transParts.push(calcTrans);
+        sawTranslucent = true;
+        allTranslucentWireframe = false;
       }
     }
 
@@ -9511,14 +8900,9 @@ export default function Gpu2dPlotApp() {
     axisLayout3d,
     angleUnit,
     palette,
-    diffConfig,
-    calc3d.diffPointResults,
-    calc3d.gradientField,
-    calc3d.criticalPoints,
-    lineIntConfig,
+    calc3d,
+    selectedHandle3d,
     params.values,
-    surfIntConfig,
-    vecCalcConfig,
     pins3d,
   ]);
 
@@ -9699,21 +9083,90 @@ export default function Gpu2dPlotApp() {
       }
     }
 
+    let nextMeshes = inspectLineVertices
+      ? { ...scene3dContent.sceneBase.meshes, inspectLineVertices }
+      : scene3dContent.sceneBase.meshes;
+
+    // Automatic Blender-inspired 3D transform gizmo on selected handle (suppressed for curve-bound points)
+    let gizmoOriginInfo: { origin: Vec3; scale: number } | null = null;
+    if (
+      workspaceTab === "3d" &&
+      selectedHandle3d &&
+      !isCurveBoundHandle3D(selectedHandle3d)
+    ) {
+      const origin = resolveSelectedHandleWorldPos(
+        selectedHandle3d,
+        plot3dItems,
+        calc3d.results.diffPoints,
+        calc3d.results.curveDiffPoints,
+        (it) => calc3d.curvePosFns.get(it.id) ?? null,
+        (it) => calc3d.surfaceLineParamFns.get(it.id) ?? null,
+        (it) => calc3d.vfLineParamFns.get(it.id) ?? null,
+      );
+      if (origin) {
+        const scale = computeGizmoScale(
+          displayCamera3d,
+          origin,
+          Math.max(200, canvasSize.height),
+        );
+        gizmoOriginInfo = { origin, scale };
+        const gizmo = buildGizmoMesh3D(
+          origin,
+          scale,
+          activeGizmoHandle3d,
+          hoveredGizmoHandle3d,
+        );
+        nextMeshes = {
+          ...nextMeshes,
+          lineVertices:
+            gizmo.lines.length > 0
+              ? concatFloat32([nextMeshes.lineVertices, gizmo.lines])
+              : nextMeshes.lineVertices,
+          axisLineVertices:
+            gizmo.axisLines.length > 0
+              ? concatFloat32([
+                  ...(nextMeshes.axisLineVertices
+                    ? [nextMeshes.axisLineVertices]
+                    : []),
+                  gizmo.axisLines,
+                ])
+              : nextMeshes.axisLineVertices,
+          translucentVertices:
+            gizmo.translucent.length > 0
+              ? concatFloat32([
+                  ...(nextMeshes.translucentVertices
+                    ? [nextMeshes.translucentVertices]
+                    : []),
+                  gizmo.translucent,
+                ])
+              : nextMeshes.translucentVertices,
+          meshRevision: (nextMeshes.meshRevision ?? 0) + 1000,
+        };
+        markers = [...markers, gizmo.centerMarker];
+      }
+    }
+    activeGizmoOriginRef.current = gizmoOriginInfo;
+
     plot.render3DScene({
       ...scene3dContent.sceneBase,
       camera: displayCamera3d,
-      meshes: inspectLineVertices
-        ? { ...scene3dContent.sceneBase.meshes, inspectLineVertices }
-        : scene3dContent.sceneBase.meshes,
+      meshes: nextMeshes,
       screenMarkers: markers,
     });
   }, [
     is3DViewport,
+    workspaceTab,
     scene3dContent,
     displayCamera3d,
     hoverHit3d,
     mode3d,
     effectiveBounds3d,
+    selectedHandle3d,
+    hoveredGizmoHandle3d,
+    activeGizmoHandle3d,
+    plot3dItems,
+    calc3d,
+    canvasSize.height,
   ]);
 
   // Pointer hit-testing for existing draggable handles (works in ANY mode)
@@ -10084,7 +9537,8 @@ export default function Gpu2dPlotApp() {
         return;
       }
 
-      if (workspaceTab === "3d" && mode3d === "edit") {
+      // Automatic 3D transform gizmo & calculus handle picking (takes priority over orbit/pan/inspect)
+      if (workspaceTab === "3d") {
         const { viewProj } = getViewProjectionMatrix(
           displayCamera3d,
           canvasSize.width,
@@ -10092,54 +9546,72 @@ export default function Gpu2dPlotApp() {
           false,
           effectiveBounds3d,
         );
-        // Check line-integral vertex handles first
-        if (lineIntConfig.enabled && lineIntConfig.mode === "polyline") {
-          for (let i = 0; i < lineIntConfig.vertices.length; i++) {
-            const v = lineIntConfig.vertices[i];
-            const sc = projectWorldToScreen(
-              v,
-              viewProj,
-              canvasSize.width,
-              canvasSize.height,
+        const gz = activeGizmoOriginRef.current;
+        if (selectedHandle3d && !isCurveBoundHandle3D(selectedHandle3d) && gz) {
+          const hitAxis = pickGizmoHandle(
+            pos,
+            gz.origin,
+            gz.scale,
+            viewProj,
+            canvasSize.width,
+            canvasSize.height,
+          );
+          if (hitAxis) {
+            setActiveGizmoHandle3d(hitAxis);
+            setGizmoDragReadout(
+              formatHandleDragReadout(selectedHandle3d, gz.origin),
             );
-            if (sc && Math.hypot(sc.x - pos.x, sc.y - pos.y) < 15) {
-              drag3dRef.current = {
-                kind: "editVertex",
-                pointerId: e.pointerId,
-                index: i,
-                zPlane: v.z,
-              };
-              return;
-            }
+            drag3dRef.current = {
+              kind: "gizmo",
+              pointerId: e.pointerId,
+              handle: selectedHandle3d,
+              axisHandle: hitAxis,
+              anchorOrigin: gz.origin,
+            };
+            return;
           }
         }
-        // Check differential evaluation point handles
-        if (diffConfig.enabled) {
-          for (const pt of diffConfig.points) {
-            if (!pt.visible) continue;
-            const res = calc3d.diffPointResults.get(pt.id);
-            if (!res?.valid || !res.world) continue;
-            const p = res.world;
-            const sc = projectWorldToScreen(
-              p,
-              viewProj,
-              canvasSize.width,
-              canvasSize.height,
-            );
-            if (sc && Math.hypot(sc.x - pos.x, sc.y - pos.y) < 15) {
-              setDiffConfig((prev) => ({ ...prev, selectedPointId: pt.id }));
-              drag3dRef.current = {
-                kind: "editDiffPoint",
-                pointerId: e.pointerId,
-                pointId: pt.id,
-                surfaceId: pt.surfaceId,
-                zPlane: p.z,
-                planeNormal: res.normal ?? { x: 0, y: 0, z: 1 },
-                planePoint: p,
-              };
-              return;
-            }
+        // Check selectable calculus handles to automatically show gizmo on click
+        const selectable = collectSelectableHandles3D(
+          plot3dItems,
+          calc3d.results.diffPoints,
+          calc3d.results.curveDiffPoints,
+          (it) => calc3d.curvePosFns.get(it.id) ?? null,
+          (it) => calc3d.surfaceLineParamFns.get(it.id) ?? null,
+          (it) => calc3d.vfLineParamFns.get(it.id) ?? null,
+        );
+        let bestHandle: { handle: SelectedHandle3D; world: Vec3 } | null = null;
+        let bestDist = 15;
+        for (const cand of selectable) {
+          const sc = projectWorldToScreen(
+            cand.world,
+            viewProj,
+            canvasSize.width,
+            canvasSize.height,
+          );
+          if (!sc) continue;
+          const dist = Math.hypot(sc.x - pos.x, sc.y - pos.y);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestHandle = cand;
           }
+        }
+        if (bestHandle) {
+          setSelectedHandle3d(bestHandle.handle);
+          setActiveGizmoHandle3d(
+            isCurveBoundHandle3D(bestHandle.handle) ? null : "free",
+          );
+          setGizmoDragReadout(
+            formatHandleDragReadout(bestHandle.handle, bestHandle.world),
+          );
+          drag3dRef.current = {
+            kind: "gizmo",
+            pointerId: e.pointerId,
+            handle: bestHandle.handle,
+            axisHandle: "free",
+            anchorOrigin: bestHandle.world,
+          };
+          return;
         }
       }
 
@@ -10498,7 +9970,7 @@ export default function Gpu2dPlotApp() {
               ),
             });
           }
-        } else if (d3.kind === "editVertex") {
+        } else if (d3.kind === "gizmo") {
           const ray = screenToRay3D(
             pos.x,
             pos.y,
@@ -10506,92 +9978,498 @@ export default function Gpu2dPlotApp() {
             canvasSize.width,
             canvasSize.height,
           );
-          const hit = intersectRayPlaneZ(ray.origin, ray.dir, d3.zPlane);
-          if (hit) {
-            setLineIntConfig((prev) => ({
-              ...prev,
-              vertices: prev.vertices.map((v, i) =>
-                i === d3.index ? { x: hit.x, y: hit.y, z: d3.zPlane } : v,
-              ),
-            }));
-          }
-        } else if (d3.kind === "editDiffPoint") {
-          const ray = screenToRay3D(
-            pos.x,
-            pos.y,
-            displayCamera3d,
-            canvasSize.width,
-            canvasSize.height,
-          );
-          const matchingSurfaces = scene3dPickRef.current.surfaces.filter(
-            (s) => s.plotId === d3.surfaceId,
-          );
-          const surfHit = pickScene3D(
+          const { forward } = getCameraBasis(displayCamera3d);
+          const targetWorld = solveGizmoWorldTarget(
+            d3.axisHandle,
             ray.origin,
             ray.dir,
-            matchingSurfaces,
-            [],
+            d3.anchorOrigin,
+            forward,
           );
-          const targetSurf = plot3dItems.find(
-            (it): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
-              it.id === d3.surfaceId &&
-              (it.kind === "surface" || it.kind === "parametricSurface"),
-          );
-          if (surfHit?.params && "u" in surfHit.params && targetSurf) {
-            const u = Math.max(
-              targetSurf.uMin,
-              Math.min(targetSurf.uMax, surfHit.params.u),
-            );
-            const v = Math.max(
-              targetSurf.vMin,
-              Math.min(targetSurf.vMax, surfHit.params.v),
-            );
-            setDiffConfig((prev) => ({
-              ...prev,
-              points: prev.points.map((pt) =>
-                pt.id === d3.pointId ? { ...pt, u, v } : pt,
-              ),
-            }));
-          } else if (
-            targetSurf &&
-            targetSurf.kind === "surface" &&
-            coordSystem3d === "cartesian"
-          ) {
-            const n = d3.planeNormal;
-            const denom = ray.dir.x * n.x + ray.dir.y * n.y + ray.dir.z * n.z;
-            let hit: Vec3 | null = null;
-            if (Math.abs(denom) > 1e-5) {
-              const t =
-                ((d3.planePoint.x - ray.origin.x) * n.x +
-                  (d3.planePoint.y - ray.origin.y) * n.y +
-                  (d3.planePoint.z - ray.origin.z) * n.z) /
-                denom;
-              if (t >= 0) {
-                hit = {
-                  x: ray.origin.x + t * ray.dir.x,
-                  y: ray.origin.y + t * ray.dir.y,
-                  z: ray.origin.z + t * ray.dir.z,
+          if (targetWorld) {
+            const h = d3.handle;
+            const targetItem = plot3dItems.find((it) => it.id === h.itemId);
+            if (targetItem) {
+              const round4 = (n: number) => Math.round(n * 10000) / 10000;
+              if (
+                h.kind === "surfaceDiffPoint" &&
+                targetItem.kind === "surface"
+              ) {
+                const ensured = ensureItemCalculusDefaults3D(targetItem);
+                const diff = ensured.diff!;
+                const spec = buildSurfacePosFn(
+                  ensured,
+                  compiled3d.surfaceEvals,
+                  compiled3d.paramSurfEvals,
+                  coordSystem3d,
+                );
+                let u = targetWorld.x;
+                let v = targetWorld.y;
+                if (spec && coordSystem3d !== "cartesian") {
+                  const pt = diff.points.find((p) => p.id === h.pointId);
+                  if (pt) {
+                    const proj = projectPointOntoParametricSurface3D(
+                      targetWorld,
+                      spec.posFn,
+                      ensured.uMin,
+                      ensured.uMax,
+                      ensured.vMin,
+                      ensured.vMax,
+                      pt.u,
+                      pt.v,
+                    );
+                    u = proj.u;
+                    v = proj.v;
+                  }
+                }
+                u = round4(Math.max(ensured.uMin, Math.min(ensured.uMax, u)));
+                v = round4(Math.max(ensured.vMin, Math.min(ensured.vMax, v)));
+                const snapped = spec ? spec.posFn(u, v) : targetWorld;
+                setGizmoDragReadout(
+                  formatHandleDragReadout(
+                    h,
+                    snapped,
+                    `u=${u.toFixed(2)} v=${v.toFixed(2)}`,
+                  ),
+                );
+                setPlot3dItems((prev) =>
+                  prev.map((it) =>
+                    it.id === h.itemId && it.kind === "surface"
+                      ? {
+                          ...it,
+                          diff: {
+                            ...diff,
+                            points: diff.points.map((pt) =>
+                              pt.id === h.pointId ? { ...pt, u, v } : pt,
+                            ),
+                          },
+                        }
+                      : it,
+                  ),
+                );
+              } else if (
+                h.kind === "paramSurfaceDiffPoint" &&
+                targetItem.kind === "parametricSurface"
+              ) {
+                const ensured = ensureItemCalculusDefaults3D(targetItem);
+                const diff = ensured.diff!;
+                const spec = buildSurfacePosFn(
+                  ensured,
+                  compiled3d.surfaceEvals,
+                  compiled3d.paramSurfEvals,
+                  coordSystem3d,
+                );
+                const pt = diff.points.find((p) => p.id === h.pointId);
+                if (spec && pt) {
+                  const proj = projectPointOntoParametricSurface3D(
+                    targetWorld,
+                    spec.posFn,
+                    ensured.uMin,
+                    ensured.uMax,
+                    ensured.vMin,
+                    ensured.vMax,
+                    pt.u,
+                    pt.v,
+                  );
+                  const u = round4(proj.u);
+                  const v = round4(proj.v);
+                  setGizmoDragReadout(
+                    formatHandleDragReadout(
+                      h,
+                      proj.world,
+                      `u=${u.toFixed(2)} v=${v.toFixed(2)}`,
+                    ),
+                  );
+                  setPlot3dItems((prev) =>
+                    prev.map((it) =>
+                      it.id === h.itemId && it.kind === "parametricSurface"
+                        ? {
+                            ...it,
+                            diff: {
+                              ...diff,
+                              points: diff.points.map((p) =>
+                                p.id === h.pointId ? { ...p, u, v } : p,
+                              ),
+                            },
+                          }
+                        : it,
+                    ),
+                  );
+                }
+              } else if (
+                h.kind === "surfaceLineVertex" &&
+                targetItem.kind === "surface"
+              ) {
+                const ensured = ensureItemCalculusDefaults3D(targetItem);
+                const integ = ensured.integration!;
+                const nx = round4(targetWorld.x);
+                const ny = round4(targetWorld.y);
+                setGizmoDragReadout(
+                  formatHandleDragReadout(h, { x: nx, y: ny, z: 0 }),
+                );
+                setPlot3dItems((prev) =>
+                  prev.map((it) =>
+                    it.id === h.itemId && it.kind === "surface"
+                      ? {
+                          ...it,
+                          integration: {
+                            ...integ,
+                            lineIntegral: {
+                              ...integ.lineIntegral,
+                              vertices: integ.lineIntegral.vertices.map(
+                                (vt, i) =>
+                                  i === h.index ? { x: nx, y: ny } : vt,
+                              ),
+                            },
+                          },
+                        }
+                      : it,
+                  ),
+                );
+              } else if (
+                h.kind === "surfaceLineBound" &&
+                targetItem.kind === "surface"
+              ) {
+                const ensured = ensureItemCalculusDefaults3D(targetItem);
+                const integ = ensured.integration!;
+                const li = integ.lineIntegral;
+                const pts: Vec3[] = [];
+                if (li.mode === "polyline") {
+                  for (const vt of li.vertices)
+                    pts.push({ x: vt.x, y: vt.y, z: 0.02 });
+                } else {
+                  const pf = calc3d.surfaceLineParamFns.get(ensured.id);
+                  if (pf) {
+                    for (let i = 0; i <= 80; i++) {
+                      const t = li.tMin + (i / 80) * (li.tMax - li.tMin);
+                      const px = pf.fx(t);
+                      const py = pf.fy(t);
+                      if (Number.isFinite(px) && Number.isFinite(py))
+                        pts.push({ x: px, y: py, z: 0.02 });
+                    }
+                  }
+                }
+                const proj = projectPointOntoPolyline3D(targetWorld, pts);
+                if (proj) {
+                  const f = round4(proj.fraction);
+                  setGizmoDragReadout(
+                    formatHandleDragReadout(h, proj.world, `s=${f.toFixed(3)}`),
+                  );
+                  setPlot3dItems((prev) =>
+                    prev.map((it) =>
+                      it.id === h.itemId && it.kind === "surface"
+                        ? {
+                            ...it,
+                            integration: {
+                              ...integ,
+                              lineIntegral: {
+                                ...li,
+                                ...(h.bound === "a"
+                                  ? { boundA: f }
+                                  : { boundB: f }),
+                              },
+                            },
+                          }
+                        : it,
+                    ),
+                  );
+                }
+              } else if (
+                h.kind === "surfaceDoublePolyVertex" &&
+                targetItem.kind === "surface"
+              ) {
+                const ensured = ensureItemCalculusDefaults3D(targetItem);
+                const integ = ensured.integration!;
+                const nx = round4(targetWorld.x);
+                const ny = round4(targetWorld.y);
+                setGizmoDragReadout(
+                  formatHandleDragReadout(h, { x: nx, y: ny, z: 0 }),
+                );
+                setPlot3dItems((prev) =>
+                  prev.map((it) =>
+                    it.id === h.itemId && it.kind === "surface"
+                      ? {
+                          ...it,
+                          integration: {
+                            ...integ,
+                            doubleIntegral: {
+                              ...integ.doubleIntegral,
+                              polygon: integ.doubleIntegral.polygon.map(
+                                (vt, i) =>
+                                  i === h.index ? { x: nx, y: ny } : vt,
+                              ),
+                            },
+                          },
+                        }
+                      : it,
+                  ),
+                );
+              } else if (
+                h.kind === "surfaceScalarPolyVertex" &&
+                targetItem.kind === "surface"
+              ) {
+                const ensured = ensureItemCalculusDefaults3D(targetItem);
+                const integ = ensured.integration!;
+                const nx = round4(targetWorld.x);
+                const ny = round4(targetWorld.y);
+                setGizmoDragReadout(
+                  formatHandleDragReadout(h, { x: nx, y: ny, z: 0 }),
+                );
+                setPlot3dItems((prev) =>
+                  prev.map((it) =>
+                    it.id === h.itemId && it.kind === "surface"
+                      ? {
+                          ...it,
+                          integration: {
+                            ...integ,
+                            surfaceIntegral: {
+                              ...integ.surfaceIntegral,
+                              polygon: integ.surfaceIntegral.polygon.map(
+                                (vt, i) =>
+                                  i === h.index ? { x: nx, y: ny } : vt,
+                              ),
+                            },
+                          },
+                        }
+                      : it,
+                  ),
+                );
+              } else if (
+                h.kind === "paramSurfaceVolumeCorner" &&
+                targetItem.kind === "parametricSurface"
+              ) {
+                const ensured = ensureItemCalculusDefaults3D(targetItem);
+                const integ = ensured.integration!;
+                const vi = integ.volumeIntegral;
+                const nextVi =
+                  h.corner === "min"
+                    ? {
+                        ...vi,
+                        xMin: round4(Math.min(targetWorld.x, vi.xMax - 0.1)),
+                        yMin: round4(Math.min(targetWorld.y, vi.yMax - 0.1)),
+                        zMin: round4(Math.min(targetWorld.z, vi.zMax - 0.1)),
+                      }
+                    : {
+                        ...vi,
+                        xMax: round4(Math.max(targetWorld.x, vi.xMin + 0.1)),
+                        yMax: round4(Math.max(targetWorld.y, vi.yMin + 0.1)),
+                        zMax: round4(Math.max(targetWorld.z, vi.zMin + 0.1)),
+                      };
+                setGizmoDragReadout(formatHandleDragReadout(h, targetWorld));
+                setPlot3dItems((prev) =>
+                  prev.map((it) =>
+                    it.id === h.itemId && it.kind === "parametricSurface"
+                      ? {
+                          ...it,
+                          integration: { ...integ, volumeIntegral: nextVi },
+                        }
+                      : it,
+                  ),
+                );
+              } else if (
+                (h.kind === "curveDiffPoint" ||
+                  h.kind === "curveIntegralBound") &&
+                targetItem.kind === "curve"
+              ) {
+                const ensured = ensureItemCalculusDefaults3D(targetItem);
+                const posFn = calc3d.curvePosFns.get(ensured.id);
+                if (posFn) {
+                  const proj = projectPointOntoCurve3D(
+                    targetWorld,
+                    posFn,
+                    ensured.tMin,
+                    ensured.tMax,
+                  );
+                  if (proj) {
+                    const tVal = round4(proj.t);
+                    setGizmoDragReadout(
+                      formatHandleDragReadout(
+                        h,
+                        proj.world,
+                        `t=${tVal.toFixed(3)}`,
+                      ),
+                    );
+                    if (h.kind === "curveDiffPoint") {
+                      const diff = ensured.diff!;
+                      setPlot3dItems((prev) =>
+                        prev.map((it) =>
+                          it.id === h.itemId && it.kind === "curve"
+                            ? {
+                                ...it,
+                                diff: {
+                                  ...diff,
+                                  points: diff.points.map((pt) =>
+                                    pt.id === h.pointId
+                                      ? { ...pt, t: tVal }
+                                      : pt,
+                                  ),
+                                },
+                              }
+                            : it,
+                        ),
+                      );
+                    } else {
+                      const integ = ensured.integration!;
+                      setPlot3dItems((prev) =>
+                        prev.map((it) =>
+                          it.id === h.itemId && it.kind === "curve"
+                            ? {
+                                ...it,
+                                integration: {
+                                  ...integ,
+                                  ...(h.bound === "a"
+                                    ? { tA: tVal }
+                                    : { tB: tVal }),
+                                },
+                              }
+                            : it,
+                        ),
+                      );
+                    }
+                  }
+                }
+              } else if (
+                h.kind === "vectorFieldDiffPoint" &&
+                targetItem.kind === "quiver"
+              ) {
+                const ensured = ensureItemCalculusDefaults3D(targetItem);
+                const diff = ensured.diff!;
+                const nextPos: Vec3 = {
+                  x: round4(targetWorld.x),
+                  y: round4(targetWorld.y),
+                  z: round4(targetWorld.z),
                 };
+                setGizmoDragReadout(formatHandleDragReadout(h, nextPos));
+                setPlot3dItems((prev) =>
+                  prev.map((it) =>
+                    it.id === h.itemId && it.kind === "quiver"
+                      ? {
+                          ...it,
+                          diff: {
+                            ...diff,
+                            points: diff.points.map((pt) =>
+                              pt.id === h.pointId
+                                ? { ...pt, position: nextPos }
+                                : pt,
+                            ),
+                          },
+                        }
+                      : it,
+                  ),
+                );
+              } else if (
+                h.kind === "vectorFieldLineVertex" &&
+                targetItem.kind === "quiver"
+              ) {
+                const ensured = ensureItemCalculusDefaults3D(targetItem);
+                const integ = ensured.integration!;
+                const nextPos: Vec3 = {
+                  x: round4(targetWorld.x),
+                  y: round4(targetWorld.y),
+                  z: round4(targetWorld.z),
+                };
+                setGizmoDragReadout(formatHandleDragReadout(h, nextPos));
+                setPlot3dItems((prev) =>
+                  prev.map((it) =>
+                    it.id === h.itemId && it.kind === "quiver"
+                      ? {
+                          ...it,
+                          integration: {
+                            ...integ,
+                            lineIntegral: {
+                              ...integ.lineIntegral,
+                              vertices: integ.lineIntegral.vertices.map(
+                                (vt, i) => (i === h.index ? nextPos : vt),
+                              ),
+                            },
+                          },
+                        }
+                      : it,
+                  ),
+                );
+              } else if (
+                h.kind === "vectorFieldLineBound" &&
+                targetItem.kind === "quiver"
+              ) {
+                const ensured = ensureItemCalculusDefaults3D(targetItem);
+                const integ = ensured.integration!;
+                const li = integ.lineIntegral;
+                const pts: Vec3[] = [];
+                if (li.mode === "polyline") {
+                  pts.push(...li.vertices);
+                } else {
+                  const pf = calc3d.vfLineParamFns.get(ensured.id);
+                  if (pf) {
+                    for (let i = 0; i <= 80; i++) {
+                      const t = li.tMin + (i / 80) * (li.tMax - li.tMin);
+                      const pt = { x: pf.fx(t), y: pf.fy(t), z: pf.fz(t) };
+                      if (
+                        Number.isFinite(pt.x) &&
+                        Number.isFinite(pt.y) &&
+                        Number.isFinite(pt.z)
+                      )
+                        pts.push(pt);
+                    }
+                  }
+                }
+                const proj = projectPointOntoPolyline3D(targetWorld, pts);
+                if (proj) {
+                  const f = round4(proj.fraction);
+                  setGizmoDragReadout(
+                    formatHandleDragReadout(h, proj.world, `s=${f.toFixed(3)}`),
+                  );
+                  setPlot3dItems((prev) =>
+                    prev.map((it) =>
+                      it.id === h.itemId && it.kind === "quiver"
+                        ? {
+                            ...it,
+                            integration: {
+                              ...integ,
+                              lineIntegral: {
+                                ...li,
+                                ...(h.bound === "a"
+                                  ? { boundA: f }
+                                  : { boundB: f }),
+                              },
+                            },
+                          }
+                        : it,
+                    ),
+                  );
+                }
+              } else if (
+                h.kind === "vectorFieldVolumeCorner" &&
+                targetItem.kind === "quiver"
+              ) {
+                const ensured = ensureItemCalculusDefaults3D(targetItem);
+                const integ = ensured.integration!;
+                const vi = integ.volumeIntegral;
+                const nextVi =
+                  h.corner === "min"
+                    ? {
+                        ...vi,
+                        xMin: round4(Math.min(targetWorld.x, vi.xMax - 0.1)),
+                        yMin: round4(Math.min(targetWorld.y, vi.yMax - 0.1)),
+                        zMin: round4(Math.min(targetWorld.z, vi.zMax - 0.1)),
+                      }
+                    : {
+                        ...vi,
+                        xMax: round4(Math.max(targetWorld.x, vi.xMin + 0.1)),
+                        yMax: round4(Math.max(targetWorld.y, vi.yMin + 0.1)),
+                        zMax: round4(Math.max(targetWorld.z, vi.zMin + 0.1)),
+                      };
+                setGizmoDragReadout(formatHandleDragReadout(h, targetWorld));
+                setPlot3dItems((prev) =>
+                  prev.map((it) =>
+                    it.id === h.itemId && it.kind === "quiver"
+                      ? {
+                          ...it,
+                          integration: { ...integ, volumeIntegral: nextVi },
+                        }
+                      : it,
+                  ),
+                );
               }
-            }
-            if (!hit) {
-              hit = intersectRayPlaneZ(ray.origin, ray.dir, d3.zPlane);
-            }
-            if (hit) {
-              const u = Math.max(
-                targetSurf.uMin,
-                Math.min(targetSurf.uMax, hit.x),
-              );
-              const v = Math.max(
-                targetSurf.vMin,
-                Math.min(targetSurf.vMax, hit.y),
-              );
-              setDiffConfig((prev) => ({
-                ...prev,
-                points: prev.points.map((pt) =>
-                  pt.id === d3.pointId ? { ...pt, u, v } : pt,
-                ),
-              }));
             }
           }
         } else if (d3.kind === "complexContourVertex") {
@@ -10661,6 +10539,34 @@ export default function Gpu2dPlotApp() {
           }
         }
         return;
+      }
+
+      // Hover highlight for active 3D transform gizmo (suppressed for curve-bound points)
+      if (
+        workspaceTab === "3d" &&
+        selectedHandle3d &&
+        !isCurveBoundHandle3D(selectedHandle3d) &&
+        activeGizmoOriginRef.current
+      ) {
+        const { viewProj } = getViewProjectionMatrix(
+          displayCamera3d,
+          canvasSize.width,
+          canvasSize.height,
+          false,
+          effectiveBounds3d,
+        );
+        const gz = activeGizmoOriginRef.current;
+        const hov = pickGizmoHandle(
+          pos,
+          gz.origin,
+          gz.scale,
+          viewProj,
+          canvasSize.width,
+          canvasSize.height,
+        );
+        setHoveredGizmoHandle3d((prev) => (prev === hov ? prev : hov));
+      } else if (hoveredGizmoHandle3d !== null) {
+        setHoveredGizmoHandle3d(null);
       }
 
       if (mode3d === "inspect") {
@@ -10898,6 +10804,8 @@ export default function Gpu2dPlotApp() {
       const d3 = drag3dRef.current;
       drag3dRef.current = null;
       setActiveInteraction3d(null);
+      setActiveGizmoHandle3d(null);
+      setGizmoDragReadout(null);
       pointerDownPosRef.current = null;
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -11049,6 +10957,7 @@ export default function Gpu2dPlotApp() {
               ]);
             }
           } else if (workspaceTab === "3d" && mode3d === "edit") {
+            // In edit mode, clicking empty surface adds a vertex to the selected object's active polyline path
             const ray = screenToRay3D(
               pos.x,
               pos.y,
@@ -11064,120 +10973,92 @@ export default function Gpu2dPlotApp() {
             );
             const planeHit =
               hit?.world ?? intersectRayPlaneZ(ray.origin, ray.dir, 0);
-            if (planeHit) {
-              if (lineIntConfig.enabled && lineIntConfig.mode === "polyline") {
-                setLineIntConfig((prev) => ({
-                  ...prev,
-                  vertices: [...prev.vertices, planeHit],
-                }));
-              } else if (diffConfig.enabled) {
-                if (hit?.params && "u" in hit.params) {
-                  const hitSurf = plot3dItems.find(
-                    (
-                      it,
-                    ): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
-                      it.id === hit.plotId &&
-                      (it.kind === "surface" ||
-                        it.kind === "parametricSurface"),
-                  );
-                  if (hitSurf) {
-                    const u = Math.max(
-                      hitSurf.uMin,
-                      Math.min(hitSurf.uMax, hit.params.u),
-                    );
-                    const v = Math.max(
-                      hitSurf.vMin,
-                      Math.min(hitSurf.vMax, hit.params.v),
-                    );
-                    if (e.shiftKey && diffConfig.selectedPointId) {
-                      const selPt = diffConfig.points.find(
-                        (p) =>
-                          p.id === diffConfig.selectedPointId &&
-                          p.surfaceId === hitSurf.id,
-                      );
-                      if (selPt) {
-                        setDiffConfig((prev) => ({
-                          ...prev,
-                          points: prev.points.map((pt) =>
-                            pt.id === selPt.id ? { ...pt, u, v } : pt,
-                          ),
-                        }));
-                      } else {
-                        const newId = nextId("dp", idCounterRef);
-                        setDiffConfig((prev) => {
-                          const num = nextDiffPointNumber(prev.points);
-                          const color =
-                            DIFF_POINT_COLORS[
-                              (num - 1) % DIFF_POINT_COLORS.length
-                            ];
-                          return {
-                            ...prev,
-                            selectedPointId: newId,
-                            points: [
-                              ...prev.points,
-                              {
-                                id: newId,
-                                label: diffPointLabel(num),
-                                color,
-                                visible: true,
-                                surfaceId: hitSurf.id,
-                                u,
-                                v,
-                                showTangentPlane: true,
-                                showNormal: true,
-                                showGradient: true,
-                                showDirectional: true,
-                                dirAngleDeg: 0,
-                                planeSize: 0.95,
-                                vectorScale: 1.0,
-                              },
+            if (planeHit && selectedPlot3dId) {
+              setPlot3dItems((prev) =>
+                prev.map((raw) => {
+                  if (raw.id !== selectedPlot3dId) return raw;
+                  if (raw.kind === "surface") {
+                    const it = ensureItemCalculusDefaults3D(raw);
+                    const integ = it.integration!;
+                    if (
+                      integ.lineIntegral.enabled &&
+                      integ.lineIntegral.mode === "polyline"
+                    ) {
+                      return {
+                        ...it,
+                        integration: {
+                          ...integ,
+                          lineIntegral: {
+                            ...integ.lineIntegral,
+                            vertices: [
+                              ...integ.lineIntegral.vertices,
+                              { x: planeHit.x, y: planeHit.y },
                             ],
-                          };
-                        });
-                      }
-                    } else {
-                      const newId = nextId("dp", idCounterRef);
-                      setDiffConfig((prev) => {
-                        const num = nextDiffPointNumber(prev.points);
-                        const color =
-                          DIFF_POINT_COLORS[
-                            (num - 1) % DIFF_POINT_COLORS.length
-                          ];
-                        return {
-                          ...prev,
-                          selectedPointId: newId,
-                          points: [
-                            ...prev.points,
-                            {
-                              id: newId,
-                              label: diffPointLabel(num),
-                              color,
-                              visible: true,
-                              surfaceId: hitSurf.id,
-                              u,
-                              v,
-                              showTangentPlane: true,
-                              showNormal: true,
-                              showGradient: true,
-                              showDirectional: true,
-                              dirAngleDeg: 0,
-                              planeSize: 0.95,
-                              vectorScale: 1.0,
-                            },
-                          ],
-                        };
-                      });
+                          },
+                        },
+                      };
+                    }
+                    if (
+                      integ.doubleIntegral.enabled &&
+                      integ.doubleIntegral.domainMode === "polygon"
+                    ) {
+                      return {
+                        ...it,
+                        integration: {
+                          ...integ,
+                          doubleIntegral: {
+                            ...integ.doubleIntegral,
+                            polygon: [
+                              ...integ.doubleIntegral.polygon,
+                              { x: planeHit.x, y: planeHit.y },
+                            ],
+                          },
+                        },
+                      };
+                    }
+                    if (
+                      integ.surfaceIntegral.enabled &&
+                      integ.surfaceIntegral.domainMode === "polygon"
+                    ) {
+                      return {
+                        ...it,
+                        integration: {
+                          ...integ,
+                          surfaceIntegral: {
+                            ...integ.surfaceIntegral,
+                            polygon: [
+                              ...integ.surfaceIntegral.polygon,
+                              { x: planeHit.x, y: planeHit.y },
+                            ],
+                          },
+                        },
+                      };
+                    }
+                  } else if (raw.kind === "quiver") {
+                    const it = ensureItemCalculusDefaults3D(raw);
+                    const integ = it.integration!;
+                    if (
+                      integ.lineIntegral.enabled &&
+                      integ.lineIntegral.mode === "polyline"
+                    ) {
+                      return {
+                        ...it,
+                        integration: {
+                          ...integ,
+                          lineIntegral: {
+                            ...integ.lineIntegral,
+                            vertices: [
+                              ...integ.lineIntegral.vertices,
+                              planeHit,
+                            ],
+                          },
+                        },
+                      };
                     }
                   }
-                }
-              } else {
-                setLineIntConfig((prev) => ({
-                  ...prev,
-                  enabled: true,
-                  mode: "polyline",
-                  vertices: [...prev.vertices, planeHit],
-                }));
-              }
+                  return raw;
+                }),
+              );
             }
           }
         }
@@ -13024,17 +12905,9 @@ export default function Gpu2dPlotApp() {
               expandedIds={expandedIds}
               onToggleExpanded={toggleExpanded}
               itemErrors={compiled3d.errors}
-              diffConfig={diffConfig}
-              diffPointResults={calc3d.diffPointResults}
-              gradientFieldMaxMag={calc3d.gradientField.maxMag}
-              criticalPoints={calc3d.criticalPoints}
-              lineIntConfig={lineIntConfig}
-              lineIntResult={calc3d.lineIntResult}
-              surfIntConfig={surfIntConfig}
-              surfIntResult={calc3d.surfIntResult}
-              vecCalcConfig={vecCalcConfig}
-              fluxResult={calc3d.fluxResult}
-              divergenceProbe={calc3d.divergenceProbe}
+              calcResults={calc3d.results}
+              selectedHandle={selectedHandle3d}
+              onSelectHandle={setSelectedHandle3d}
               pins={pins3d}
               onChangeDomainMode={setDomainMode3d}
               onUpdateBounds={(patch) =>
@@ -13185,16 +13058,14 @@ export default function Gpu2dPlotApp() {
                       visible: true,
                     };
                   }
-                  return [...prev, item];
+                  return [...prev, ensureItemCalculusDefaults3D(item)];
                 });
                 setSelectedPlot3dId(id);
-                if (kind !== "surface") {
-                  setExpandedIds((prev) => {
-                    const next = new Set(prev);
-                    next.add(id);
-                    return next;
-                  });
-                }
+                setExpandedIds((prev) => {
+                  const next = new Set(prev);
+                  next.add(id);
+                  return next;
+                });
               }}
               onUpdateItem={(id, patch) =>
                 setPlot3dItems((prev) =>
@@ -13206,168 +13077,11 @@ export default function Gpu2dPlotApp() {
               onRemoveItem={(id) => {
                 setPlot3dItems((prev) => prev.filter((it) => it.id !== id));
                 if (selectedPlot3dId === id) setSelectedPlot3dId(null);
-                setDiffConfig((prev) => {
-                  const remaining = prev.points.filter(
-                    (pt) => pt.surfaceId !== id,
-                  );
-                  const nextSelected =
-                    prev.selectedPointId &&
-                    remaining.some((pt) => pt.id === prev.selectedPointId)
-                      ? prev.selectedPointId
-                      : (remaining[0]?.id ?? null);
-                  const nextTarget =
-                    prev.targetSurfaceId === id ? null : prev.targetSurfaceId;
-                  if (
-                    remaining.length === prev.points.length &&
-                    nextSelected === prev.selectedPointId &&
-                    nextTarget === prev.targetSurfaceId
-                  ) {
-                    return prev;
-                  }
-                  return {
-                    ...prev,
-                    points: remaining,
-                    selectedPointId: nextSelected,
-                    targetSurfaceId: nextTarget,
-                  };
-                });
+                setSelectedHandle3d((prev) =>
+                  prev && prev.itemId === id ? null : prev,
+                );
               }}
               onMoveItem={movePlot3dItem}
-              onUpdateDiffConfig={(patch) =>
-                setDiffConfig((prev) => ({ ...prev, ...patch }))
-              }
-              onAddDiffPoint={(surfaceId, u, v) => {
-                const surf = plot3dItems.find(
-                  (it): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
-                    it.id === surfaceId &&
-                    (it.kind === "surface" || it.kind === "parametricSurface"),
-                );
-                if (!surf) return;
-                const newId = nextId("dp", idCounterRef);
-                setDiffConfig((prev) => {
-                  const num = nextDiffPointNumber(prev.points);
-                  const offset = (((num - 1) % 5) - 2) * 0.12;
-                  const defaultU =
-                    u !== undefined
-                      ? Math.max(surf.uMin, Math.min(surf.uMax, u))
-                      : Math.max(
-                          surf.uMin,
-                          Math.min(
-                            surf.uMax,
-                            (surf.uMin + surf.uMax) / 2 +
-                              offset * (surf.uMax - surf.uMin),
-                          ),
-                        );
-                  const defaultV =
-                    v !== undefined
-                      ? Math.max(surf.vMin, Math.min(surf.vMax, v))
-                      : Math.max(
-                          surf.vMin,
-                          Math.min(
-                            surf.vMax,
-                            (surf.vMin + surf.vMax) / 2 +
-                              offset * (surf.vMax - surf.vMin),
-                          ),
-                        );
-                  const color =
-                    DIFF_POINT_COLORS[(num - 1) % DIFF_POINT_COLORS.length];
-                  return {
-                    ...prev,
-                    selectedPointId: newId,
-                    points: [
-                      ...prev.points,
-                      {
-                        id: newId,
-                        label: diffPointLabel(num),
-                        color,
-                        visible: true,
-                        surfaceId,
-                        u: defaultU,
-                        v: defaultV,
-                        showTangentPlane: true,
-                        showNormal: true,
-                        showGradient: true,
-                        showDirectional: true,
-                        dirAngleDeg: 0,
-                        planeSize: 0.95,
-                        vectorScale: 1.0,
-                      },
-                    ],
-                  };
-                });
-              }}
-              onUpdateDiffPoint={(id, patch) =>
-                setDiffConfig((prev) => ({
-                  ...prev,
-                  points: prev.points.map((pt) =>
-                    pt.id === id ? { ...pt, ...patch } : pt,
-                  ),
-                }))
-              }
-              onRemoveDiffPoint={(id) =>
-                setDiffConfig((prev) => {
-                  const remaining = prev.points.filter((pt) => pt.id !== id);
-                  return {
-                    ...prev,
-                    points: remaining,
-                    selectedPointId:
-                      prev.selectedPointId === id
-                        ? (remaining[0]?.id ?? null)
-                        : prev.selectedPointId,
-                  };
-                })
-              }
-              onSelectDiffPoint={(selectedPointId) =>
-                setDiffConfig((prev) => ({ ...prev, selectedPointId }))
-              }
-              onUpdateGradientField={(patch) =>
-                setDiffConfig((prev) => ({
-                  ...prev,
-                  gradientField: { ...prev.gradientField, ...patch },
-                }))
-              }
-              onUpdateLineIntConfig={(patch) =>
-                setLineIntConfig((prev) => ({ ...prev, ...patch }))
-              }
-              onAddLineVertex={() =>
-                setLineIntConfig((prev) => {
-                  const last = prev.vertices[prev.vertices.length - 1] ?? {
-                    x: 0,
-                    y: 0,
-                    z: 0,
-                  };
-                  return {
-                    ...prev,
-                    vertices: [
-                      ...prev.vertices,
-                      { x: last.x + 0.6, y: last.y + 0.4, z: last.z },
-                    ],
-                  };
-                })
-              }
-              onRemoveLineVertex={(idx) =>
-                setLineIntConfig((prev) => ({
-                  ...prev,
-                  vertices:
-                    prev.vertices.length > 2
-                      ? prev.vertices.filter((_, i) => i !== idx)
-                      : prev.vertices,
-                }))
-              }
-              onUpdateLineVertex={(idx, axis, val) =>
-                setLineIntConfig((prev) => ({
-                  ...prev,
-                  vertices: prev.vertices.map((v, i) =>
-                    i === idx ? { ...v, [axis]: val } : v,
-                  ),
-                }))
-              }
-              onUpdateSurfIntConfig={(patch) =>
-                setSurfIntConfig((prev) => ({ ...prev, ...patch }))
-              }
-              onUpdateVecCalcConfig={(patch) =>
-                setVecCalcConfig((prev) => ({ ...prev, ...patch }))
-              }
               onRemovePin={(id) =>
                 setPins3d((prev) => prev.filter((p) => p.id !== id))
               }
@@ -14324,6 +14038,13 @@ export default function Gpu2dPlotApp() {
                   </div>
                 </div>
               )}
+
+            {/* 3D Live Gizmo Drag Readout HUD */}
+            {workspaceTab === "3d" && gizmoDragReadout && (
+              <div className="pointer-events-none absolute top-2.5 left-2.5 bg-primary/90 backdrop-blur-sm border border-secondary/40 px-2.5 py-1 text-[11px] font-mono tabular-nums text-text">
+                {gizmoDragReadout}
+              </div>
+            )}
 
             {/* 3D Live Ray-Pick Readout HUD */}
             {is3DViewport && hoverHit3d && (

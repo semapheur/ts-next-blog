@@ -100,6 +100,8 @@ export interface ExplicitSurface3DItem {
   surfaceContours: SurfaceContourConfig;
   projectedContours: ProjectedContourConfig;
   visible: boolean;
+  diff?: SurfaceDiffConfig3D;
+  integration?: ExplicitSurfaceIntegrationConfig3D;
 }
 
 export interface ParametricSurface3DItem {
@@ -125,6 +127,8 @@ export interface ParametricSurface3DItem {
   projectedContours: ProjectedContourConfig;
   flipNormal: boolean;
   visible: boolean;
+  diff?: ParametricSurfaceDiffConfig3D;
+  integration?: ParametricSurfaceIntegrationConfig3D;
 }
 
 export interface ParametricCurve3DItem {
@@ -140,6 +144,8 @@ export interface ParametricCurve3DItem {
   color: string;
   lineWidth: number;
   visible: boolean;
+  diff?: CurveDiffConfig3D;
+  integration?: CurveIntegralConfig3D;
 }
 
 export interface VectorField3DItem {
@@ -157,6 +163,8 @@ export interface VectorField3DItem {
   reverseColormap?: boolean;
   color: string;
   visible: boolean;
+  diff?: VectorFieldDiffConfig3D;
+  integration?: VectorFieldIntegrationConfig3D;
 }
 
 export type Plot3DItem =
@@ -638,3 +646,890 @@ export const PLOT3D_PRESETS = {
     },
   ],
 };
+
+// ============================================================================
+// Per-Object 3D Calculus & Unified Transform Gizmo Types
+// ============================================================================
+
+export type QuadratureTolerancePreset = "fast" | "balanced" | "high";
+
+export type PlanarDomainMode = "rectangle" | "polygon" | "parametric";
+
+export type VolumeDomainMode = "box" | "parametric";
+
+export type VectorVolumeQuantity = "divergence" | "magnitude" | "custom";
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export type GizmoAxisHandle = "x" | "y" | "z" | "xy" | "xz" | "yz" | "free";
+
+export type SelectedHandle3D =
+  | { kind: "surfaceDiffPoint"; itemId: string; pointId: string }
+  | { kind: "surfaceLineVertex"; itemId: string; index: number }
+  | { kind: "surfaceLineBound"; itemId: string; bound: "a" | "b" }
+  | { kind: "surfaceDoublePolyVertex"; itemId: string; index: number }
+  | { kind: "surfaceScalarPolyVertex"; itemId: string; index: number }
+  | { kind: "paramSurfaceDiffPoint"; itemId: string; pointId: string }
+  | { kind: "paramSurfaceVolumeCorner"; itemId: string; corner: "min" | "max" }
+  | { kind: "curveDiffPoint"; itemId: string; pointId: string }
+  | { kind: "curveIntegralBound"; itemId: string; bound: "a" | "b" }
+  | { kind: "vectorFieldDiffPoint"; itemId: string; pointId: string }
+  | { kind: "vectorFieldLineVertex"; itemId: string; index: number }
+  | { kind: "vectorFieldLineBound"; itemId: string; bound: "a" | "b" }
+  | { kind: "vectorFieldVolumeCorner"; itemId: string; corner: "min" | "max" };
+
+export const CALC_POINT_COLORS_3D = [
+  "#f97316",
+  "#10b981",
+  "#06b6d4",
+  "#ec4899",
+  "#8b5cf6",
+  "#eab308",
+  "#ef4444",
+] as const;
+
+export interface SurfaceDiffConfig3D {
+  enabled: boolean;
+  points: DiffPoint3D[];
+  gradientField: GradientFieldConfig3D;
+  detectCriticalPoints: boolean;
+  criticalGridSize: number;
+}
+
+export interface ParametricSurfaceDiffConfig3D {
+  enabled: boolean;
+  points: DiffPoint3D[];
+}
+
+export interface SurfaceLineIntegralConfig3D {
+  enabled: boolean;
+  mode: "polyline" | "parametric";
+  integrandExpr: string;
+  /** Vertices in the xy-plane (z ignored for planar path, used for surface projection). */
+  vertices: Point2D[];
+  xExpr: string;
+  yExpr: string;
+  tMin: number;
+  tMax: number;
+  /** Normalized start/end bounds [0, 1] along the active path (polyline fraction or t fraction). */
+  boundA: number;
+  boundB: number;
+  showPath: boolean;
+  showProjection: boolean;
+  tolerance: QuadratureTolerancePreset;
+}
+
+export interface SurfaceDoubleIntegralConfig3D {
+  enabled: boolean;
+  integrandExpr: string;
+  domainMode: PlanarDomainMode;
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  polygon: Point2D[];
+  /** Parametric boundary in (u, v) where u ∈ [paramUMin, paramUMax] and r(u) or y(u) bounds. */
+  paramUMin: number;
+  paramUMax: number;
+  paramYMinExpr: string;
+  paramYMaxExpr: string;
+  showDomain: boolean;
+  showVolumeUnderSurface: boolean;
+  tolerance: QuadratureTolerancePreset;
+}
+
+export interface SurfaceScalarIntegralConfig3D {
+  enabled: boolean;
+  integrandExpr: string;
+  domainMode: PlanarDomainMode;
+  uMin: number;
+  uMax: number;
+  vMin: number;
+  vMax: number;
+  polygon: Point2D[];
+  paramUMin: number;
+  paramUMax: number;
+  paramVMinExpr: string;
+  paramVMaxExpr: string;
+  showRegionOverlay: boolean;
+  tolerance: QuadratureTolerancePreset;
+}
+
+export interface ParametricSurfaceVolumeIntegralConfig3D {
+  enabled: boolean;
+  integrandExpr: string;
+  domainMode: VolumeDomainMode;
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  zMin: number;
+  zMax: number;
+  /** Parametric sphere/cylinder preset bounds for enclosed 3D regions. */
+  paramShape: "cylinder" | "sphere";
+  paramRadius: number;
+  paramZMin: number;
+  paramZMax: number;
+  showDomain: boolean;
+  tolerance: QuadratureTolerancePreset;
+}
+
+export interface ExplicitSurfaceIntegrationConfig3D {
+  lineIntegral: SurfaceLineIntegralConfig3D;
+  doubleIntegral: SurfaceDoubleIntegralConfig3D;
+  surfaceIntegral: SurfaceScalarIntegralConfig3D;
+}
+
+export interface ParametricSurfaceIntegrationConfig3D {
+  surfaceIntegral: SurfaceScalarIntegralConfig3D;
+  volumeIntegral: ParametricSurfaceVolumeIntegralConfig3D;
+}
+
+export interface CurveDiffPoint3D {
+  id: string;
+  label: string;
+  color: string;
+  visible: boolean;
+  t: number;
+  showVelocity: boolean;
+  showAcceleration: boolean;
+  showNormal: boolean;
+  showBinormal: boolean;
+  vectorScale: number;
+}
+
+export interface CurveDiffConfig3D {
+  enabled: boolean;
+  points: CurveDiffPoint3D[];
+}
+
+export interface CurveIntegralConfig3D {
+  enabled: boolean;
+  tA: number;
+  tB: number;
+  showArcLength: boolean;
+  showCurvatureIntegral: boolean;
+  showTorsionIntegral: boolean;
+  highlightSegment: boolean;
+  tolerance: QuadratureTolerancePreset;
+}
+
+export interface CurveDiffPointResult3D {
+  pointId: string;
+  valid: boolean;
+  t: number;
+  world: Vec3 | null;
+  velocity: Vec3 | null;
+  acceleration: Vec3 | null;
+  jerk: Vec3 | null;
+  speed: number;
+  unitTangent: Vec3 | null;
+  unitNormal: Vec3 | null;
+  unitBinormal: Vec3 | null;
+  curvature: number | null;
+  torsion: number | null;
+  note: string | null;
+}
+
+export interface CurveIntegralsResult3D {
+  arcLength: IntegralResult3D;
+  curvatureIntegral: IntegralResult3D;
+  torsionIntegral: IntegralResult3D;
+}
+
+export interface VectorFieldDiffPoint3D {
+  id: string;
+  label: string;
+  color: string;
+  visible: boolean;
+  position: Vec3;
+  showField: boolean;
+  showCurl: boolean;
+  showDivergence: boolean;
+  vectorScale: number;
+}
+
+export interface VectorFieldDiffConfig3D {
+  enabled: boolean;
+  points: VectorFieldDiffPoint3D[];
+  showDivergenceHeatmap: boolean;
+  showDivSlices: boolean;
+  showDivPoints: boolean;
+  divSliceX: number;
+  divSliceY: number;
+  divSliceZ: number;
+  divResolution: number;
+  divOpacity: number;
+  showCurlField: boolean;
+  curlDensity: number;
+  curlScale: number;
+  curlColorByMagnitude: boolean;
+  curlColormap: SurfaceColormap3D;
+}
+
+export interface VectorFieldDiffPointResult3D {
+  pointId: string;
+  valid: boolean;
+  world: Vec3;
+  field: Vec3 | null;
+  curl: Vec3 | null;
+  curlNorm: number;
+  divergence: number | null;
+  divPartials: { dPdx: number; dQdy: number; dRdz: number } | null;
+  note: string | null;
+}
+
+export interface CurlFieldSample3D {
+  world: Vec3;
+  curl: Vec3;
+  magnitude: number;
+}
+
+export interface DivergenceVolumeSample3D {
+  world: Vec3;
+  value: number;
+}
+
+export interface DivergenceVolumeData3D {
+  sliceXY: {
+    z: number;
+    xMin: number;
+    xMax: number;
+    yMin: number;
+    yMax: number;
+    res: number;
+    values: Float32Array;
+  };
+  sliceXZ: {
+    y: number;
+    xMin: number;
+    xMax: number;
+    zMin: number;
+    zMax: number;
+    res: number;
+    values: Float32Array;
+  };
+  sliceYZ: {
+    x: number;
+    yMin: number;
+    yMax: number;
+    zMin: number;
+    zMax: number;
+    res: number;
+    values: Float32Array;
+  };
+  points: DivergenceVolumeSample3D[];
+  maxAbsDiv: number;
+}
+
+export interface VectorFieldLineIntegralConfig3D {
+  enabled: boolean;
+  mode: "polyline" | "parametric";
+  vertices: Vec3[];
+  xExpr: string;
+  yExpr: string;
+  zExpr: string;
+  tMin: number;
+  tMax: number;
+  boundA: number;
+  boundB: number;
+  showPath: boolean;
+  tolerance: QuadratureTolerancePreset;
+}
+
+export interface VectorFieldFluxConfig3D {
+  enabled: boolean;
+  surfaceSource: "custom" | "linked";
+  linkedSurfaceId: string | null;
+  xExpr: string;
+  yExpr: string;
+  zExpr: string;
+  uMin: number;
+  uMax: number;
+  vMin: number;
+  vMax: number;
+  showNormals: boolean;
+  normalDensity: number;
+  flipOrientation: boolean;
+  tolerance: QuadratureTolerancePreset;
+}
+
+export interface VectorFieldVolumeIntegralConfig3D {
+  enabled: boolean;
+  quantity: VectorVolumeQuantity;
+  integrandExpr: string;
+  domainMode: VolumeDomainMode;
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+  zMin: number;
+  zMax: number;
+  paramShape: "cylinder" | "sphere";
+  paramRadius: number;
+  paramZMin: number;
+  paramZMax: number;
+  showDomain: boolean;
+  tolerance: QuadratureTolerancePreset;
+}
+
+export interface VectorFieldIntegrationConfig3D {
+  lineIntegral: VectorFieldLineIntegralConfig3D;
+  fluxIntegral: VectorFieldFluxConfig3D;
+  volumeIntegral: VectorFieldVolumeIntegralConfig3D;
+}
+
+export function makeDefaultSurfaceDiffConfig(
+  surfaceId: string,
+): SurfaceDiffConfig3D {
+  return {
+    enabled: false,
+    points: [
+      {
+        id: `${surfaceId}-dp-1`,
+        label: "P₁",
+        color: CALC_POINT_COLORS_3D[0],
+        visible: true,
+        surfaceId,
+        u: 0.8,
+        v: 0.6,
+        showTangentPlane: true,
+        showNormal: true,
+        showGradient: true,
+        showDirectional: true,
+        dirAngleDeg: 30,
+        planeSize: 0.9,
+        vectorScale: 1.0,
+      },
+    ],
+    gradientField: { ...DEFAULT_GRADIENT_FIELD_CONFIG },
+    detectCriticalPoints: true,
+    criticalGridSize: 16,
+  };
+}
+
+export function makeDefaultParamSurfaceDiffConfig(
+  surface: ParametricSurface3DItem,
+): ParametricSurfaceDiffConfig3D {
+  const uMid = 0.5 * (surface.uMin + surface.uMax);
+  const vMid = 0.5 * (surface.vMin + surface.vMax);
+  return {
+    enabled: false,
+    points: [
+      {
+        id: `${surface.id}-dp-1`,
+        label: "P₁",
+        color: CALC_POINT_COLORS_3D[0],
+        visible: true,
+        surfaceId: surface.id,
+        u: uMid,
+        v: vMid,
+        showTangentPlane: true,
+        showNormal: true,
+        showGradient: true,
+        showDirectional: true,
+        dirAngleDeg: 35,
+        planeSize: 0.85,
+        vectorScale: 1.0,
+      },
+    ],
+  };
+}
+
+export function makeDefaultExplicitSurfaceIntegration(
+  surface: ExplicitSurface3DItem,
+): ExplicitSurfaceIntegrationConfig3D {
+  const uMid = 0.5 * (surface.uMin + surface.uMax);
+  const vMid = 0.5 * (surface.vMin + surface.vMax);
+  const uSpan = Math.max(0.5, surface.uMax - surface.uMin);
+  const vSpan = Math.max(0.5, surface.vMax - surface.vMin);
+  const hx = Math.min(1.5, uSpan * 0.25);
+  const hy = Math.min(1.5, vSpan * 0.25);
+  return {
+    lineIntegral: {
+      enabled: false,
+      mode: "polyline",
+      integrandExpr: "1",
+      vertices: [
+        { x: uMid - hx, y: vMid - hy },
+        { x: uMid, y: vMid + 0.35 * hy },
+        { x: uMid + hx, y: vMid + hy },
+      ],
+      xExpr: "1.5 * cos(t)",
+      yExpr: "1.5 * sin(t)",
+      tMin: 0,
+      tMax: Math.PI * 2,
+      boundA: 0,
+      boundB: 1,
+      showPath: true,
+      showProjection: true,
+      tolerance: "balanced",
+    },
+    doubleIntegral: {
+      enabled: false,
+      integrandExpr: "z",
+      domainMode: "rectangle",
+      xMin: uMid - hx,
+      xMax: uMid + hx,
+      yMin: vMid - hy,
+      yMax: vMid + hy,
+      polygon: [
+        { x: uMid - hx, y: vMid - hy },
+        { x: uMid + hx, y: vMid - hy * 0.6 },
+        { x: uMid + hx * 0.7, y: vMid + hy },
+        { x: uMid - hx * 0.9, y: vMid + hy * 0.8 },
+      ],
+      paramUMin: -1.5,
+      paramUMax: 1.5,
+      paramYMinExpr: "-sqrt(max(0, 2.25 - u^2))",
+      paramYMaxExpr: "sqrt(max(0, 2.25 - u^2))",
+      showDomain: true,
+      showVolumeUnderSurface: true,
+      tolerance: "balanced",
+    },
+    surfaceIntegral: {
+      enabled: false,
+      integrandExpr: "1",
+      domainMode: "rectangle",
+      uMin: uMid - hx,
+      uMax: uMid + hx,
+      vMin: vMid - hy,
+      vMax: vMid + hy,
+      polygon: [
+        { x: uMid - hx, y: vMid - hy },
+        { x: uMid + hx, y: vMid - hy * 0.7 },
+        { x: uMid + hx * 0.6, y: vMid + hy },
+        { x: uMid - hx * 0.8, y: vMid + hy * 0.9 },
+      ],
+      paramUMin: -1.5,
+      paramUMax: 1.5,
+      paramVMinExpr: "-sqrt(max(0, 2.25 - u^2))",
+      paramVMaxExpr: "sqrt(max(0, 2.25 - u^2))",
+      showRegionOverlay: true,
+      tolerance: "balanced",
+    },
+  };
+}
+
+export function makeDefaultParamSurfaceIntegration(
+  surface: ParametricSurface3DItem,
+): ParametricSurfaceIntegrationConfig3D {
+  const uSpan = Math.max(1e-3, surface.uMax - surface.uMin);
+  const vSpan = Math.max(1e-3, surface.vMax - surface.vMin);
+  const uA = surface.uMin + 0.15 * uSpan;
+  const uB = surface.uMax - 0.15 * uSpan;
+  const vA = surface.vMin + 0.15 * vSpan;
+  const vB = surface.vMax - 0.15 * vSpan;
+  return {
+    surfaceIntegral: {
+      enabled: false,
+      integrandExpr: "1",
+      domainMode: "rectangle",
+      uMin: uA,
+      uMax: uB,
+      vMin: vA,
+      vMax: vB,
+      polygon: [
+        { x: uA, y: vA },
+        { x: uB, y: vA },
+        { x: uB, y: vB },
+        { x: uA, y: vB },
+      ],
+      paramUMin: uA,
+      paramUMax: uB,
+      paramVMinExpr: `${vA.toFixed(3)}`,
+      paramVMaxExpr: `${vB.toFixed(3)}`,
+      showRegionOverlay: true,
+      tolerance: "balanced",
+    },
+    volumeIntegral: {
+      enabled: false,
+      integrandExpr: "1",
+      domainMode: "box",
+      xMin: -1.5,
+      xMax: 1.5,
+      yMin: -1.5,
+      yMax: 1.5,
+      zMin: -1.0,
+      zMax: 1.0,
+      paramShape: "sphere",
+      paramRadius: 1.5,
+      paramZMin: -1.5,
+      paramZMax: 1.5,
+      showDomain: true,
+      tolerance: "balanced",
+    },
+  };
+}
+
+export function makeDefaultCurveDiffConfig(
+  curve: ParametricCurve3DItem,
+): CurveDiffConfig3D {
+  const tMid = 0.5 * (curve.tMin + curve.tMax);
+  return {
+    enabled: false,
+    points: [
+      {
+        id: `${curve.id}-cdp-1`,
+        label: "C₁",
+        color: CALC_POINT_COLORS_3D[0],
+        visible: true,
+        t: tMid,
+        showVelocity: true,
+        showAcceleration: true,
+        showNormal: true,
+        showBinormal: false,
+        vectorScale: 0.7,
+      },
+    ],
+  };
+}
+
+export function makeDefaultCurveIntegralConfig(
+  curve: ParametricCurve3DItem,
+): CurveIntegralConfig3D {
+  const span = Math.max(1e-3, curve.tMax - curve.tMin);
+  return {
+    enabled: false,
+    tA: curve.tMin + 0.15 * span,
+    tB: curve.tMax - 0.15 * span,
+    showArcLength: true,
+    showCurvatureIntegral: true,
+    showTorsionIntegral: true,
+    highlightSegment: true,
+    tolerance: "balanced",
+  };
+}
+
+export function makeDefaultVectorFieldDiffConfig(
+  fieldId: string,
+): VectorFieldDiffConfig3D {
+  return {
+    enabled: false,
+    points: [
+      {
+        id: `${fieldId}-vdp-1`,
+        label: "F₁",
+        color: CALC_POINT_COLORS_3D[0],
+        visible: true,
+        position: { x: 0.8, y: 0.8, z: 0.4 },
+        showField: true,
+        showCurl: true,
+        showDivergence: true,
+        vectorScale: 0.85,
+      },
+    ],
+    showDivergenceHeatmap: false,
+    showDivSlices: true,
+    showDivPoints: true,
+    divSliceX: 0,
+    divSliceY: 0,
+    divSliceZ: 0,
+    divResolution: 14,
+    divOpacity: 0.36,
+    showCurlField: false,
+    curlDensity: 4,
+    curlScale: 0.75,
+    curlColorByMagnitude: true,
+    curlColormap: "plasma",
+  };
+}
+
+export function makeDefaultVectorFieldIntegrationConfig(): VectorFieldIntegrationConfig3D {
+  return {
+    lineIntegral: {
+      enabled: false,
+      mode: "polyline",
+      vertices: [
+        { x: -1.8, y: -1.2, z: 0.0 },
+        { x: 0.0, y: 0.6, z: 0.8 },
+        { x: 1.8, y: 1.2, z: -0.2 },
+      ],
+      xExpr: "1.8 * cos(t)",
+      yExpr: "1.8 * sin(t)",
+      zExpr: "0.25 * t",
+      tMin: 0,
+      tMax: Math.PI * 2,
+      boundA: 0,
+      boundB: 1,
+      showPath: true,
+      tolerance: "balanced",
+    },
+    fluxIntegral: {
+      enabled: false,
+      surfaceSource: "custom",
+      linkedSurfaceId: null,
+      xExpr: "u",
+      yExpr: "v",
+      zExpr: "0.25 * (u^2 - v^2)",
+      uMin: -1.8,
+      uMax: 1.8,
+      vMin: -1.8,
+      vMax: 1.8,
+      showNormals: true,
+      normalDensity: 5,
+      flipOrientation: false,
+      tolerance: "balanced",
+    },
+    volumeIntegral: {
+      enabled: false,
+      quantity: "divergence",
+      integrandExpr: "1",
+      domainMode: "box",
+      xMin: -1.5,
+      xMax: 1.5,
+      yMin: -1.5,
+      yMax: 1.5,
+      zMin: -1.0,
+      zMax: 1.0,
+      paramShape: "sphere",
+      paramRadius: 1.5,
+      paramZMin: -1.5,
+      paramZMax: 1.5,
+      showDomain: true,
+      tolerance: "balanced",
+    },
+  };
+}
+
+export function ensureItemCalculusDefaults3D<T extends Plot3DItem>(item: T): T {
+  if (item.kind === "surface") {
+    return {
+      ...item,
+      diff: item.diff ?? makeDefaultSurfaceDiffConfig(item.id),
+      integration:
+        item.integration ?? makeDefaultExplicitSurfaceIntegration(item),
+    };
+  }
+  if (item.kind === "parametricSurface") {
+    return {
+      ...item,
+      diff: item.diff ?? makeDefaultParamSurfaceDiffConfig(item),
+      integration: item.integration ?? makeDefaultParamSurfaceIntegration(item),
+    };
+  }
+  if (item.kind === "curve") {
+    return {
+      ...item,
+      diff: item.diff ?? makeDefaultCurveDiffConfig(item),
+      integration: item.integration ?? makeDefaultCurveIntegralConfig(item),
+    };
+  }
+  return {
+    ...item,
+    diff: item.diff ?? makeDefaultVectorFieldDiffConfig(item.id),
+    integration: item.integration ?? makeDefaultVectorFieldIntegrationConfig(),
+  };
+}
+
+export interface LegacyCalculus3DState {
+  diffConfig?: Partial<DifferentialAnalysisConfig>;
+  lineIntConfig?: Partial<LineIntegralConfig>;
+  surfIntConfig?: Partial<SurfaceIntegralConfig>;
+  vecCalcConfig?: Partial<VectorCalculusConfig>;
+}
+
+/**
+ * Migrates standalone global 3D differential, integral, and vector calculus configs
+ * into their matching Plot3DItem objects, preserving points, regions, and toggles.
+ */
+export function migrateLegacyCalculus3DState(
+  items: Plot3DItem[],
+  legacy?: LegacyCalculus3DState,
+): Plot3DItem[] {
+  const initialized = items.map((it) => ensureItemCalculusDefaults3D(it));
+  if (!legacy) return initialized;
+
+  const firstSurfaceId =
+    initialized.find(
+      (it) => it.kind === "surface" || it.kind === "parametricSurface",
+    )?.id ?? null;
+  const firstFieldId =
+    initialized.find((it) => it.kind === "quiver")?.id ?? null;
+
+  return initialized.map((item) => {
+    if (item.kind === "surface" || item.kind === "parametricSurface") {
+      let next = item;
+      // Migrate differential points, gradient field, critical points
+      if (legacy.diffConfig) {
+        const dc = legacy.diffConfig;
+        const matchingPoints = (dc.points ?? []).filter(
+          (p) => p.surfaceId === item.id,
+        );
+        const isTarget =
+          dc.targetSurfaceId === item.id ||
+          (!dc.targetSurfaceId && item.id === firstSurfaceId);
+        if (matchingPoints.length > 0 || (isTarget && dc.enabled)) {
+          if (next.kind === "surface") {
+            const baseDiff = next.diff ?? makeDefaultSurfaceDiffConfig(next.id);
+            next = {
+              ...next,
+              diff: {
+                ...baseDiff,
+                enabled: Boolean(dc.enabled) || baseDiff.enabled,
+                points:
+                  matchingPoints.length > 0 ? matchingPoints : baseDiff.points,
+                gradientField:
+                  isTarget && dc.gradientField
+                    ? { ...dc.gradientField }
+                    : baseDiff.gradientField,
+                detectCriticalPoints:
+                  isTarget && typeof dc.detectCriticalPoints === "boolean"
+                    ? dc.detectCriticalPoints
+                    : baseDiff.detectCriticalPoints,
+                criticalGridSize:
+                  isTarget && typeof dc.criticalGridSize === "number"
+                    ? dc.criticalGridSize
+                    : baseDiff.criticalGridSize,
+              },
+            };
+          } else {
+            const baseDiff =
+              next.diff ?? makeDefaultParamSurfaceDiffConfig(next);
+            next = {
+              ...next,
+              diff: {
+                ...baseDiff,
+                enabled: Boolean(dc.enabled) || baseDiff.enabled,
+                points:
+                  matchingPoints.length > 0 ? matchingPoints : baseDiff.points,
+              },
+            };
+          }
+        }
+      }
+
+      // Migrate surface integral config
+      if (legacy.surfIntConfig) {
+        const sc = legacy.surfIntConfig;
+        const isTarget =
+          sc.targetSurfaceId === item.id ||
+          (!sc.targetSurfaceId && item.id === firstSurfaceId);
+        if (isTarget) {
+          if (next.kind === "surface") {
+            const baseInt =
+              next.integration ?? makeDefaultExplicitSurfaceIntegration(next);
+            next = {
+              ...next,
+              integration: {
+                ...baseInt,
+                surfaceIntegral: {
+                  ...baseInt.surfaceIntegral,
+                  enabled: Boolean(sc.enabled),
+                  integrandExpr:
+                    sc.integrandExpr ?? baseInt.surfaceIntegral.integrandExpr,
+                  uMin: sc.uMin ?? baseInt.surfaceIntegral.uMin,
+                  uMax: sc.uMax ?? baseInt.surfaceIntegral.uMax,
+                  vMin: sc.vMin ?? baseInt.surfaceIntegral.vMin,
+                  vMax: sc.vMax ?? baseInt.surfaceIntegral.vMax,
+                  showRegionOverlay:
+                    sc.showRegionOverlay ??
+                    baseInt.surfaceIntegral.showRegionOverlay,
+                },
+              },
+            };
+          } else {
+            const baseInt =
+              next.integration ?? makeDefaultParamSurfaceIntegration(next);
+            next = {
+              ...next,
+              integration: {
+                ...baseInt,
+                surfaceIntegral: {
+                  ...baseInt.surfaceIntegral,
+                  enabled: Boolean(sc.enabled),
+                  integrandExpr:
+                    sc.integrandExpr ?? baseInt.surfaceIntegral.integrandExpr,
+                  uMin: sc.uMin ?? baseInt.surfaceIntegral.uMin,
+                  uMax: sc.uMax ?? baseInt.surfaceIntegral.uMax,
+                  vMin: sc.vMin ?? baseInt.surfaceIntegral.vMin,
+                  vMax: sc.vMax ?? baseInt.surfaceIntegral.vMax,
+                  showRegionOverlay:
+                    sc.showRegionOverlay ??
+                    baseInt.surfaceIntegral.showRegionOverlay,
+                },
+              },
+            };
+          }
+        }
+      }
+
+      // Migrate standalone line integral onto the first explicit surface if no field claims it
+      if (
+        next.kind === "surface" &&
+        legacy.lineIntConfig &&
+        legacy.lineIntConfig.enabled &&
+        next.id === firstSurfaceId
+      ) {
+        const lc = legacy.lineIntConfig;
+        const baseInt =
+          next.integration ?? makeDefaultExplicitSurfaceIntegration(next);
+        next = {
+          ...next,
+          integration: {
+            ...baseInt,
+            lineIntegral: {
+              ...baseInt.lineIntegral,
+              enabled: true,
+              mode: lc.mode ?? baseInt.lineIntegral.mode,
+              integrandExpr:
+                lc.integrandExpr ?? baseInt.lineIntegral.integrandExpr,
+              vertices:
+                lc.vertices && lc.vertices.length >= 2
+                  ? lc.vertices.map((v) => ({ x: v.x, y: v.y }))
+                  : baseInt.lineIntegral.vertices,
+              xExpr: lc.xExpr ?? baseInt.lineIntegral.xExpr,
+              yExpr: lc.yExpr ?? baseInt.lineIntegral.yExpr,
+              tMin: lc.tMin ?? baseInt.lineIntegral.tMin,
+              tMax: lc.tMax ?? baseInt.lineIntegral.tMax,
+            },
+          },
+        };
+      }
+
+      return next;
+    }
+
+    if (item.kind === "quiver" && legacy.vecCalcConfig) {
+      const vc = legacy.vecCalcConfig;
+      const isTarget =
+        vc.targetFieldId === item.id ||
+        (!vc.targetFieldId && item.id === firstFieldId);
+      if (!isTarget) return item;
+      const baseDiff = item.diff ?? makeDefaultVectorFieldDiffConfig(item.id);
+      const baseInt =
+        item.integration ?? makeDefaultVectorFieldIntegrationConfig();
+      return {
+        ...item,
+        diff: {
+          ...baseDiff,
+          enabled: Boolean(vc.enabled) || baseDiff.enabled,
+          showDivergenceHeatmap:
+            Boolean(vc.showDivergenceOnSurface) ||
+            baseDiff.showDivergenceHeatmap,
+        },
+        integration: {
+          ...baseInt,
+          fluxIntegral: {
+            ...baseInt.fluxIntegral,
+            enabled: Boolean(vc.enabled),
+            surfaceSource: vc.targetSurfaceId
+              ? "linked"
+              : baseInt.fluxIntegral.surfaceSource,
+            linkedSurfaceId: vc.targetSurfaceId ?? null,
+            showNormals: vc.showNormals ?? baseInt.fluxIntegral.showNormals,
+            normalDensity:
+              vc.normalDensity ?? baseInt.fluxIntegral.normalDensity,
+            flipOrientation:
+              vc.flipOrientation ?? baseInt.fluxIntegral.flipOrientation,
+          },
+        },
+      };
+    }
+
+    return item;
+  });
+}
