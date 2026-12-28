@@ -74,6 +74,14 @@ import {
   integrateScalarOde,
   resolveVectorFieldDynamicalSystem,
 } from "lib/graphing/odeEngine";
+import {
+  DISCRETE_STABILITY_COLORS,
+  findPeriodicOrbits,
+  formatDiscreteMultiplierReadout,
+  iterateDiscreteOrbit,
+  sampleDiscreteAttractor,
+  type PeriodicOrbitAnalysis,
+} from "lib/graphing/discreteMapEngine";
 import { getRampDef, makeRamp, type RampId } from "lib/graphing/ramp";
 import {
   DARK_THEME_PALETTE,
@@ -83,6 +91,7 @@ import {
   type AxisLayout,
   type ContourPlotItem,
   type DerivativeResult,
+  type DiscreteMapItem,
   type ExtremumItem,
   type ExtremumPoint,
   type FillTriangleVertex,
@@ -150,6 +159,8 @@ export interface SvgSceneState {
   contourPlots: SvgContourPlotItem[];
   quiverFields: SvgQuiverFieldItem[];
   scalarOdes: ScalarOdeItem[];
+  discreteMaps?: DiscreteMapItem[];
+  discreteMapAnimations?: Record<string, number>;
   tangents: TangentItem[];
   polarTangents: PolarTangentItem[];
   integrals: IntegralItem[];
@@ -161,6 +172,7 @@ export interface SvgSceneState {
   selectedInspectionPoint?: { functionId: string; pointId: string } | null;
   selectedOdeIC?: { itemId: string; icId: string } | null;
   selectedEquilibrium?: { itemId: string; eqIndex: number } | null;
+  selectedPeriodicOrbit?: { itemId: string; orbitId: string } | null;
 }
 
 export interface SvgPlotCallbacks {
@@ -189,6 +201,9 @@ export interface SvgPlotCallbacks {
   onUpdateOdeIC?: (itemId: string, icId: string, x: number, y: number) => void;
   onSelectEquilibrium?: (
     target: { itemId: string; eqIndex: number } | null,
+  ) => void;
+  onSelectPeriodicOrbit?: (
+    target: { itemId: string; orbitId: string } | null,
   ) => void;
 }
 
@@ -237,6 +252,15 @@ export interface CompiledScalarOdeEntry {
   item: ScalarOdeItem;
   fn: Scalar2DEvaluator | null;
   tex: string;
+  error: string | null;
+}
+
+export interface CompiledDiscreteMapEntry {
+  item: DiscreteMapItem;
+  xFn: Scalar2DEvaluator | null;
+  yFn: Scalar2DEvaluator | null;
+  xTex: string;
+  yTex: string;
   error: string | null;
 }
 
@@ -624,7 +648,41 @@ export function compileSvgSceneItems(state: SvgSceneState) {
     return { item, fn: res.evaluator, tex: res.tex, error: res.error };
   });
 
-  return { real, polar, parametric, contours, quivers, scalarOdes };
+  const discreteMaps: CompiledDiscreteMapEntry[] = (
+    state.discreteMaps ?? []
+  ).map((item) => {
+    const rx = compileScalarField(
+      item.xExpr,
+      scopeForExpr(item.xExpr, "scalar2d", pv),
+    );
+    const ry = compileScalarField(
+      item.yExpr,
+      scopeForExpr(item.yExpr, "scalar2d", pv),
+    );
+    const err = rx.error
+      ? `xₙ₊₁: ${rx.error}`
+      : ry.error
+        ? `yₙ₊₁: ${ry.error}`
+        : null;
+    return {
+      item,
+      xFn: rx.ok ? rx.evaluator : null,
+      yFn: ry.ok ? ry.evaluator : null,
+      xTex: rx.tex,
+      yTex: ry.tex,
+      error: err,
+    };
+  });
+
+  return {
+    real,
+    polar,
+    parametric,
+    contours,
+    quivers,
+    scalarOdes,
+    discreteMaps,
+  };
 }
 
 export type ContourQuality = "interactive" | "high";
@@ -1949,6 +2007,15 @@ export class Svg2dPlot {
   #handleTargets: HandleTarget[] = [];
   #eqTargets: EquilibriumTarget[] = [];
   #hoveredEquilibrium: { itemId: string; eqIndex: number } | null = null;
+  #discretePeriodicTargets: Array<{
+    itemId: string;
+    orbitId: string;
+    orbit: PeriodicOrbitAnalysis;
+    sx: number;
+    sy: number;
+    radius: number;
+  }> = [];
+  #hoveredPeriodicOrbit: { itemId: string; orbitId: string } | null = null;
 
   constructor(container: HTMLDivElement, callbacks: SvgPlotCallbacks = {}) {
     this.#container = container;
@@ -2586,6 +2653,18 @@ export class Svg2dPlot {
         return;
       }
 
+      const poHit = this.#discretePeriodicTargets.find(
+        (t) => Math.hypot(pos.x - t.sx, pos.y - t.sy) <= t.radius,
+      );
+      if (poHit) {
+        this.#callbacks.onSelectPeriodicOrbit?.({
+          itemId: poHit.itemId,
+          orbitId: poHit.orbitId,
+        });
+        event.preventDefault();
+        return;
+      }
+
       if (this.#state.mode === "pan") {
         event.preventDefault();
         this.#svg.setPointerCapture(event.pointerId);
@@ -2749,13 +2828,18 @@ export class Svg2dPlot {
             e.qFn &&
             Boolean(e.item.dynamicalSystem?.enabled),
         );
+        const visibleMaps = this.#compiled.discreteMaps.filter(
+          (e) => e.item.visible && e.xFn && e.yFn,
+        );
         const targetId =
           (sel &&
             (visibleOdes.find((e) => e.item.id === sel.itemId)?.item.id ??
               visibleDynQuivers.find((e) => e.item.id === sel.itemId)?.item
-                .id)) ??
+                .id ??
+              visibleMaps.find((e) => e.item.id === sel.itemId)?.item.id)) ??
           visibleOdes[0]?.item.id ??
           visibleDynQuivers[0]?.item.id ??
+          visibleMaps[0]?.item.id ??
           null;
         if (!targetId) return;
         const nx = Number(world.x.toFixed(3));
@@ -2907,13 +2991,26 @@ export class Svg2dPlot {
                 (t) => Math.hypot(pos.x - t.sx, pos.y - t.sy) <= t.radius,
               ) ?? null)
             : null;
+          const poHit =
+            !handle && !eqHit
+              ? (this.#discretePeriodicTargets.find(
+                  (t) => Math.hypot(pos.x - t.sx, pos.y - t.sy) <= t.radius,
+                ) ?? null)
+              : null;
           const prevEq = this.#hoveredEquilibrium;
           const changedEq =
             (prevEq?.itemId ?? null) !== (eqHit?.itemId ?? null) ||
             (prevEq?.eqIndex ?? -1) !== (eqHit?.eqIndex ?? -1);
-          if (changedEq) {
+          const prevPo = this.#hoveredPeriodicOrbit;
+          const changedPo =
+            (prevPo?.itemId ?? null) !== (poHit?.itemId ?? null) ||
+            (prevPo?.orbitId ?? null) !== (poHit?.orbitId ?? null);
+          if (changedEq || changedPo) {
             this.#hoveredEquilibrium = eqHit
               ? { itemId: eqHit.itemId, eqIndex: eqHit.eqIndex }
+              : null;
+            this.#hoveredPeriodicOrbit = poHit
+              ? { itemId: poHit.itemId, orbitId: poHit.orbitId }
               : null;
             this.#scheduleRender();
           }
@@ -2922,7 +3019,7 @@ export class Svg2dPlot {
               handle.kind === "bivariateInspect" || handle.kind === "odeIC"
                 ? "move"
                 : "ew-resize";
-          } else if (eqHit) {
+          } else if (eqHit || poHit) {
             this.#svg.style.cursor = "pointer";
           } else {
             this.#updateCursor();
@@ -3119,6 +3216,7 @@ export class Svg2dPlot {
     if (!this.#state || !this.#compiled) return;
     this.#handleTargets = [];
     this.#eqTargets = [];
+    this.#discretePeriodicTargets = [];
 
     clearGroup(this.#gridGroup);
     clearGroup(this.#axisGroup);
@@ -3146,6 +3244,9 @@ export class Svg2dPlot {
       if (this.#state.coordMode === "cartesian") {
         for (const entry of this.#compiled.scalarOdes) {
           this.#renderScalarOdeEntry(entry, this.#curveGroup);
+        }
+        for (const entry of this.#compiled.discreteMaps) {
+          this.#renderDiscreteMapEntry(entry, this.#curveGroup);
         }
       }
     }
@@ -3494,6 +3595,9 @@ export class Svg2dPlot {
     const scalarOdeMap = new Map(
       this.#compiled.scalarOdes.map((e) => [e.item.id, e]),
     );
+    const discreteMapMap = new Map(
+      this.#compiled.discreteMaps.map((e) => [e.item.id, e]),
+    );
     const realMap = new Map(this.#compiled.real.map((e) => [e.item.id, e]));
     const polarMap = new Map(this.#compiled.polar.map((e) => [e.item.id, e]));
     const paramMap = new Map(
@@ -3521,6 +3625,11 @@ export class Svg2dPlot {
           this.#renderScalarOdeEntry(ode, target);
           return;
         }
+        const dmap = discreteMapMap.get(id);
+        if (dmap) {
+          this.#renderDiscreteMapEntry(dmap, target);
+          return;
+        }
         const real = realMap.get(id);
         if (real) {
           this.#renderRealEntry(real, target);
@@ -3546,6 +3655,7 @@ export class Svg2dPlot {
     for (const e of this.#compiled.quivers) renderId(e.item.id);
     if (this.#state.coordMode === "cartesian") {
       for (const e of this.#compiled.scalarOdes) renderId(e.item.id);
+      for (const e of this.#compiled.discreteMaps) renderId(e.item.id);
       for (const e of this.#compiled.real) renderId(e.item.id);
     } else {
       for (const e of this.#compiled.polar) renderId(e.item.id);
@@ -3875,6 +3985,129 @@ export class Svg2dPlot {
             "stroke-width": entry.item.solutionLineWidth.toFixed(2),
             "stroke-linecap": "round",
             "stroke-linejoin": "round",
+          });
+        }
+      }
+    }
+  }
+
+  #renderDiscreteMapEntry(
+    entry: CompiledDiscreteMapEntry,
+    target: SVGGElement,
+  ) {
+    if (!entry.item.visible || !entry.xFn || !entry.yFn) return;
+    const bounds = getWorldBounds(this.#transform, this.#width, this.#height);
+    const revealedCap = this.#state?.discreteMapAnimations?.[entry.item.id];
+
+    // 1. Strange attractor point cloud (SVG omits density heatmaps per backend design)
+    if (entry.item.attractor?.enabled) {
+      const cloud = sampleDiscreteAttractor(
+        entry.xFn,
+        entry.yFn,
+        entry.item.initialConditions,
+        bounds,
+        Math.min(4500, entry.item.attractor.iterations),
+        entry.item.attractor.transient,
+        entry.item.escapeRadius,
+        4500,
+      );
+      if (cloud.points.length > 0) {
+        const parts: string[] = [];
+        for (const pt of cloud.points) {
+          const s = worldToScreen(pt.x, pt.y, this.#transform);
+          if (
+            s.x < -8 ||
+            s.x > this.#width + 8 ||
+            s.y < -8 ||
+            s.y > this.#height + 8
+          ) {
+            continue;
+          }
+          parts.push(`M${s.x.toFixed(1)},${s.y.toFixed(1)}l0.01,0`);
+        }
+        if (parts.length > 0) {
+          addChildElement(target, "path", {
+            d: parts.join(""),
+            fill: "none",
+            stroke: entry.item.color,
+            "stroke-opacity": entry.item.attractor.pointOpacity.toFixed(2),
+            "stroke-width": Math.max(
+              1.4,
+              entry.item.attractor.pointSize * 2,
+            ).toFixed(2),
+            "stroke-linecap": "round",
+          });
+        }
+      }
+    }
+
+    // 2. Orbit trajectories & iterate points per initial condition
+    if (entry.item.showOrbits) {
+      for (const ic of entry.item.initialConditions) {
+        if (!ic.visible) continue;
+        const orbit = iterateDiscreteOrbit(
+          entry.xFn,
+          entry.yFn,
+          ic.x,
+          ic.y,
+          entry.item.iterations,
+          entry.item.escapeRadius,
+          revealedCap,
+        );
+        if (orbit.points.length === 0) continue;
+
+        if (entry.item.connectLines && orbit.points.length > 1) {
+          const d = orbit.points
+            .map((p, i) => {
+              const s = worldToScreen(p.x, p.y, this.#transform);
+              return `${i === 0 ? "M" : "L"}${s.x.toFixed(1)},${s.y.toFixed(1)}`;
+            })
+            .join("");
+          addChildElement(target, "path", {
+            d,
+            fill: "none",
+            stroke: ic.color,
+            "stroke-opacity": "0.68",
+            "stroke-width": entry.item.lineWidth.toFixed(2),
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+          });
+        }
+
+        const dotParts: string[] = [];
+        for (const pt of orbit.points) {
+          const s = worldToScreen(pt.x, pt.y, this.#transform);
+          if (
+            s.x < -12 ||
+            s.x > this.#width + 12 ||
+            s.y < -12 ||
+            s.y > this.#height + 12
+          ) {
+            continue;
+          }
+          dotParts.push(`M${s.x.toFixed(1)},${s.y.toFixed(1)}l0.01,0`);
+        }
+        if (dotParts.length > 0) {
+          addChildElement(target, "path", {
+            d: dotParts.join(""),
+            fill: "none",
+            stroke: ic.color,
+            "stroke-opacity": "0.94",
+            "stroke-width": Math.max(2, entry.item.pointSize * 2).toFixed(2),
+            "stroke-linecap": "round",
+          });
+        }
+
+        if (revealedCap !== undefined && orbit.points.length > 0) {
+          const head = orbit.points[orbit.points.length - 1];
+          const sh = worldToScreen(head.x, head.y, this.#transform);
+          addChildElement(target, "circle", {
+            cx: sh.x.toFixed(1),
+            cy: sh.y.toFixed(1),
+            r: Math.max(4.5, entry.item.pointSize + 2).toFixed(1),
+            fill: "none",
+            stroke: ic.color,
+            "stroke-width": "1.8",
           });
         }
       }
@@ -4748,6 +4981,153 @@ export class Svg2dPlot {
       });
     }
 
+    // 1b. Discrete Map stability-coded fixed & periodic point shapes
+    const selPo = this.#state.selectedPeriodicOrbit;
+    const hovPo = this.#hoveredPeriodicOrbit;
+    for (const entry of this.#compiled.discreteMaps) {
+      if (
+        !entry.item.visible ||
+        !entry.item.periodic?.enabled ||
+        !entry.xFn ||
+        !entry.yFn
+      ) {
+        continue;
+      }
+      const orbits = findPeriodicOrbits(
+        entry.xFn,
+        entry.yFn,
+        bounds,
+        entry.item.periodic.maxPeriod,
+        entry.item.escapeRadius,
+        entry.item.initialConditions.map((ic) => ({ x: ic.x, y: ic.y })),
+      );
+      for (const po of orbits) {
+        const color = DISCRETE_STABILITY_COLORS[po.category];
+        const isSel =
+          selPo?.itemId === entry.item.id && selPo?.orbitId === po.id;
+        const isHov =
+          hovPo?.itemId === entry.item.id && hovPo?.orbitId === po.id;
+
+        if ((isSel || isHov) && po.points.length > 1) {
+          const cycleD =
+            po.points
+              .map((p, idx) => {
+                const sp = worldToScreen(p.x, p.y, this.#transform);
+                return `${idx === 0 ? "M" : "L"}${sp.x.toFixed(1)},${sp.y.toFixed(1)}`;
+              })
+              .join("") + "Z";
+          addChildElement(this.#handleGroup, "path", {
+            d: cycleD,
+            fill: "none",
+            stroke: color,
+            "stroke-opacity": "0.55",
+            "stroke-width": "1.3",
+            "stroke-dasharray": "4 3",
+          });
+        }
+
+        po.points.forEach((pt, pIdx) => {
+          const s = worldToScreen(pt.x, pt.y, this.#transform);
+          if (
+            s.x < -20 ||
+            s.x > this.#width + 20 ||
+            s.y < -20 ||
+            s.y > this.#height + 20
+          ) {
+            return;
+          }
+          if (isSel || isHov) {
+            addChildElement(this.#handleGroup, "circle", {
+              cx: s.x.toFixed(1),
+              cy: s.y.toFixed(1),
+              r: "10.5",
+              fill: color,
+              "fill-opacity": isSel ? "0.2" : "0.12",
+              stroke: color,
+              "stroke-width": isSel ? "1.6" : "1.1",
+            });
+          }
+          if (po.category === "sink") {
+            addChildElement(this.#handleGroup, "circle", {
+              cx: s.x.toFixed(1),
+              cy: s.y.toFixed(1),
+              r: "5.8",
+              fill: color,
+              stroke: bgCss,
+              "stroke-width": "1.8",
+            });
+          } else if (po.category === "source") {
+            addChildElement(this.#handleGroup, "circle", {
+              cx: s.x.toFixed(1),
+              cy: s.y.toFixed(1),
+              r: "5.8",
+              fill: bgCss,
+              stroke: color,
+              "stroke-width": "2.3",
+            });
+          } else if (po.category === "saddle") {
+            const half = 6.8;
+            addChildElement(this.#handleGroup, "polygon", {
+              points: `${s.x.toFixed(1)},${(s.y - half).toFixed(1)} ${(s.x + half).toFixed(1)},${s.y.toFixed(1)} ${s.x.toFixed(1)},${(s.y + half).toFixed(1)} ${(s.x - half).toFixed(1)},${s.y.toFixed(1)}`,
+              fill: color,
+              "fill-opacity": "0.22",
+              stroke: color,
+              "stroke-width": "2",
+              "stroke-linejoin": "round",
+            });
+          } else {
+            const half = 5.4;
+            addChildElement(this.#handleGroup, "rect", {
+              x: (s.x - half).toFixed(1),
+              y: (s.y - half).toFixed(1),
+              width: (half * 2).toFixed(1),
+              height: (half * 2).toFixed(1),
+              fill: bgCss,
+              stroke: color,
+              "stroke-width": "2.1",
+            });
+          }
+
+          this.#discretePeriodicTargets.push({
+            itemId: entry.item.id,
+            orbitId: po.id,
+            orbit: po,
+            sx: s.x,
+            sy: s.y,
+            radius: 13,
+          });
+
+          if (pIdx === 0 && (isSel || isHov)) {
+            drawCallout(
+              this.#handleGroup,
+              formatDiscreteMultiplierReadout(po),
+              s.x + 12,
+              s.y - 12,
+              s.x > this.#width - 250 ? "right" : "left",
+              s.y < 36 ? "top" : "bottom",
+              labelColor,
+              labelBg,
+              10.5,
+              color,
+            );
+          } else if (pIdx === 0 && entry.item.periodic.showLabels) {
+            drawCallout(
+              this.#handleGroup,
+              po.period > 1 ? `${po.label}(p=${po.period})` : po.label,
+              s.x + 9,
+              s.y - 9,
+              s.x > this.#width - 140 ? "right" : "left",
+              s.y < 32 ? "top" : "bottom",
+              labelColor,
+              labelBg,
+              10,
+              color,
+            );
+          }
+        });
+      }
+    }
+
     // 2. Draggable Initial Condition handles
     const odeItems: Array<{
       id: string;
@@ -4775,6 +5155,12 @@ export class Svg2dPlot {
         .map((e) => ({
           id: e.item.id,
           initialConditions: e.item.dynamicalSystem?.initialConditions ?? [],
+        })),
+      ...this.#compiled.discreteMaps
+        .filter((e) => e.item.visible && e.xFn && e.yFn)
+        .map((e) => ({
+          id: e.item.id,
+          initialConditions: e.item.initialConditions,
         })),
     ];
 

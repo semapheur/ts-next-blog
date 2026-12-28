@@ -61,12 +61,23 @@ import {
   type EquilibriumAnalysis,
   type OdeIntegrationResult,
 } from "lib/graphing/odeEngine";
+import {
+  HENON_DEFAULT_PARAMETERS,
+  computeDiscreteLyapunov,
+  findPeriodicOrbits,
+  iterateDiscreteOrbit,
+  makeDefaultDiscreteMapItem,
+  type DiscreteLyapunovResult,
+  type DiscreteOrbitResult,
+  type PeriodicOrbitAnalysis,
+} from "lib/graphing/discreteMapEngine";
 import { convertAngle } from "lib/graphing/polarMath";
 import {
   DEFAULT_CURVE_COLORS,
   type AngleUnit,
   type AxisLayout,
   type BivariateInspectionPoint,
+  type DiscreteMapItem,
   type ExtremumItem,
   type IntegralItem,
   type OdeInitialCondition,
@@ -168,8 +179,8 @@ const MODE_OPTIONS: Array<{
     id: "ic",
     label: "IC",
     title:
-      "Click to place initial conditions on a Scalar ODE or Dynamical System; drag markers to reposition",
-    hint: "Click to place an initial condition on a visible Scalar ODE or Dynamical System vector field · Drag markers to reposition · Shift+click moves selected",
+      "Click to place initial conditions on a Scalar ODE, Dynamical System, or Discrete Map; drag markers to reposition",
+    hint: "Click to place an initial condition on a Scalar ODE, Dynamical System, or Discrete Map · Drag markers to reposition · Shift+click moves selected",
   },
 ];
 
@@ -204,6 +215,10 @@ export default function InteractiveSvgPlotApp() {
   const [contourPlots, setContourPlots] = useState<SvgContourPlotItem[]>([]);
   const [quiverFields, setQuiverFields] = useState<SvgQuiverFieldItem[]>([]);
   const [scalarOdes, setScalarOdes] = useState<ScalarOdeItem[]>([]);
+  const [discreteMaps, setDiscreteMaps] = useState<DiscreteMapItem[]>([]);
+  const [discreteMapAnimations, setDiscreteMapAnimations] = useState<
+    Record<string, { playing: boolean; step: number }>
+  >({});
   const [itemOrder, setItemOrder] = useState<string[]>(() => [
     ...INITIAL_REAL_FUNCTIONS.map((f) => f.id),
     ...INITIAL_POLAR_FUNCTIONS.map((f) => f.id),
@@ -227,6 +242,10 @@ export default function InteractiveSvgPlotApp() {
   const [selectedEquilibrium, setSelectedEquilibrium] = useState<{
     itemId: string;
     eqIndex: number;
+  } | null>(null);
+  const [selectedPeriodicOrbit, setSelectedPeriodicOrbit] = useState<{
+    itemId: string;
+    orbitId: string;
   } | null>(null);
 
   // View revision counter so extrema and legends recalculate on pan/zoom
@@ -273,6 +292,66 @@ export default function InteractiveSvgPlotApp() {
     );
   };
 
+  const discreteMapAnimCaps = useMemo(() => {
+    const caps: Record<string, number> = {};
+    for (const dm of discreteMaps) {
+      const anim = discreteMapAnimations[dm.id];
+      if (anim) {
+        caps[dm.id] = Math.max(
+          0,
+          Math.min(dm.iterations, Math.floor(anim.step)),
+        );
+      }
+    }
+    return caps;
+  }, [discreteMaps, discreteMapAnimations]);
+
+  const discreteMapAnimMap = useMemo(
+    () => new Map(Object.entries(discreteMapAnimations)),
+    [discreteMapAnimations],
+  );
+
+  // Advance playing discrete-map orbit animations
+  useEffect(() => {
+    const hasPlaying = Object.values(discreteMapAnimations).some(
+      (a) => a.playing,
+    );
+    if (!hasPlaying) return;
+    let rafId = 0;
+    let lastTime = performance.now();
+    const fracCarry: Record<string, number> = {};
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+      setDiscreteMapAnimations((prev) => {
+        let changed = false;
+        const next: Record<string, { playing: boolean; step: number }> = {
+          ...prev,
+        };
+        for (const dm of discreteMaps) {
+          const cur = prev[dm.id];
+          if (!cur?.playing) continue;
+          const speed = Math.max(1, dm.animationSpeed || 24);
+          const acc = (fracCarry[dm.id] ?? 0) + dt * speed;
+          const whole = Math.floor(acc);
+          fracCarry[dm.id] = acc - whole;
+          if (whole <= 0) continue;
+          const nextStep = Math.min(dm.iterations, cur.step + whole);
+          const stillPlaying = nextStep < dm.iterations;
+          if (nextStep !== cur.step || stillPlaying !== cur.playing) {
+            next[dm.id] = { playing: stillPlaying, step: nextStep };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [discreteMaps, discreteMapAnimations]);
+
   const sceneState: SvgSceneState = useMemo(
     () => ({
       coordMode,
@@ -287,6 +366,8 @@ export default function InteractiveSvgPlotApp() {
       contourPlots,
       quiverFields,
       scalarOdes,
+      discreteMaps,
+      discreteMapAnimations: discreteMapAnimCaps,
       tangents,
       polarTangents,
       integrals,
@@ -298,6 +379,7 @@ export default function InteractiveSvgPlotApp() {
       selectedInspectionPoint,
       selectedOdeIC,
       selectedEquilibrium,
+      selectedPeriodicOrbit,
     }),
     [
       coordMode,
@@ -312,6 +394,8 @@ export default function InteractiveSvgPlotApp() {
       contourPlots,
       quiverFields,
       scalarOdes,
+      discreteMaps,
+      discreteMapAnimCaps,
       tangents,
       polarTangents,
       integrals,
@@ -323,6 +407,7 @@ export default function InteractiveSvgPlotApp() {
       selectedInspectionPoint,
       selectedOdeIC,
       selectedEquilibrium,
+      selectedPeriodicOrbit,
     ],
   );
 
@@ -361,6 +446,13 @@ export default function InteractiveSvgPlotApp() {
       quiverMap.set(c.item.id, {
         pTex: c.pTex,
         qTex: c.qTex,
+        error: c.error,
+      });
+    }
+    for (const c of compiled.discreteMaps) {
+      quiverMap.set(c.item.id, {
+        pTex: c.xTex,
+        qTex: c.yTex,
         error: c.error,
       });
     }
@@ -472,6 +564,82 @@ export default function InteractiveSvgPlotApp() {
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [coordMode, compiled.quivers, viewTick]);
+
+  const discreteMapOrbits = useMemo(() => {
+    const map = new Map<string, DiscreteOrbitResult>();
+    if (coordMode !== "cartesian") return map;
+    for (const entry of compiled.discreteMaps) {
+      if (!entry.xFn || !entry.yFn) continue;
+      const cap = discreteMapAnimCaps[entry.item.id];
+      for (const ic of entry.item.initialConditions) {
+        map.set(
+          `${entry.item.id}:${ic.id}`,
+          iterateDiscreteOrbit(
+            entry.xFn,
+            entry.yFn,
+            ic.x,
+            ic.y,
+            entry.item.iterations,
+            entry.item.escapeRadius,
+            cap,
+          ),
+        );
+      }
+    }
+    return map;
+  }, [coordMode, compiled.discreteMaps, discreteMapAnimCaps]);
+
+  const discreteMapLyapunovs = useMemo(() => {
+    const map = new Map<string, DiscreteLyapunovResult>();
+    if (coordMode !== "cartesian") return map;
+    for (const entry of compiled.discreteMaps) {
+      if (!entry.xFn || !entry.yFn || !entry.item.showLyapunov) continue;
+      const seed = entry.item.initialConditions.find((c) => c.visible) ??
+        entry.item.initialConditions[0] ?? { x: 0.1, y: 0.1 };
+      map.set(
+        entry.item.id,
+        computeDiscreteLyapunov(
+          entry.xFn,
+          entry.yFn,
+          seed.x,
+          seed.y,
+          entry.item.transient,
+          Math.max(400, entry.item.iterations),
+          entry.item.escapeRadius,
+        ),
+      );
+    }
+    return map;
+  }, [coordMode, compiled.discreteMaps]);
+
+  const discreteMapPeriodic = useMemo(() => {
+    const map = new Map<string, PeriodicOrbitAnalysis[]>();
+    if (coordMode !== "cartesian") return map;
+    const ctrl = controllerRef.current;
+    const bounds = ctrl
+      ? getWorldBounds(
+          ctrl.getTransform(),
+          ctrl.getViewportSize().width,
+          ctrl.getViewportSize().height,
+        )
+      : { xMin: -8, xMax: 8, yMin: -6, yMax: 6 };
+    for (const entry of compiled.discreteMaps) {
+      if (!entry.xFn || !entry.yFn || !entry.item.periodic?.enabled) continue;
+      map.set(
+        entry.item.id,
+        findPeriodicOrbits(
+          entry.xFn,
+          entry.yFn,
+          bounds,
+          entry.item.periodic.maxPeriod,
+          entry.item.escapeRadius,
+          entry.item.initialConditions.map((c) => ({ x: c.x, y: c.y })),
+        ),
+      );
+    }
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coordMode, compiled.discreteMaps, viewTick]);
 
   const addInspectionPoint = useCallback(
     (functionId: string, x?: number, y?: number) => {
@@ -659,6 +827,27 @@ export default function InteractiveSvgPlotApp() {
       });
       return changed ? next : prev;
     });
+    setDiscreteMaps((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (item.id !== itemId) return item;
+        changed = true;
+        const existing = item.initialConditions;
+        const nextIc: OdeInitialCondition = {
+          id: icId,
+          label: nextOdeIcLabel(
+            existing.map((c) => c.label),
+            "C",
+          ),
+          x: nx,
+          y: ny,
+          color: ODE_IC_COLORS[existing.length % ODE_IC_COLORS.length],
+          visible: true,
+        };
+        return { ...item, initialConditions: [...existing, nextIc] };
+      });
+      return changed ? next : prev;
+    });
     setSelectedOdeIC({ itemId, icId });
   }, []);
 
@@ -708,6 +897,17 @@ export default function InteractiveSvgPlotApp() {
         });
         return changed ? next : prev;
       });
+      setDiscreteMaps((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          if (item.id !== itemId) return item;
+          const nextIcs = applyIcPatch(item.initialConditions);
+          if (!nextIcs) return item;
+          changed = true;
+          return { ...item, initialConditions: nextIcs };
+        });
+        return changed ? next : prev;
+      });
     },
     [],
   );
@@ -739,10 +939,74 @@ export default function InteractiveSvgPlotApp() {
       });
       return changed ? next : prev;
     });
+    setDiscreteMaps((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (item.id !== itemId) return item;
+        const filtered = item.initialConditions.filter((c) => c.id !== icId);
+        if (filtered.length === item.initialConditions.length) return item;
+        changed = true;
+        return { ...item, initialConditions: filtered };
+      });
+      return changed ? next : prev;
+    });
     setSelectedOdeIC((sel) =>
       sel?.itemId === itemId && sel?.icId === icId ? null : sel,
     );
   }, []);
+
+  const handleToggleDiscreteAnimation = useCallback(
+    (itemId: string) => {
+      const dm = discreteMaps.find((m) => m.id === itemId);
+      if (!dm) return;
+      setDiscreteMapAnimations((prev) => {
+        const cur = prev[itemId];
+        if (cur?.playing) {
+          return { ...prev, [itemId]: { playing: false, step: cur.step } };
+        }
+        const startStep = cur && cur.step < dm.iterations ? cur.step : 0;
+        return { ...prev, [itemId]: { playing: true, step: startStep } };
+      });
+    },
+    [discreteMaps],
+  );
+
+  const handleStepDiscreteAnimation = useCallback(
+    (itemId: string) => {
+      const dm = discreteMaps.find((m) => m.id === itemId);
+      if (!dm) return;
+      setDiscreteMapAnimations((prev) => {
+        const cur = prev[itemId];
+        const nextStep = cur
+          ? Math.min(dm.iterations, cur.step + 1)
+          : Math.min(dm.iterations, 1);
+        return { ...prev, [itemId]: { playing: false, step: nextStep } };
+      });
+    },
+    [discreteMaps],
+  );
+
+  const handleResetDiscreteAnimation = useCallback((itemId: string) => {
+    setDiscreteMapAnimations((prev) => {
+      if (!(itemId in prev)) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+  }, []);
+
+  const handleScrubDiscreteAnimation = useCallback(
+    (itemId: string, step: number) => {
+      const dm = discreteMaps.find((m) => m.id === itemId);
+      const maxSteps = dm?.iterations ?? 1000;
+      const clamped = Math.max(0, Math.min(maxSteps, Math.round(step)));
+      setDiscreteMapAnimations((prev) => ({
+        ...prev,
+        [itemId]: { playing: false, step: clamped },
+      }));
+    },
+    [discreteMaps],
+  );
 
   // Store latest handlers in ref so the controller always invokes fresh state setters
   const callbacksRef = useRef<SvgPlotCallbacks>({});
@@ -925,6 +1189,11 @@ export default function InteractiveSvgPlotApp() {
     ) => {
       setSelectedEquilibrium(target);
     },
+    onSelectPeriodicOrbit: (
+      target: { itemId: string; orbitId: string } | null,
+    ) => {
+      setSelectedPeriodicOrbit(target);
+    },
   };
 
   // Mount / unmount imperative SVG controller
@@ -952,6 +1221,8 @@ export default function InteractiveSvgPlotApp() {
         callbacksRef.current.onUpdateOdeIC?.(itemId, icId, x, y),
       onSelectEquilibrium: (target) =>
         callbacksRef.current.onSelectEquilibrium?.(target),
+      onSelectPeriodicOrbit: (target) =>
+        callbacksRef.current.onSelectPeriodicOrbit?.(target),
     });
     controllerRef.current = ctrl;
     return () => {
@@ -1019,7 +1290,8 @@ export default function InteractiveSvgPlotApp() {
     parametricCurves.length +
     contourPlots.length +
     quiverFields.length +
-    scalarOdes.length;
+    scalarOdes.length +
+    discreteMaps.length;
 
   const addPlot = useCallback(
     (kind: Plot2dAddKind) => {
@@ -1182,8 +1454,32 @@ export default function InteractiveSvgPlotApp() {
         setItemOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
         return;
       }
+      if (kind === "discreteMap") {
+        const id = makeId("dmap");
+        const icId = makeId("ic");
+        for (const [paramName, paramCfg] of Object.entries(
+          HENON_DEFAULT_PARAMETERS,
+        )) {
+          if (!(paramName in params.configs)) {
+            params.setConfig(paramName, paramCfg);
+          }
+        }
+        setDiscreteMaps((prev) => [
+          ...prev,
+          makeDefaultDiscreteMapItem(
+            id,
+            prev.length === 0 ? "T" : `T${prev.length + 1}`,
+            color,
+            icId,
+          ),
+        ]);
+        setSelectedOdeIC({ itemId: id, icId });
+        setExpandedIds((prev) => new Set(prev).add(id));
+        setItemOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
+        return;
+      }
     },
-    [angleUnit, coordMode, totalPlots],
+    [angleUnit, coordMode, params, totalPlots],
   );
 
   const updateItem = useCallback(
@@ -1230,6 +1526,13 @@ export default function InteractiveSvgPlotApp() {
             )
           : prev,
       );
+      setDiscreteMaps((prev) =>
+        prev.some((m) => m.id === id)
+          ? prev.map((m) =>
+              m.id === id ? ({ ...m, ...patch } as DiscreteMapItem) : m,
+            )
+          : prev,
+      );
     },
     [],
   );
@@ -1249,16 +1552,24 @@ export default function InteractiveSvgPlotApp() {
     setContourPlots((prev) => prev.filter((c) => c.id !== id));
     setQuiverFields((prev) => prev.filter((q) => q.id !== id));
     setScalarOdes((prev) => prev.filter((o) => o.id !== id));
+    setDiscreteMaps((prev) => prev.filter((m) => m.id !== id));
+    setDiscreteMapAnimations((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     setItemOrder((prev) => prev.filter((itemId) => itemId !== id));
     setSelectedInspectionPoint((sel) => (sel?.functionId === id ? null : sel));
     setSelectedOdeIC((sel) => (sel?.itemId === id ? null : sel));
     setSelectedEquilibrium((sel) => (sel?.itemId === id ? null : sel));
+    setSelectedPeriodicOrbit((sel) => (sel?.itemId === id ? null : sel));
   }, []);
 
   const exprItems: Plot2dExprItem[] = useMemo(() => {
     const base: Plot2dExprItem[] = [
       ...(coordMode === "cartesian"
-        ? [...realFunctions, ...scalarOdes]
+        ? [...realFunctions, ...scalarOdes, ...discreteMaps]
         : polarFunctions),
       ...parametricCurves,
       ...contourPlots,
@@ -1277,6 +1588,7 @@ export default function InteractiveSvgPlotApp() {
     contourPlots,
     quiverFields,
     scalarOdes,
+    discreteMaps,
     itemOrder,
   ]);
 
@@ -1472,6 +1784,16 @@ export default function InteractiveSvgPlotApp() {
               onRemoveOdeIC={removeOdeIC}
               selectedEquilibrium={selectedEquilibrium}
               onSelectEquilibrium={setSelectedEquilibrium}
+              discreteMapOrbits={discreteMapOrbits}
+              discreteMapLyapunovs={discreteMapLyapunovs}
+              discreteMapPeriodic={discreteMapPeriodic}
+              discreteMapAnimations={discreteMapAnimMap}
+              onToggleDiscreteAnimation={handleToggleDiscreteAnimation}
+              onStepDiscreteAnimation={handleStepDiscreteAnimation}
+              onResetDiscreteAnimation={handleResetDiscreteAnimation}
+              onScrubDiscreteAnimation={handleScrubDiscreteAnimation}
+              selectedPeriodicOrbit={selectedPeriodicOrbit}
+              onSelectPeriodicOrbit={setSelectedPeriodicOrbit}
               params={params}
             />
 

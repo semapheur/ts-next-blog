@@ -382,13 +382,73 @@ export interface LegacyDynamicSystemItem {
   visible: boolean;
 }
 
+export type DiscreteMapAttractorMode = "cloud" | "density";
+
+export interface DiscreteMapAttractorConfig {
+  enabled: boolean;
+  /** GPU supports both "cloud" and "density"; SVG renders point cloud only. */
+  renderMode: DiscreteMapAttractorMode;
+  iterations: number;
+  transient: number;
+  pointSize: number;
+  pointOpacity: number;
+  /** Log-density heatmap ramp (GPU only). */
+  rampId: RampId;
+  heatmapOpacity: number;
+}
+
+export interface DiscreteMapPeriodicConfig {
+  enabled: boolean;
+  /** Maximum period p to scan (1..6, default 4). */
+  maxPeriod: number;
+  showLabels: boolean;
+}
+
+export interface DiscreteMapBasinConfig {
+  /** GPU-only basins of attraction raster layer. */
+  enabled: boolean;
+  resolution: number;
+  opacity: number;
+  maxIterations: number;
+}
+
+export interface DiscreteMapItem {
+  id: string;
+  kind: "discreteMap";
+  name: string;
+  /** x_{n+1} = f(x_n, y_n) */
+  xExpr: string;
+  /** y_{n+1} = g(x_n, y_n) */
+  yExpr: string;
+  /** Plotted orbit length per initial condition. */
+  iterations: number;
+  /** Transient steps skipped for attractor sampling & Lyapunov warmup. */
+  transient: number;
+  /** Divergence / escape radius threshold. */
+  escapeRadius: number;
+  showOrbits: boolean;
+  connectLines: boolean;
+  pointSize: number;
+  lineWidth: number;
+  attractor: DiscreteMapAttractorConfig;
+  periodic: DiscreteMapPeriodicConfig;
+  basins: DiscreteMapBasinConfig;
+  showLyapunov: boolean;
+  /** Steps per second during inline iteration animation. */
+  animationSpeed: number;
+  initialConditions: OdeInitialCondition[];
+  color: string;
+  visible: boolean;
+}
+
 export type VisualizationItem =
   | RealFunctionItem
   | ParametricCurveItem
   | ContourPlotItem
   | QuiverFieldItem
   | HeatmapItem
-  | ScalarOdeItem;
+  | ScalarOdeItem
+  | DiscreteMapItem;
 
 export type PolarVisualizationItem =
   | PolarFunctionItem

@@ -296,6 +296,27 @@ import {
   type OdeIntegrationResult,
 } from "lib/graphing/odeEngine";
 import {
+  DEFAULT_DISCRETE_ATTRACTOR,
+  DEFAULT_DISCRETE_BASINS,
+  DEFAULT_DISCRETE_MAP_SETTINGS,
+  DEFAULT_DISCRETE_PERIODIC,
+  DISCRETE_STABILITY_COLORS,
+  DISCRETE_STABILITY_SHAPES,
+  HENON_DEFAULT_PARAMETERS,
+  buildAttractorDensityHeatmap,
+  buildBasinTexture,
+  computeDiscreteLyapunov,
+  findPeriodicOrbits,
+  formatDiscreteMultiplierReadout,
+  iterateDiscreteOrbit,
+  makeDefaultDiscreteMapItem,
+  sampleDiscreteAttractor,
+  type BasinLegendEntry,
+  type DiscreteLyapunovResult,
+  type DiscreteOrbitResult,
+  type PeriodicOrbitAnalysis,
+} from "lib/graphing/discreteMapEngine";
+import {
   DARK_THEME_PALETTE,
   DEFAULT_CURVE_COLORS,
   LIGHT_THEME_PALETTE,
@@ -308,6 +329,7 @@ import {
   type ContourGpuLayer,
   type ContourPlotItem,
   type CoordinateSystem,
+  type DiscreteMapItem,
   type ExtremumItem,
   type ExtremumPoint,
   type HeatmapGpuData,
@@ -3747,6 +3769,14 @@ export default function Gpu2dPlotApp() {
     itemId: string;
     eqIndex: number;
   } | null>(null);
+  const [selectedPeriodicOrbit, setSelectedPeriodicOrbit] = useState<{
+    itemId: string;
+    orbitId: string;
+  } | null>(null);
+  const [discreteMapAnimations, setDiscreteMapAnimations] = useState<
+    Record<string, { playing: boolean; step: number }>
+  >({});
+  const [isDragging2d, setIsDragging2d] = useState(false);
 
   // Independent Polar workspace
   const [polarVisualizations, setPolarVisualizations] = useState<
@@ -4102,6 +4132,43 @@ export default function Gpu2dPlotApp() {
           };
           quiverMap.set(item.id, entry);
         }
+      } else if (item.kind === "discreteMap") {
+        const sx = scopeKey(item.xExpr, "scalar2d");
+        const sy = scopeKey(item.yExpr, "scalar2d");
+        const prev = quiverCacheRef.current.get(item.id);
+        if (prev && prev.pExpr === sx.key && prev.qExpr === sy.key) {
+          quiverMap.set(item.id, prev);
+        } else {
+          const rx = compileScalarField(item.xExpr, sx.scope);
+          const ry = compileScalarField(item.yExpr, sy.scope);
+          const error = rx.error
+            ? `x_{n+1}: ${rx.error}`
+            : ry.error
+              ? `y_{n+1}: ${ry.error}`
+              : null;
+          const pEval = rx.ok
+            ? rx.evaluator
+            : item.xExpr.trim()
+              ? (prev?.pEval ?? null)
+              : null;
+          const qEval = ry.ok
+            ? ry.evaluator
+            : item.yExpr.trim()
+              ? (prev?.qEval ?? null)
+              : null;
+          const entry: CompiledQuiverCache = {
+            pExpr: sx.key,
+            qExpr: sy.key,
+            pEval,
+            qEval,
+            divEval: null,
+            curlEval: null,
+            pTex: rx.ok ? rx.tex : (prev?.pTex ?? ""),
+            qTex: ry.ok ? ry.tex : (prev?.qTex ?? ""),
+            error,
+          };
+          quiverMap.set(item.id, entry);
+        }
       }
     }
 
@@ -4113,6 +4180,74 @@ export default function Gpu2dPlotApp() {
 
     return { realMap, polarMap, paramMap, scalarMap, quiverMap };
   }, [activeVisualizations, coordSystem, params.values]);
+
+  const discreteMapItems = useMemo(
+    () =>
+      visualizations.filter(
+        (v): v is DiscreteMapItem => v.kind === "discreteMap",
+      ),
+    [visualizations],
+  );
+
+  const discreteMapAnimCaps = useMemo(() => {
+    const caps: Record<string, number> = {};
+    for (const dm of discreteMapItems) {
+      const anim = discreteMapAnimations[dm.id];
+      if (anim) {
+        caps[dm.id] = Math.max(
+          0,
+          Math.min(dm.iterations, Math.floor(anim.step)),
+        );
+      }
+    }
+    return caps;
+  }, [discreteMapItems, discreteMapAnimations]);
+
+  const discreteMapAnimMap = useMemo(
+    () => new Map(Object.entries(discreteMapAnimations)),
+    [discreteMapAnimations],
+  );
+
+  // Advance playing discrete-map orbit animations
+  useEffect(() => {
+    const hasPlaying = Object.values(discreteMapAnimations).some(
+      (a) => a.playing,
+    );
+    if (!hasPlaying) return;
+    let rafId = 0;
+    let lastTime = performance.now();
+    const fracCarry: Record<string, number> = {};
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+      setDiscreteMapAnimations((prev) => {
+        let changed = false;
+        const next: Record<string, { playing: boolean; step: number }> = {
+          ...prev,
+        };
+        for (const dm of discreteMapItems) {
+          const cur = prev[dm.id];
+          if (!cur?.playing) continue;
+          const speed = Math.max(1, dm.animationSpeed || 24);
+          const acc = (fracCarry[dm.id] ?? 0) + dt * speed;
+          const whole = Math.floor(acc);
+          fracCarry[dm.id] = acc - whole;
+          if (whole <= 0) continue;
+          const nextStep = Math.min(dm.iterations, cur.step + whole);
+          const stillPlaying = nextStep < dm.iterations;
+          if (nextStep !== cur.step || stillPlaying !== cur.playing) {
+            next[dm.id] = { playing: stillPlaying, step: nextStep };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [discreteMapItems, discreteMapAnimations]);
 
   const palette =
     themeMode === "dark" ? DARK_THEME_PALETTE : LIGHT_THEME_PALETTE;
@@ -4149,6 +4284,13 @@ export default function Gpu2dPlotApp() {
             ids.push(`${v.id}:curl`);
           }
           return ids;
+        }
+        if (v.kind === "discreteMap") {
+          if (v.basins?.enabled) return [`${v.id}:basins`];
+          if (v.attractor?.enabled && v.attractor?.renderMode === "density") {
+            return [`${v.id}:density`];
+          }
+          return [];
         }
         return [];
       }),
@@ -4263,6 +4405,78 @@ export default function Gpu2dPlotApp() {
     }
     return map;
   }, [coordSystem, visualizations, compiled.quiverMap, odeViewBounds]);
+
+  const discreteMapOrbits = useMemo(() => {
+    const map = new Map<string, DiscreteOrbitResult>();
+    if (coordSystem !== "cartesian") return map;
+    for (const item of discreteMapItems) {
+      const c = compiled.quiverMap.get(item.id);
+      if (!c?.pEval || !c?.qEval) continue;
+      const cap = discreteMapAnimCaps[item.id];
+      for (const ic of item.initialConditions) {
+        map.set(
+          `${item.id}:${ic.id}`,
+          iterateDiscreteOrbit(
+            c.pEval,
+            c.qEval,
+            ic.x,
+            ic.y,
+            item.iterations,
+            item.escapeRadius,
+            cap,
+          ),
+        );
+      }
+    }
+    return map;
+  }, [coordSystem, discreteMapItems, compiled.quiverMap, discreteMapAnimCaps]);
+
+  const discreteMapLyapunovs = useMemo(() => {
+    const map = new Map<string, DiscreteLyapunovResult>();
+    if (coordSystem !== "cartesian") return map;
+    for (const item of discreteMapItems) {
+      if (!item.showLyapunov) continue;
+      const c = compiled.quiverMap.get(item.id);
+      if (!c?.pEval || !c?.qEval) continue;
+      const seed = item.initialConditions.find((ic) => ic.visible) ??
+        item.initialConditions[0] ?? { x: 0.1, y: 0.1 };
+      map.set(
+        item.id,
+        computeDiscreteLyapunov(
+          c.pEval,
+          c.qEval,
+          seed.x,
+          seed.y,
+          item.transient,
+          Math.max(400, item.iterations),
+          item.escapeRadius,
+        ),
+      );
+    }
+    return map;
+  }, [coordSystem, discreteMapItems, compiled.quiverMap]);
+
+  const discreteMapPeriodic = useMemo(() => {
+    const map = new Map<string, PeriodicOrbitAnalysis[]>();
+    if (coordSystem !== "cartesian") return map;
+    for (const item of discreteMapItems) {
+      if (!item.periodic?.enabled) continue;
+      const c = compiled.quiverMap.get(item.id);
+      if (!c?.pEval || !c?.qEval) continue;
+      map.set(
+        item.id,
+        findPeriodicOrbits(
+          c.pEval,
+          c.qEval,
+          odeViewBounds,
+          item.periodic.maxPeriod,
+          item.escapeRadius,
+          item.initialConditions.map((ic) => ({ x: ic.x, y: ic.y })),
+        ),
+      );
+    }
+    return map;
+  }, [coordSystem, discreteMapItems, compiled.quiverMap, odeViewBounds]);
 
   const eligibleRealEvaluators = useMemo(() => {
     const out: Array<{
@@ -4758,7 +4972,7 @@ export default function Gpu2dPlotApp() {
     ],
   );
 
-  // Expensive 2D field data (heatmap / contour / quiver) memoized separately from pointer hover
+  // Expensive 2D field data (heatmap / contour / quiver / discrete attractor & basins) memoized separately from pointer hover
   const fieldSceneData = useMemo(() => {
     if (coordSystem === "complex") {
       return {
@@ -4767,6 +4981,16 @@ export default function Gpu2dPlotApp() {
         strokes: [] as StrokeSegmentInstance[],
         strokesById: new Map<string, StrokeSegmentInstance[]>(),
         colormapLegends: [] as ColormapLegendEntry[],
+        basinLegends: new Map<string, BasinLegendEntry[]>(),
+        attractorCloudsById: new Map<
+          string,
+          {
+            points: Array<{ x: number; y: number }>;
+            size: number;
+            opacity: number;
+            color: string;
+          }
+        >(),
       };
     }
     const { width, height } = canvasSize;
@@ -4776,6 +5000,16 @@ export default function Gpu2dPlotApp() {
     const strokes: StrokeSegmentInstance[] = [];
     const strokesById = new Map<string, StrokeSegmentInstance[]>();
     const colormapLegends: ColormapLegendEntry[] = [];
+    const basinLegends = new Map<string, BasinLegendEntry[]>();
+    const attractorCloudsById = new Map<
+      string,
+      {
+        points: Array<{ x: number; y: number }>;
+        size: number;
+        opacity: number;
+        color: string;
+      }
+    >();
 
     for (const item of activeVisualizations) {
       if (!item.visible) continue;
@@ -5463,10 +5697,115 @@ export default function Gpu2dPlotApp() {
             strokesById.set(item.id, itemStrokes);
           }
         }
+      } else if (item.kind === "discreteMap" && coordSystem === "cartesian") {
+        const c = compiled.quiverMap.get(item.id);
+        if (c?.pEval && c?.qEval) {
+          const attr = { ...DEFAULT_DISCRETE_ATTRACTOR, ...item.attractor };
+          const basinCfg = { ...DEFAULT_DISCRETE_BASINS, ...item.basins };
+          const periodicList = discreteMapPeriodic.get(item.id) ?? [];
+
+          const samples = isDragging2d
+            ? Math.min(attr.iterations, 2500)
+            : attr.iterations;
+          const cloud =
+            attr.enabled || basinCfg.enabled
+              ? sampleDiscreteAttractor(
+                  c.pEval,
+                  c.qEval,
+                  item.initialConditions,
+                  bounds,
+                  attr.enabled ? samples : 1200,
+                  attr.enabled ? attr.transient : item.transient,
+                  item.escapeRadius,
+                )
+              : null;
+
+          if (basinCfg.enabled && !heatmap) {
+            const resGrid = isDragging2d
+              ? Math.min(basinCfg.resolution, 72)
+              : basinCfg.resolution;
+            const resHeight = Math.max(
+              32,
+              Math.round((resGrid * Math.max(1, height)) / Math.max(1, width)),
+            );
+            const basinRes = buildBasinTexture(
+              c.pEval,
+              c.qEval,
+              bounds,
+              resGrid,
+              resHeight,
+              periodicList,
+              item.escapeRadius,
+              isDragging2d
+                ? Math.min(basinCfg.maxIterations, 40)
+                : basinCfg.maxIterations,
+              basinCfg.opacity,
+              cloud?.points ?? [],
+            );
+            heatmap = {
+              width: basinRes.width,
+              height: basinRes.height,
+              data: basinRes.data,
+              opacity: basinCfg.opacity,
+              colormap: "viridis",
+            };
+            basinLegends.set(item.id, basinRes.legend);
+          }
+
+          if (attr.enabled && cloud) {
+            if (attr.renderMode === "density" && !heatmap) {
+              const hm = buildAttractorDensityHeatmap(
+                cloud.points,
+                bounds,
+                isDragging2d ? 96 : 160,
+                isDragging2d ? 72 : 120,
+                attr.rampId,
+                attr.heatmapOpacity,
+              );
+              heatmap = {
+                width: hm.width,
+                height: hm.height,
+                data: hm.data,
+                opacity: attr.heatmapOpacity,
+                colormap: attr.rampId,
+              };
+              if (
+                Number.isFinite(hm.min) &&
+                Number.isFinite(hm.max) &&
+                hm.max >= hm.min
+              ) {
+                colormapLegends.push({
+                  id: `${item.id}:density`,
+                  name: item.name,
+                  kind: "heatmap",
+                  codomainLabel: "log(hits)",
+                  rampId: normalizeRampId(attr.rampId),
+                  min: hm.min,
+                  max: hm.max,
+                });
+              }
+            } else if (attr.renderMode === "cloud" && cloud.points.length > 0) {
+              attractorCloudsById.set(item.id, {
+                points: cloud.points,
+                size: attr.pointSize,
+                opacity: attr.pointOpacity,
+                color: item.color,
+              });
+            }
+          }
+        }
       }
     }
 
-    return { heatmap, contourLayers, strokes, strokesById, colormapLegends };
+    return {
+      heatmap,
+      contourLayers,
+      strokes,
+      strokesById,
+      colormapLegends,
+      basinLegends,
+      attractorCloudsById,
+    };
   }, [
     activeVisualizations,
     compiled.scalarMap,
@@ -5474,6 +5813,8 @@ export default function Gpu2dPlotApp() {
     coordSystem,
     transform,
     canvasSize,
+    discreteMapPeriodic,
+    isDragging2d,
   ]);
 
   const legendById = useMemo(() => {
@@ -6217,7 +6558,7 @@ export default function Gpu2dPlotApp() {
           }
         }
 
-        // 2. Functions, parametric curves, and vector/contour strokes in exact list order
+        // 2. Functions, parametric curves, discrete maps, and vector/contour strokes in exact list order
         for (const item of visualizations) {
           if (!item.visible) continue;
           if (
@@ -6228,6 +6569,128 @@ export default function Gpu2dPlotApp() {
             const itemStrokes = fieldSceneData.strokesById.get(item.id);
             if (itemStrokes) {
               for (const s of itemStrokes) strokes.push(s);
+            }
+          } else if (item.kind === "discreteMap") {
+            const cloud = fieldSceneData.attractorCloudsById.get(item.id);
+            if (cloud && cloud.points.length > 0) {
+              const cloudCol = hexToRgba(cloud.color, cloud.opacity);
+              const ptRadius = Math.max(0.85, cloud.size * 0.55);
+              const stride = Math.max(1, Math.ceil(cloud.points.length / 6000));
+              for (let i = 0; i < cloud.points.length; i += stride) {
+                const pt = cloud.points[i];
+                const sc = worldToScreen(pt.x, pt.y, transform);
+                if (
+                  sc.x < -8 ||
+                  sc.x > width + 8 ||
+                  sc.y < -8 ||
+                  sc.y > height + 8
+                )
+                  continue;
+                markers.push({
+                  cx: sc.x,
+                  cy: sc.y,
+                  radius: ptRadius,
+                  fill: cloudCol,
+                  stroke: [0, 0, 0, 0],
+                  strokeWidth: 0,
+                  shape: 0,
+                });
+              }
+            }
+
+            if (item.periodic?.enabled) {
+              const pList = discreteMapPeriodic.get(item.id) ?? [];
+              for (const po of pList) {
+                if (po.period <= 1 || po.points.length < 2) continue;
+                const pColor = hexToRgba(
+                  DISCRETE_STABILITY_COLORS[po.category],
+                  0.68,
+                );
+                for (let k = 0; k < po.points.length; k++) {
+                  const aPt = po.points[k];
+                  const bPt = po.points[(k + 1) % po.points.length];
+                  const a = worldToScreen(aPt.x, aPt.y, transform);
+                  const b = worldToScreen(bPt.x, bPt.y, transform);
+                  strokes.push({
+                    x1: a.x,
+                    y1: a.y,
+                    x2: b.x,
+                    y2: b.y,
+                    halfWidth: 0.75,
+                    color: pColor,
+                    dashPeriod: 7,
+                  });
+                }
+              }
+            }
+
+            if (item.showOrbits) {
+              const ptRadius = Math.max(1.2, item.pointSize * 0.55);
+              const lineHalfW = Math.max(0.5, item.lineWidth * 0.5);
+              const isAnimating = item.id in discreteMapAnimCaps;
+              for (const ic of item.initialConditions) {
+                if (!ic.visible) continue;
+                const res = discreteMapOrbits.get(`${item.id}:${ic.id}`);
+                if (!res || res.points.length === 0) continue;
+                const icCol = hexToRgba(ic.color, 0.94);
+                const lineCol = hexToRgba(ic.color, 0.58);
+                if (item.connectLines && res.points.length > 1) {
+                  for (let i = 1; i < res.points.length; i++) {
+                    const a = worldToScreen(
+                      res.points[i - 1].x,
+                      res.points[i - 1].y,
+                      transform,
+                    );
+                    const b = worldToScreen(
+                      res.points[i].x,
+                      res.points[i].y,
+                      transform,
+                    );
+                    strokes.push({
+                      x1: a.x,
+                      y1: a.y,
+                      x2: b.x,
+                      y2: b.y,
+                      halfWidth: lineHalfW,
+                      color: lineCol,
+                    });
+                  }
+                }
+                const pts = res.points;
+                const stride = Math.max(1, Math.ceil(pts.length / 4000));
+                for (let i = 0; i < pts.length; i += stride) {
+                  const sc = worldToScreen(pts[i].x, pts[i].y, transform);
+                  if (
+                    sc.x < -8 ||
+                    sc.x > width + 8 ||
+                    sc.y < -8 ||
+                    sc.y > height + 8
+                  )
+                    continue;
+                  markers.push({
+                    cx: sc.x,
+                    cy: sc.y,
+                    radius: ptRadius,
+                    fill: icCol,
+                    stroke: [0, 0, 0, 0],
+                    strokeWidth: 0,
+                    shape: 0,
+                  });
+                }
+                if (isAnimating && pts.length > 0) {
+                  const head = pts[pts.length - 1];
+                  const headSc = worldToScreen(head.x, head.y, transform);
+                  markers.push({
+                    cx: headSc.x,
+                    cy: headSc.y,
+                    radius: ptRadius + 3.2,
+                    fill: [0, 0, 0, 0],
+                    stroke: icCol,
+                    strokeWidth: 1.8,
+                    shape: 0,
+                  });
+                }
+              }
             }
           } else if (item.kind === "parametric") {
             const c = compiled.paramMap.get(item.id);
@@ -6893,7 +7356,129 @@ export default function Gpu2dPlotApp() {
           });
         }
 
-        // 5h. ODE draggable Initial Condition handles
+        // 5g-2. Discrete Map fixed & periodic orbit stability markers
+        const hoverPtr = ptr ?? pointerScreen;
+        for (const item of discreteMapItems) {
+          if (!item.visible || !item.periodic?.enabled) continue;
+          const pList = discreteMapPeriodic.get(item.id);
+          if (!pList || pList.length === 0) continue;
+          for (const po of pList) {
+            const poColor = hexToRgba(
+              DISCRETE_STABILITY_COLORS[po.category],
+              1,
+            );
+            const shape = DISCRETE_STABILITY_SHAPES[po.category];
+            const isSel =
+              selectedPeriodicOrbit?.itemId === item.id &&
+              selectedPeriodicOrbit?.orbitId === po.id;
+            let hoveredPt: { x: number; y: number } | null = null;
+            for (const pt of po.points) {
+              const sc = worldToScreen(pt.x, pt.y, transform);
+              if (
+                sc.x < -24 ||
+                sc.x > width + 24 ||
+                sc.y < -24 ||
+                sc.y > height + 24
+              )
+                continue;
+              const isHov =
+                Boolean(hoverPtr) &&
+                Math.hypot(hoverPtr!.x - sc.x, hoverPtr!.y - sc.y) <= 13;
+              if (isHov && !hoveredPt) {
+                hoveredPt = sc;
+              }
+              if (isSel || isHov) {
+                markers.push({
+                  cx: sc.x,
+                  cy: sc.y,
+                  radius: 10.2,
+                  fill: [
+                    poColor[0],
+                    poColor[1],
+                    poColor[2],
+                    isSel ? 0.2 : 0.12,
+                  ],
+                  stroke: poColor,
+                  strokeWidth: isSel ? 1.6 : 1.1,
+                  shape: 0,
+                });
+              }
+              if (po.category === "sink") {
+                markers.push({
+                  cx: sc.x,
+                  cy: sc.y,
+                  radius: 5.8,
+                  fill: poColor,
+                  stroke: bgContrastRing,
+                  strokeWidth: 2.0,
+                  shape,
+                });
+              } else if (po.category === "source") {
+                markers.push({
+                  cx: sc.x,
+                  cy: sc.y,
+                  radius: 5.8,
+                  fill: palette.background,
+                  stroke: poColor,
+                  strokeWidth: 2.3,
+                  shape,
+                });
+              } else if (po.category === "saddle") {
+                markers.push({
+                  cx: sc.x,
+                  cy: sc.y,
+                  radius: 6.8,
+                  fill: [poColor[0], poColor[1], poColor[2], 0.22],
+                  stroke: poColor,
+                  strokeWidth: 2.0,
+                  shape,
+                });
+              } else {
+                markers.push({
+                  cx: sc.x,
+                  cy: sc.y,
+                  radius: 5.6,
+                  fill: palette.background,
+                  stroke: poColor,
+                  strokeWidth: 2.2,
+                  shape,
+                });
+              }
+            }
+            if (isSel || hoveredPt) {
+              const anchor =
+                hoveredPt ??
+                worldToScreen(po.points[0].x, po.points[0].y, transform);
+              if (
+                anchor.x >= -24 &&
+                anchor.x <= width + 24 &&
+                anchor.y >= -24 &&
+                anchor.y <= height + 24
+              ) {
+                const pos = clampCalloutPos(
+                  anchor.x,
+                  anchor.y,
+                  width,
+                  height,
+                  true,
+                  250,
+                );
+                labels.push({
+                  text: formatDiscreteMultiplierReadout(po),
+                  x: pos.x,
+                  y: pos.y,
+                  alignX: pos.alignX,
+                  alignY: pos.alignY,
+                  color: palette.labelText,
+                  bg: palette.labelBg,
+                  fontSizePx: 11,
+                });
+              }
+            }
+          }
+        }
+
+        // 5h. ODE & Discrete Map draggable Initial Condition handles
         for (const item of visualizations) {
           if (!item.visible) continue;
           const ics =
@@ -6903,7 +7488,9 @@ export default function Gpu2dPlotApp() {
                   item.dynamicalSystem?.enabled &&
                   item.dynamicalSystem.showTrajectories
                 ? item.dynamicalSystem.initialConditions
-                : null;
+                : item.kind === "discreteMap"
+                  ? item.initialConditions
+                  : null;
           if (!ics) continue;
           for (const ic of ics) {
             if (!ic.visible) continue;
@@ -7134,6 +7721,12 @@ export default function Gpu2dPlotApp() {
       odeEquilibria,
       selectedOdeIC,
       selectedEquilibrium,
+      discreteMapItems,
+      discreteMapOrbits,
+      discreteMapPeriodic,
+      discreteMapAnimCaps,
+      selectedPeriodicOrbit,
+      pointerScreen,
       activeCompiledComplex,
       activeComplexExprKey,
       complexRenderConfig,
@@ -9314,7 +9907,9 @@ export default function Gpu2dPlotApp() {
                   item.dynamicalSystem?.enabled &&
                   item.dynamicalSystem.showTrajectories
                 ? item.dynamicalSystem.initialConditions
-                : null;
+                : item.kind === "discreteMap"
+                  ? item.initialConditions
+                  : null;
           if (!ics) continue;
           for (const ic of ics) {
             if (!ic.visible) continue;
@@ -9752,7 +10347,7 @@ export default function Gpu2dPlotApp() {
       return;
     }
 
-    // 1b. Clicking directly on an equilibrium point selects it (except in IC placement mode)
+    // 1b. Clicking directly on an equilibrium or periodic-orbit point selects it (except in IC placement mode)
     if (coordSystem === "cartesian" && mode !== "ic") {
       let bestEq: { itemId: string; eqIndex: number } | null = null;
       let bestDist = 14;
@@ -9777,6 +10372,28 @@ export default function Gpu2dPlotApp() {
       }
       if (bestEq) {
         setSelectedEquilibrium(bestEq);
+        return;
+      }
+
+      let bestPo: { itemId: string; orbitId: string } | null = null;
+      let bestPoDist = 14;
+      for (const item of discreteMapItems) {
+        if (!item.visible || !item.periodic?.enabled) continue;
+        const pList = discreteMapPeriodic.get(item.id);
+        if (!pList) continue;
+        for (const po of pList) {
+          for (const pt of po.points) {
+            const p = worldToScreen(pt.x, pt.y, transform);
+            const d = Math.hypot(p.x - pos.x, p.y - pos.y);
+            if (d < bestPoDist) {
+              bestPoDist = d;
+              bestPo = { itemId: item.id, orbitId: po.id };
+            }
+          }
+        }
+      }
+      if (bestPo) {
+        setSelectedPeriodicOrbit(bestPo);
         return;
       }
     }
@@ -10077,6 +10694,15 @@ export default function Gpu2dPlotApp() {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
 
+    const downPos = pointerDownPosRef.current;
+    if (
+      !isDragging2d &&
+      downPos &&
+      Math.hypot(pos.x - downPos.x, pos.y - downPos.y) > 3
+    ) {
+      setIsDragging2d(true);
+    }
+
     if (drag.kind === "pan") {
       const dx = pos.x - drag.startX;
       const dy = pos.y - drag.startY;
@@ -10246,6 +10872,18 @@ export default function Gpu2dPlotApp() {
               ...item,
               dynamicalSystem: { ...dynSys, initialConditions: nextIcs },
             };
+          }
+          if (item.kind === "discreteMap") {
+            const idx = item.initialConditions.findIndex(
+              (c) => c.id === drag.icId,
+            );
+            if (idx === -1) return item;
+            const ic = item.initialConditions[idx];
+            if (ic.x === nx && ic.y === ny) return item;
+            changed = true;
+            const nextIcs = item.initialConditions.slice();
+            nextIcs[idx] = { ...ic, x: nx, y: ny };
+            return { ...item, initialConditions: nextIcs };
           }
           return item;
         });
@@ -10551,6 +11189,9 @@ export default function Gpu2dPlotApp() {
     const downPos = pointerDownPosRef.current;
     dragRef.current = null;
     pointerDownPosRef.current = null;
+    if (isDragging2d) {
+      setIsDragging2d(false);
+    }
 
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -10925,21 +11566,23 @@ export default function Gpu2dPlotApp() {
     } else if (mode === "ic") {
       const isOde = (
         v: VisualizationItem,
-      ): v is ScalarOdeItem | QuiverFieldItem =>
+      ): v is ScalarOdeItem | QuiverFieldItem | DiscreteMapItem =>
         v.kind === "scalarOde" ||
+        v.kind === "discreteMap" ||
         (v.kind === "quiver" && Boolean(v.dynamicalSystem?.enabled));
       const target =
         (selectedOdeIC &&
           visualizations.find(
-            (v): v is ScalarOdeItem | QuiverFieldItem =>
+            (v): v is ScalarOdeItem | QuiverFieldItem | DiscreteMapItem =>
               isOde(v) && v.visible && v.id === selectedOdeIC.itemId,
           )) ??
         visualizations.find(
-          (v): v is ScalarOdeItem | QuiverFieldItem =>
+          (v): v is ScalarOdeItem | QuiverFieldItem | DiscreteMapItem =>
             isOde(v) && v.visible && expandedIds.has(v.id),
         ) ??
         visualizations.find(
-          (v): v is ScalarOdeItem | QuiverFieldItem => isOde(v) && v.visible,
+          (v): v is ScalarOdeItem | QuiverFieldItem | DiscreteMapItem =>
+            isOde(v) && v.visible,
         );
       if (!target) return;
       const w = screenToWorld(pos.x, pos.y, transform);
@@ -11395,6 +12038,18 @@ export default function Gpu2dPlotApp() {
         setSelectedOdeIC({ itemId: id, icId });
         return [...prev, item];
       }
+      if (kind === "discreteMap") {
+        const icId = nextId("ic", idCounterRef);
+        const dmCount = prev.filter((v) => v.kind === "discreteMap").length;
+        const item = makeDefaultDiscreteMapItem(
+          id,
+          dmCount === 0 ? "T" : `T${dmCount + 1}`,
+          color,
+          icId,
+        );
+        setSelectedOdeIC({ itemId: id, icId });
+        return [...prev, item];
+      }
       const item: QuiverFieldItem = {
         id,
         kind: "quiver",
@@ -11418,6 +12073,15 @@ export default function Gpu2dPlotApp() {
       };
       return [...prev, item];
     });
+    if (kind === "discreteMap") {
+      for (const [paramName, paramCfg] of Object.entries(
+        HENON_DEFAULT_PARAMETERS,
+      )) {
+        if (!(paramName in params.configs)) {
+          params.setConfig(paramName, paramCfg);
+        }
+      }
+    }
     if (kind !== "function") {
       setExpandedIds((prev) => new Set(prev).add(id));
     }
@@ -11479,6 +12143,15 @@ export default function Gpu2dPlotApp() {
     if (selectedEquilibrium?.itemId === id) {
       setSelectedEquilibrium(null);
     }
+    if (selectedPeriodicOrbit?.itemId === id) {
+      setSelectedPeriodicOrbit(null);
+    }
+    setDiscreteMapAnimations((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
   };
 
   const addInspectionPoint = (functionId: string, x?: number, y?: number) => {
@@ -11634,6 +12307,22 @@ export default function Gpu2dPlotApp() {
             },
           };
         }
+        if (item.kind === "discreteMap") {
+          changed = true;
+          const existing = item.initialConditions;
+          const nextIc: OdeInitialCondition = {
+            id: icId,
+            label: nextOdeIcLabel(
+              existing.map((c) => c.label),
+              "C",
+            ),
+            x: nx,
+            y: ny,
+            color: ODE_IC_COLORS[existing.length % ODE_IC_COLORS.length],
+            visible: true,
+          };
+          return { ...item, initialConditions: [...existing, nextIc] };
+        }
         return item;
       });
       return changed ? next : prev;
@@ -11684,6 +12373,12 @@ export default function Gpu2dPlotApp() {
             dynamicalSystem: { ...dynSys, initialConditions: nextIcs },
           };
         }
+        if (item.kind === "discreteMap") {
+          const nextIcs = applyIcPatch(item.initialConditions);
+          if (!nextIcs) return item;
+          changed = true;
+          return { ...item, initialConditions: nextIcs };
+        }
         return item;
       });
       return changed ? next : prev;
@@ -11715,6 +12410,12 @@ export default function Gpu2dPlotApp() {
             dynamicalSystem: { ...dynSys, initialConditions: filtered },
           };
         }
+        if (item.kind === "discreteMap") {
+          const filtered = item.initialConditions.filter((c) => c.id !== icId);
+          if (filtered.length === item.initialConditions.length) return item;
+          changed = true;
+          return { ...item, initialConditions: filtered };
+        }
         return item;
       });
       return changed ? next : prev;
@@ -11723,6 +12424,59 @@ export default function Gpu2dPlotApp() {
       setSelectedOdeIC(null);
     }
   };
+
+  const handleToggleDiscreteAnimation = useCallback(
+    (itemId: string) => {
+      const dm = discreteMapItems.find((m) => m.id === itemId);
+      if (!dm) return;
+      setDiscreteMapAnimations((prev) => {
+        const cur = prev[itemId];
+        if (cur?.playing) {
+          return { ...prev, [itemId]: { playing: false, step: cur.step } };
+        }
+        const startStep = cur && cur.step < dm.iterations ? cur.step : 0;
+        return { ...prev, [itemId]: { playing: true, step: startStep } };
+      });
+    },
+    [discreteMapItems],
+  );
+
+  const handleStepDiscreteAnimation = useCallback(
+    (itemId: string) => {
+      const dm = discreteMapItems.find((m) => m.id === itemId);
+      if (!dm) return;
+      setDiscreteMapAnimations((prev) => {
+        const cur = prev[itemId];
+        const nextStep = cur
+          ? Math.min(dm.iterations, cur.step + 1)
+          : Math.min(dm.iterations, 1);
+        return { ...prev, [itemId]: { playing: false, step: nextStep } };
+      });
+    },
+    [discreteMapItems],
+  );
+
+  const handleResetDiscreteAnimation = useCallback((itemId: string) => {
+    setDiscreteMapAnimations((prev) => {
+      if (!(itemId in prev)) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+  }, []);
+
+  const handleScrubDiscreteAnimation = useCallback(
+    (itemId: string, step: number) => {
+      const dm = discreteMapItems.find((m) => m.id === itemId);
+      const maxSteps = dm?.iterations ?? 1000;
+      const clamped = Math.max(0, Math.min(maxSteps, Math.round(step)));
+      setDiscreteMapAnimations((prev) => ({
+        ...prev,
+        [itemId]: { playing: false, step: clamped },
+      }));
+    },
+    [discreteMapItems],
+  );
 
   const addTangentForFn = (functionId: string) => {
     const centerX = screenToWorld(
@@ -12027,7 +12781,7 @@ export default function Gpu2dPlotApp() {
                   id: "ic",
                   label: "IC",
                   title:
-                    "Click to place initial conditions on a Scalar ODE or Dynamical System; drag markers to reposition",
+                    "Click to place initial conditions on a Scalar ODE, Dynamical System, or Discrete Map; drag markers to reposition",
                 },
               ]
             : []),
@@ -12083,7 +12837,7 @@ export default function Gpu2dPlotApp() {
                 : mode === "inspect"
                   ? "Click to add an inspection point on a Function f(x,y) or Vector field · Drag markers to move · Shift+click moves selected."
                   : mode === "ic"
-                    ? "Click to place an initial condition on a visible Scalar ODE or Dynamical System vector field · Drag markers to reposition · Shift+click moves selected."
+                    ? "Click to place an initial condition on a Scalar ODE, Dynamical System, or Discrete Map · Drag markers to reposition · Shift+click moves selected."
                     : pendingIntegral
                       ? `Click a second point on ${pendingFn?.name ?? "curve"} to set b (a = ${formatValue(pendingIntegral.a, 2)}).`
                       : "Click a function curve to place the first integral bound (a).";
@@ -12846,6 +13600,17 @@ export default function Gpu2dPlotApp() {
                 onRemoveOdeIC={removeOdeIC}
                 selectedEquilibrium={selectedEquilibrium}
                 onSelectEquilibrium={setSelectedEquilibrium}
+                discreteMapOrbits={discreteMapOrbits}
+                discreteMapLyapunovs={discreteMapLyapunovs}
+                discreteMapPeriodic={discreteMapPeriodic}
+                discreteMapBasinLegends={fieldSceneData.basinLegends}
+                discreteMapAnimations={discreteMapAnimMap}
+                onToggleDiscreteAnimation={handleToggleDiscreteAnimation}
+                onStepDiscreteAnimation={handleStepDiscreteAnimation}
+                onResetDiscreteAnimation={handleResetDiscreteAnimation}
+                onScrubDiscreteAnimation={handleScrubDiscreteAnimation}
+                selectedPeriodicOrbit={selectedPeriodicOrbit}
+                onSelectPeriodicOrbit={setSelectedPeriodicOrbit}
                 params={params}
               />
 

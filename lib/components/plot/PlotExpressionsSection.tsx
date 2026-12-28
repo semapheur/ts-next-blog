@@ -33,10 +33,33 @@ import {
   type EquilibriumAnalysis,
   type OdeIntegrationResult,
 } from "lib/graphing/odeEngine";
+import {
+  DEFAULT_DISCRETE_ATTRACTOR,
+  DEFAULT_DISCRETE_BASINS,
+  DEFAULT_DISCRETE_MAP_SETTINGS,
+  DEFAULT_DISCRETE_PERIODIC,
+  type BasinLegendEntry,
+  type DiscreteLyapunovResult,
+  type DiscreteOrbitResult,
+  type PeriodicOrbitAnalysis,
+} from "lib/graphing/discreteMapEngine";
+import {
+  OdeEquilibriaSection,
+  OdeInitialConditionsSection,
+  OdeSolverSection,
+} from "./PlotOdeControls";
+import {
+  DiscreteMapAnimationBar,
+  DiscreteMapBasinLegend,
+  DiscreteMapInitialConditionsSection,
+  DiscreteMapPeriodicSection,
+} from "./PlotDiscreteMapControls";
 import type {
   AngleUnit,
   BivariateGradientFieldConfig,
   BivariateInspectionPoint,
+  DiscreteMapAttractorMode,
+  DiscreteMapItem,
   OdeInitialCondition,
   OdeSolverConfig,
   PolarVisualizationItem,
@@ -48,11 +71,6 @@ import type {
   VectorFieldScalarOverlayConfig,
   VisualizationItem,
 } from "lib/graphing/types";
-import {
-  OdeEquilibriaSection,
-  OdeInitialConditionsSection,
-  OdeSolverSection,
-} from "./PlotOdeControls";
 import {
   extractParametersFromExpression,
   extractParametersFromExpressions,
@@ -85,7 +103,8 @@ export type Plot2dAddKind =
   | "contour"
   | "quiver"
   | "heatmap"
-  | "scalarOde";
+  | "scalarOde"
+  | "discreteMap";
 
 export interface CompiledExprEntry {
   tex?: string;
@@ -164,6 +183,19 @@ interface PlotExpressionsSectionProps {
   selectedEquilibrium?: { itemId: string; eqIndex: number } | null;
   onSelectEquilibrium?: (
     target: { itemId: string; eqIndex: number } | null,
+  ) => void;
+  discreteMapOrbits?: Map<string, DiscreteOrbitResult>;
+  discreteMapLyapunovs?: Map<string, DiscreteLyapunovResult>;
+  discreteMapPeriodic?: Map<string, PeriodicOrbitAnalysis[]>;
+  discreteMapBasinLegends?: Map<string, BasinLegendEntry[]>;
+  discreteMapAnimations?: Map<string, { playing: boolean; step: number }>;
+  onToggleDiscreteAnimation?: (itemId: string) => void;
+  onStepDiscreteAnimation?: (itemId: string) => void;
+  onResetDiscreteAnimation?: (itemId: string) => void;
+  onScrubDiscreteAnimation?: (itemId: string, step: number) => void;
+  selectedPeriodicOrbit?: { itemId: string; orbitId: string } | null;
+  onSelectPeriodicOrbit?: (
+    target: { itemId: string; orbitId: string } | null,
   ) => void;
 }
 
@@ -2444,6 +2476,508 @@ function ScalarOdeRow({
   );
 }
 
+function DiscreteMapRow({
+  item,
+  compiled,
+  actions,
+  supportsHeatmap,
+  supportsColormapRamps,
+  legend,
+  isHeatmapObscured,
+  orbits,
+  lyapunovs,
+  periodic,
+  basinLegend,
+  animState,
+  onToggleAnimation,
+  onStepAnimation,
+  onResetAnimation,
+  onScrubAnimation,
+  selectedIC,
+  onSelectIC,
+  onAddIC,
+  onUpdateIC,
+  onRemoveIC,
+  selectedPeriodicOrbit,
+  onSelectPeriodicOrbit,
+}: {
+  item: DiscreteMapItem;
+  compiled?: CompiledQuiverEntry;
+  actions: SharedRowActions;
+  supportsHeatmap: boolean;
+  supportsColormapRamps: boolean;
+  legend?: CodomainLegendMeta;
+  isHeatmapObscured: boolean;
+  orbits?: Map<string, DiscreteOrbitResult>;
+  lyapunovs?: Map<string, DiscreteLyapunovResult>;
+  periodic?: PeriodicOrbitAnalysis[];
+  basinLegend?: BasinLegendEntry[];
+  animState?: { playing: boolean; step: number };
+  onToggleAnimation?: (itemId: string) => void;
+  onStepAnimation?: (itemId: string) => void;
+  onResetAnimation?: (itemId: string) => void;
+  onScrubAnimation?: (itemId: string, step: number) => void;
+  selectedIC?: { itemId: string; icId: string } | null;
+  onSelectIC?: (target: { itemId: string; icId: string } | null) => void;
+  onAddIC?: (itemId: string) => void;
+  onUpdateIC?: (
+    itemId: string,
+    icId: string,
+    patch: Partial<OdeInitialCondition>,
+  ) => void;
+  onRemoveIC?: (itemId: string, icId: string) => void;
+  selectedPeriodicOrbit?: { itemId: string; orbitId: string } | null;
+  onSelectPeriodicOrbit?: (
+    target: { itemId: string; orbitId: string } | null,
+  ) => void;
+}) {
+  const rowParams = actions.params
+    ? extractParametersFromExpressions([
+        { expr: item.xExpr, context: "scalar2d" },
+        { expr: item.yExpr, context: "scalar2d" },
+      ])
+    : [];
+  const attr = { ...DEFAULT_DISCRETE_ATTRACTOR, ...item.attractor };
+  const periodicCfg = { ...DEFAULT_DISCRETE_PERIODIC, ...item.periodic };
+  const basinCfg = { ...DEFAULT_DISCRETE_BASINS, ...item.basins };
+  const effectiveAttractorMode: DiscreteMapAttractorMode = supportsHeatmap
+    ? attr.renderMode
+    : "cloud";
+
+  return (
+    <ExpressionRowShell
+      name={item.name}
+      color={item.color}
+      visible={item.visible}
+      title={`Discrete Map ${item.name}`}
+      expand={{}}
+      actions={actions}
+      error={compiled?.error}
+      rowParams={rowParams}
+    >
+      {!compiled?.error &&
+        !actions.open &&
+        compiled?.pTex &&
+        compiled?.qTex && (
+          <TexPreview
+            math={`x_{n+1} = ${compiled.pTex},\\; y_{n+1} = ${compiled.qTex}`}
+          />
+        )}
+
+      {actions.open && (
+        <div className="flex flex-col gap-2 pl-6">
+          <LabeledExpressionRow
+            prefix="xₙ₊₁="
+            prefixClassName="w-8 shrink-0 font-mono text-[10px] text-text/70"
+            mode={actions.inputMode}
+            ariaLabel={`Discrete map x_{n+1} = f(x, y) for ${item.name}`}
+            keyboardLabel={`${item.name} x_{n+1}`}
+            value={item.xExpr}
+            onChange={(xExpr) => actions.onUpdate({ xExpr })}
+            hasError={Boolean(compiled?.error)}
+          />
+          <LabeledExpressionRow
+            prefix="yₙ₊₁="
+            prefixClassName="w-8 shrink-0 font-mono text-[10px] text-text/70"
+            mode={actions.inputMode}
+            ariaLabel={`Discrete map y_{n+1} = g(x, y) for ${item.name}`}
+            keyboardLabel={`${item.name} y_{n+1}`}
+            value={item.yExpr}
+            onChange={(yExpr) => actions.onUpdate({ yExpr })}
+            hasError={Boolean(compiled?.error)}
+          />
+
+          <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-text/10 dark:border-white/10">
+            <PlotNumField
+              label="Iter N"
+              value={item.iterations}
+              step={20}
+              min={1}
+              max={10000}
+              onChange={(iterations) =>
+                actions.onUpdate({
+                  iterations: Math.max(1, Math.round(iterations)),
+                })
+              }
+            />
+            <PlotNumField
+              label="Transient"
+              value={item.transient}
+              step={20}
+              min={0}
+              max={5000}
+              onChange={(transient) =>
+                actions.onUpdate({
+                  transient: Math.max(0, Math.round(transient)),
+                })
+              }
+            />
+            <PlotNumField
+              label="Escape R"
+              value={item.escapeRadius}
+              step={10}
+              min={2}
+              max={10000}
+              onChange={(escapeRadius) =>
+                actions.onUpdate({ escapeRadius: Math.max(2, escapeRadius) })
+              }
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5 pt-1 border-t border-text/10 dark:border-white/10">
+            <div className="flex items-center justify-between gap-2">
+              <CheckboxControl
+                label="Orbits"
+                checked={item.showOrbits}
+                onChange={(showOrbits) => actions.onUpdate({ showOrbits })}
+              />
+              {item.showOrbits && (
+                <PlotSegmented<"points" | "connected">
+                  size="xs"
+                  fullWidth={false}
+                  ariaLabel={`Orbit style for ${item.name}`}
+                  value={item.connectLines ? "connected" : "points"}
+                  onChange={(mode) =>
+                    actions.onUpdate({ connectLines: mode === "connected" })
+                  }
+                  options={[
+                    { value: "points", label: "Points" },
+                    { value: "connected", label: "Connected" },
+                  ]}
+                />
+              )}
+            </div>
+            {item.showOrbits && (
+              <div className="grid grid-cols-2 gap-1.5 pl-5">
+                <SliderControl
+                  label="Point size"
+                  valueText={`${item.pointSize.toFixed(1)}px`}
+                  min={1.2}
+                  max={6}
+                  step={0.2}
+                  value={item.pointSize}
+                  defaultValue={DEFAULT_DISCRETE_MAP_SETTINGS.pointSize}
+                  onChange={(pointSize) => actions.onUpdate({ pointSize })}
+                />
+                {item.connectLines && (
+                  <SliderControl
+                    label="Line width"
+                    valueText={`${item.lineWidth.toFixed(1)}px`}
+                    min={0.6}
+                    max={3.5}
+                    step={0.1}
+                    value={item.lineWidth}
+                    defaultValue={DEFAULT_DISCRETE_MAP_SETTINGS.lineWidth}
+                    onChange={(lineWidth) => actions.onUpdate({ lineWidth })}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+
+          <DiscreteMapAnimationBar
+            itemId={item.id}
+            maxSteps={item.iterations}
+            speed={item.animationSpeed}
+            animState={animState}
+            onTogglePlay={onToggleAnimation}
+            onStep={onStepAnimation}
+            onReset={onResetAnimation}
+            onScrub={onScrubAnimation}
+            onChangeSpeed={(animationSpeed) =>
+              actions.onUpdate({ animationSpeed })
+            }
+          />
+
+          <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
+            <div className="flex items-center justify-between gap-2">
+              <CheckboxControl
+                label="Strange attractor"
+                checked={attr.enabled}
+                onChange={(enabled) =>
+                  actions.onUpdate({ attractor: { ...attr, enabled } })
+                }
+              />
+              {attr.enabled && supportsHeatmap && (
+                <PlotSegmented<DiscreteMapAttractorMode>
+                  size="xs"
+                  fullWidth={false}
+                  ariaLabel={`Attractor visualization mode for ${item.name}`}
+                  value={effectiveAttractorMode}
+                  onChange={(renderMode) =>
+                    actions.onUpdate({ attractor: { ...attr, renderMode } })
+                  }
+                  options={[
+                    { value: "cloud", label: "Cloud" },
+                    { value: "density", label: "Density" },
+                  ]}
+                />
+              )}
+            </div>
+
+            {attr.enabled && (
+              <div className="flex flex-col gap-1.5 pl-5">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <PlotNumField
+                    label="Samples"
+                    value={attr.iterations}
+                    step={500}
+                    min={200}
+                    max={25000}
+                    onChange={(iterations) =>
+                      actions.onUpdate({
+                        attractor: {
+                          ...attr,
+                          iterations: Math.max(200, Math.round(iterations)),
+                        },
+                      })
+                    }
+                  />
+                  <PlotNumField
+                    label="Burn-in"
+                    value={attr.transient}
+                    step={20}
+                    min={0}
+                    max={2000}
+                    onChange={(transient) =>
+                      actions.onUpdate({
+                        attractor: {
+                          ...attr,
+                          transient: Math.max(0, Math.round(transient)),
+                        },
+                      })
+                    }
+                  />
+                </div>
+
+                {effectiveAttractorMode === "cloud" ? (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <SliderControl
+                      label="Dot size"
+                      valueText={`${attr.pointSize.toFixed(1)}px`}
+                      min={0.7}
+                      max={3.5}
+                      step={0.1}
+                      value={attr.pointSize}
+                      defaultValue={DEFAULT_DISCRETE_ATTRACTOR.pointSize}
+                      onChange={(pointSize) =>
+                        actions.onUpdate({
+                          attractor: { ...attr, pointSize },
+                        })
+                      }
+                    />
+                    <SliderControl
+                      label="Opacity"
+                      valueText={`${Math.round(attr.pointOpacity * 100)}%`}
+                      min={0.15}
+                      max={1}
+                      step={0.05}
+                      value={attr.pointOpacity}
+                      defaultValue={DEFAULT_DISCRETE_ATTRACTOR.pointOpacity}
+                      onChange={(pointOpacity) =>
+                        actions.onUpdate({
+                          attractor: { ...attr, pointOpacity },
+                        })
+                      }
+                    />
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1.5">
+                    {isHeatmapObscured && (
+                      <span className="text-[10px] text-amber-700 dark:text-amber-300">
+                        Another visible heatmap above this item takes priority.
+                      </span>
+                    )}
+                    {supportsColormapRamps && (
+                      <RampSelect
+                        label="Density ramp"
+                        value={attr.rampId}
+                        onChange={(rampId: RampId) =>
+                          actions.onUpdate({ attractor: { ...attr, rampId } })
+                        }
+                      />
+                    )}
+                    <SliderControl
+                      label="Density opacity"
+                      valueText={`${Math.round(attr.heatmapOpacity * 100)}%`}
+                      min={0.15}
+                      max={1}
+                      step={0.05}
+                      value={attr.heatmapOpacity}
+                      defaultValue={DEFAULT_DISCRETE_ATTRACTOR.heatmapOpacity}
+                      onChange={(heatmapOpacity) =>
+                        actions.onUpdate({
+                          attractor: { ...attr, heatmapOpacity },
+                        })
+                      }
+                    />
+                    <RampPreviewBar
+                      rampId={attr.rampId}
+                      legend={legend}
+                      rangePrefix="hits"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
+            <div className="flex items-center justify-between gap-2">
+              <CheckboxControl
+                label="Periodic orbits"
+                checked={periodicCfg.enabled}
+                onChange={(enabled) =>
+                  actions.onUpdate({ periodic: { ...periodicCfg, enabled } })
+                }
+              />
+              {periodicCfg.enabled && (
+                <CheckboxControl
+                  label="Labels"
+                  checked={periodicCfg.showLabels}
+                  onChange={(showLabels) =>
+                    actions.onUpdate({
+                      periodic: { ...periodicCfg, showLabels },
+                    })
+                  }
+                />
+              )}
+            </div>
+            {periodicCfg.enabled && (
+              <div className="flex flex-col gap-1.5 pl-5">
+                <SliderControl
+                  label="Max period p"
+                  valueText={`1..${Math.round(periodicCfg.maxPeriod)}`}
+                  min={1}
+                  max={6}
+                  step={1}
+                  value={periodicCfg.maxPeriod}
+                  defaultValue={DEFAULT_DISCRETE_PERIODIC.maxPeriod}
+                  onChange={(maxPeriod) =>
+                    actions.onUpdate({
+                      periodic: {
+                        ...periodicCfg,
+                        maxPeriod: Math.max(
+                          1,
+                          Math.min(6, Math.round(maxPeriod)),
+                        ),
+                      },
+                    })
+                  }
+                />
+                <DiscreteMapPeriodicSection
+                  itemId={item.id}
+                  periodic={periodic ?? []}
+                  selectedPeriodicOrbit={selectedPeriodicOrbit}
+                  onSelectPeriodicOrbit={onSelectPeriodicOrbit}
+                />
+              </div>
+            )}
+          </div>
+
+          {supportsHeatmap && (
+            <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
+              <CheckboxControl
+                label="Basins of attraction"
+                checked={basinCfg.enabled}
+                onChange={(enabled) =>
+                  actions.onUpdate({ basins: { ...basinCfg, enabled } })
+                }
+              />
+              {basinCfg.enabled && (
+                <div className="flex flex-col gap-1.5 pl-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] text-text/65">Grid</span>
+                    <PlotSegmented<"80" | "120" | "180">
+                      size="xs"
+                      fullWidth={false}
+                      ariaLabel={`Basin grid resolution for ${item.name}`}
+                      value={
+                        basinCfg.resolution <= 96
+                          ? "80"
+                          : basinCfg.resolution <= 150
+                            ? "120"
+                            : "180"
+                      }
+                      onChange={(v) =>
+                        actions.onUpdate({
+                          basins: { ...basinCfg, resolution: Number(v) },
+                        })
+                      }
+                      options={[
+                        { value: "80", label: "Low" },
+                        { value: "120", label: "Med" },
+                        { value: "180", label: "High" },
+                      ]}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <PlotNumField
+                      label="Max steps"
+                      value={basinCfg.maxIterations}
+                      step={10}
+                      min={15}
+                      max={250}
+                      onChange={(maxIterations) =>
+                        actions.onUpdate({
+                          basins: {
+                            ...basinCfg,
+                            maxIterations: Math.max(
+                              15,
+                              Math.round(maxIterations),
+                            ),
+                          },
+                        })
+                      }
+                    />
+                    <SliderControl
+                      label="Opacity"
+                      valueText={`${Math.round(basinCfg.opacity * 100)}%`}
+                      min={0.15}
+                      max={0.95}
+                      step={0.05}
+                      value={basinCfg.opacity}
+                      defaultValue={DEFAULT_DISCRETE_BASINS.opacity}
+                      onChange={(opacity) =>
+                        actions.onUpdate({ basins: { ...basinCfg, opacity } })
+                      }
+                    />
+                  </div>
+                  <DiscreteMapBasinLegend
+                    entries={basinLegend ?? []}
+                    isObscured={isHeatmapObscured}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="pt-1 border-t border-text/10 dark:border-white/10">
+            <CheckboxControl
+              label="Lyapunov exponents (λ₁, λ₂)"
+              checked={item.showLyapunov}
+              onChange={(showLyapunov) => actions.onUpdate({ showLyapunov })}
+            />
+          </div>
+
+          <DiscreteMapInitialConditionsSection
+            itemId={item.id}
+            initialConditions={item.initialConditions}
+            orbits={orbits}
+            lyapunovs={lyapunovs}
+            showLyapunov={item.showLyapunov}
+            selectedIC={selectedIC}
+            onSelectIC={onSelectIC}
+            onAddIC={onAddIC}
+            onUpdateIC={onUpdateIC}
+            onRemoveIC={onRemoveIC}
+          />
+        </div>
+      )}
+    </ExpressionRowShell>
+  );
+}
+
 function HeatmapRow({
   item,
   compiled,
@@ -2564,6 +3098,17 @@ export default function PlotExpressionsSection({
   onRemoveOdeIC,
   selectedEquilibrium,
   onSelectEquilibrium,
+  discreteMapOrbits,
+  discreteMapLyapunovs,
+  discreteMapPeriodic,
+  discreteMapBasinLegends,
+  discreteMapAnimations,
+  onToggleDiscreteAnimation,
+  onStepDiscreteAnimation,
+  onResetDiscreteAnimation,
+  onScrubDiscreteAnimation,
+  selectedPeriodicOrbit,
+  onSelectPeriodicOrbit,
 }: PlotExpressionsSectionProps) {
   const [inputMode, setInputMode] = useState<ExprInputMode>("canvas");
   const angleStep = angleUnit === "deg" ? 15 : 0.25;
@@ -2576,7 +3121,10 @@ export default function PlotExpressionsSection({
     { kind: "contour", label: "Function f(x,y)" },
     { kind: "quiver", label: "Vector field (P, Q)" },
     ...(coordMode === "cartesian"
-      ? [{ kind: "scalarOde" as Plot2dAddKind, label: "Scalar ODE" }]
+      ? [
+          { kind: "scalarOde" as Plot2dAddKind, label: "Scalar ODE" },
+          { kind: "discreteMap" as Plot2dAddKind, label: "Discrete Map" },
+        ]
       : []),
   ];
 
@@ -2764,6 +3312,47 @@ export default function PlotExpressionsSection({
                 onRemoveOdeIC={onRemoveOdeIC}
               />
             );
+          case "discreteMap": {
+            const hmKey = item.basins?.enabled
+              ? `${item.id}:basins`
+              : item.attractor?.enabled &&
+                  item.attractor?.renderMode === "density"
+                ? `${item.id}:density`
+                : null;
+            return (
+              <DiscreteMapRow
+                key={item.id}
+                item={item}
+                compiled={quiverCompiledMap.get(item.id)}
+                actions={actions}
+                supportsHeatmap={supportsHeatmap}
+                supportsColormapRamps={supportsColormapRamps}
+                legend={legendById?.get(`${item.id}:density`)}
+                isHeatmapObscured={
+                  supportsHeatmap &&
+                  item.visible &&
+                  hmKey !== null &&
+                  visibleHeatmapIds[0] !== hmKey
+                }
+                orbits={discreteMapOrbits}
+                lyapunovs={discreteMapLyapunovs}
+                periodic={discreteMapPeriodic?.get(item.id)}
+                basinLegend={discreteMapBasinLegends?.get(item.id)}
+                animState={discreteMapAnimations?.get(item.id)}
+                onToggleAnimation={onToggleDiscreteAnimation}
+                onStepAnimation={onStepDiscreteAnimation}
+                onResetAnimation={onResetDiscreteAnimation}
+                onScrubAnimation={onScrubDiscreteAnimation}
+                selectedIC={selectedOdeIC}
+                onSelectIC={onSelectOdeIC}
+                onAddIC={onAddOdeIC}
+                onUpdateIC={onUpdateOdeIC}
+                onRemoveIC={onRemoveOdeIC}
+                selectedPeriodicOrbit={selectedPeriodicOrbit}
+                onSelectPeriodicOrbit={onSelectPeriodicOrbit}
+              />
+            );
+          }
         }
       })}
     </PlotSection>
