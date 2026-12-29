@@ -24,6 +24,13 @@ import {
   type BivariateDiffResult,
   type VectorFieldInspectResult,
 } from "lib/graphing/bivariateCalculus";
+import ScalarInspectionInfo, {
+  fromBivariateDiffResult,
+} from "./ScalarInspectionInfo";
+import CriticalPointsPanel, {
+  type HoveredCriticalPoint,
+} from "./CriticalPointsPanel";
+import type { CriticalPoint3D } from "lib/graphing/plot3dTypes";
 import {
   DEFAULT_DYNAMIC_SYSTEM_SETTINGS,
   DEFAULT_ODE_SOLVER_SCALAR,
@@ -58,12 +65,25 @@ import type {
   AngleUnit,
   BivariateGradientFieldConfig,
   BivariateInspectionPoint,
+  DerivativeResult,
   DiscreteMapAttractorMode,
   DiscreteMapItem,
+  ExtremumItem,
+  ExtremumPoint,
+  InflectionItem,
+  InflectionPoint,
+  IntegralItem,
+  IntegralResult,
+  IntersectionItem,
+  IntersectionPoint,
   OdeInitialCondition,
   OdeSolverConfig,
   PolarVisualizationItem,
+  RealFunctionItem,
+  RootItem,
+  RootPoint,
   StreamlineDirection,
+  TangentItem,
   VectorFieldCurlConfig,
   VectorFieldDivergenceConfig,
   VectorFieldDynamicalSystemConfig,
@@ -151,6 +171,7 @@ interface PlotExpressionsSectionProps {
   onMoveItem?: (id: string, direction: "up" | "down") => void;
   onAddTangent?: (functionId: string) => void;
   onAddIntegral?: (functionId: string) => void;
+  realCalculus?: RealFunctionCalculusProps;
   visibleHeatmapIds?: string[];
   supportsHeatmap?: boolean;
   supportsColormapRamps?: boolean;
@@ -169,6 +190,9 @@ interface PlotExpressionsSectionProps {
     patch: Partial<BivariateInspectionPoint>,
   ) => void;
   onRemoveInspectionPoint?: (functionId: string, pointId: string) => void;
+  criticalPoints?: Map<string, CriticalPoint3D[]>;
+  hoveredCriticalPoint?: HoveredCriticalPoint | null;
+  onHoverCriticalPoint?: (cp: HoveredCriticalPoint | null) => void;
   odeResults?: Map<string, OdeIntegrationResult>;
   odeEquilibria?: Map<string, EquilibriumAnalysis[]>;
   selectedOdeIC?: { itemId: string; icId: string } | null;
@@ -197,6 +221,38 @@ interface PlotExpressionsSectionProps {
   onSelectPeriodicOrbit?: (
     target: { itemId: string; orbitId: string } | null,
   ) => void;
+}
+
+export interface RealFunctionCalculusProps {
+  allRealFunctions: RealFunctionItem[];
+  tangents: TangentItem[];
+  tangentResults: Map<string, DerivativeResult>;
+  onUpdateTangent: (id: string, patch: Partial<TangentItem>) => void;
+  onRemoveTangent: (id: string) => void;
+  integrals: IntegralItem[];
+  integralResults: Map<string, IntegralResult>;
+  onUpdateIntegral: (id: string, patch: Partial<IntegralItem>) => void;
+  onRemoveIntegral: (id: string) => void;
+  extremaItems: ExtremumItem[];
+  inflectionItems: InflectionItem[];
+  rootItems: RootItem[];
+  intersectionItems: IntersectionItem[];
+  extremaResults: Map<string, ExtremumPoint[]>;
+  inflectionResults: Map<string, InflectionPoint[]>;
+  rootResults: Map<string, RootPoint[]>;
+  intersectionResults: Map<string, IntersectionPoint[]>;
+  onToggleExtremum: (functionId: string) => void;
+  onToggleInflection: (functionId: string) => void;
+  onToggleRoot: (functionId: string) => void;
+  onAddIntersection: (functionIdA: string, functionIdB: string) => void;
+  onUpdateExtremum: (id: string, patch: Partial<ExtremumItem>) => void;
+  onRemoveExtremum: (id: string) => void;
+  onUpdateInflection: (id: string, patch: Partial<InflectionItem>) => void;
+  onRemoveInflection: (id: string) => void;
+  onUpdateRoot: (id: string, patch: Partial<RootItem>) => void;
+  onRemoveRoot: (id: string) => void;
+  onUpdateIntersection: (id: string, patch: Partial<IntersectionItem>) => void;
+  onRemoveIntersection: (id: string) => void;
 }
 
 interface SharedRowActions {
@@ -469,6 +525,694 @@ function ExpressionRowShell({
   );
 }
 
+function RealFunctionCalculusControls({
+  item,
+  calc,
+  onAddTangent,
+  onAddIntegral,
+}: {
+  item: Extract<Plot2dExprItem, { kind: "function" }>;
+  calc: RealFunctionCalculusProps;
+  onAddTangent?: (functionId: string) => void;
+  onAddIntegral?: (functionId: string) => void;
+}) {
+  const fnTangents = calc.tangents.filter((t) => t.functionId === item.id);
+  const fnIntegrals = calc.integrals.filter((i) => i.functionId === item.id);
+
+  return (
+    <div className="flex flex-col gap-2.5 pl-6 pt-1.5 border-t border-text/10 dark:border-white/10">
+      {/* Tangents & Derivatives */}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] uppercase tracking-wider text-text/55">
+            Tangents &amp; Derivatives ({fnTangents.length})
+          </span>
+          {onAddTangent && (
+            <button
+              type="button"
+              onClick={() => onAddTangent(item.id)}
+              className="rounded-sm border border-text/20 dark:border-white/20 px-1.5 py-0.5 text-[10px] font-medium text-text/85 hover:bg-text/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              + Add
+            </button>
+          )}
+        </div>
+
+        {fnTangents.length === 0 ? (
+          <p className="text-[10.5px] text-text/50">
+            Click + Add or use Tangent mode on this curve.
+          </p>
+        ) : (
+          <div className="divide-y divide-text/10 dark:divide-white/10 rounded-sm border border-text/12 dark:border-white/12 px-2">
+            {fnTangents.map((tan) => {
+              const deriv = calc.tangentResults.get(tan.id);
+              return (
+                <div key={tan.id} className="py-1.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex items-center gap-1.5 text-[11px] font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={tan.enabled}
+                        onChange={(e) =>
+                          calc.onUpdateTangent(tan.id, {
+                            enabled: e.target.checked,
+                          })
+                        }
+                        className="accent-secondary"
+                      />
+                      <span>x = {formatValue(tan.x, 3)}</span>
+                    </label>
+                    <PlotRemoveButton
+                      onClick={() => calc.onRemoveTangent(tan.id)}
+                      label="Remove tangent"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="w-24 shrink-0">
+                      <PlotNumField
+                        label="x ="
+                        inline
+                        value={tan.x}
+                        step={0.1}
+                        onChange={(x) => calc.onUpdateTangent(tan.id, { x })}
+                      />
+                    </div>
+                    <div className="min-w-0 text-right font-mono text-[10.5px] tabular-nums text-text/80">
+                      {deriv?.y !== null && deriv?.y !== undefined ? (
+                        <span>y={formatValue(deriv.y, 3)}</span>
+                      ) : (
+                        <span className="text-amber-600 dark:text-amber-400">
+                          y undef
+                        </span>
+                      )}
+                      <span className="mx-1 text-text/30">·</span>
+                      {deriv?.differentiable && deriv.slope !== null ? (
+                        <span className="font-semibold text-text">
+                          {item.name}′={formatValue(deriv.slope, 4)}
+                        </span>
+                      ) : (
+                        <span className="text-amber-600 dark:text-amber-400">
+                          {deriv?.reason ?? "Derivative undefined"}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] tabular-nums">
+                    <span className="text-text/75">
+                      {deriv?.secondDifferentiable &&
+                      deriv.secondDerivative !== null ? (
+                        <>
+                          {item.name}″={formatValue(deriv.secondDerivative, 4)}
+                        </>
+                      ) : (
+                        <span className="text-amber-600 dark:text-amber-400">
+                          {deriv?.secondReason ?? `${item.name}″ undef`}
+                        </span>
+                      )}
+                    </span>
+                    {deriv?.concavity === "convex" && (
+                      <span className="font-sans text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                        Convex (concave up)
+                      </span>
+                    )}
+                    {deriv?.concavity === "concave" && (
+                      <span className="font-sans text-[10px] font-medium text-sky-600 dark:text-sky-400">
+                        Concave (concave down)
+                      </span>
+                    )}
+                    {deriv?.concavity === "inconclusive" && (
+                      <span className="font-sans text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                        Inconclusive ({item.name}″ = 0)
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[10.5px] text-text/75">
+                    <label className="flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={tan.showLine}
+                        onChange={(e) =>
+                          calc.onUpdateTangent(tan.id, {
+                            showLine: e.target.checked,
+                          })
+                        }
+                        className="accent-secondary"
+                      />
+                      <span>Line</span>
+                    </label>
+                    <label className="flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={tan.showCoords}
+                        onChange={(e) =>
+                          calc.onUpdateTangent(tan.id, {
+                            showCoords: e.target.checked,
+                          })
+                        }
+                        className="accent-secondary"
+                      />
+                      <span>Coords</span>
+                    </label>
+                    <label className="flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={tan.showDerivative}
+                        onChange={(e) =>
+                          calc.onUpdateTangent(tan.id, {
+                            showDerivative: e.target.checked,
+                          })
+                        }
+                        className="accent-secondary"
+                      />
+                      <span>f′(x)</span>
+                    </label>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Definite Integrals */}
+      <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] uppercase tracking-wider text-text/55">
+            Definite Integrals ({fnIntegrals.length})
+          </span>
+          {onAddIntegral && (
+            <button
+              type="button"
+              onClick={() => onAddIntegral(item.id)}
+              className="rounded-sm border border-text/20 dark:border-white/20 px-1.5 py-0.5 text-[10px] font-medium text-text/85 hover:bg-text/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              + Add
+            </button>
+          )}
+        </div>
+
+        {fnIntegrals.length === 0 ? (
+          <p className="text-[10.5px] text-text/50">
+            Click + Add or use Integral mode on this curve.
+          </p>
+        ) : (
+          <>
+            <div className="flex items-center gap-3 text-[10px] text-text/65">
+              <span className="inline-flex items-center gap-1">
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-2 w-2 rounded-xs bg-emerald-600/45 border border-emerald-700/50"
+                />
+                Positive
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-2 w-2 rounded-xs bg-red-600/35 border border-red-700/50"
+                  style={{
+                    backgroundImage:
+                      "repeating-linear-gradient(-45deg, transparent, transparent 2px, rgba(185,28,28,0.45) 2px, rgba(185,28,28,0.45) 3.5px)",
+                  }}
+                />
+                Negative (hatched)
+              </span>
+            </div>
+            <div className="divide-y divide-text/10 dark:divide-white/10 rounded-sm border border-text/12 dark:border-white/12 px-2">
+              {fnIntegrals.map((intItem) => {
+                const res = calc.integralResults.get(intItem.id);
+                return (
+                  <div key={intItem.id} className="py-1.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="flex min-w-0 items-center gap-1.5 text-xs font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={intItem.enabled}
+                          onChange={(e) =>
+                            calc.onUpdateIntegral(intItem.id, {
+                              enabled: e.target.checked,
+                            })
+                          }
+                          className="accent-secondary"
+                        />
+                        <div className="min-w-0 overflow-x-auto">
+                          <Tex
+                            math={`I = \\int_{${formatValue(intItem.a, 2)}}^{${formatValue(intItem.b, 2)}} ${item.name}(x)\\,dx`}
+                            errorColor="#dc2626"
+                            className="text-xs"
+                          />
+                        </div>
+                      </label>
+                      <PlotRemoveButton
+                        onClick={() => calc.onRemoveIntegral(intItem.id)}
+                        label="Remove integral"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <PlotNumField
+                        label="a ="
+                        inline
+                        value={intItem.a}
+                        step={0.1}
+                        onChange={(a) =>
+                          calc.onUpdateIntegral(intItem.id, { a })
+                        }
+                      />
+                      <PlotNumField
+                        label="b ="
+                        inline
+                        value={intItem.b}
+                        step={0.1}
+                        onChange={(b) =>
+                          calc.onUpdateIntegral(intItem.id, { b })
+                        }
+                      />
+                    </div>
+                    {res?.valid ? (
+                      <div className="grid grid-cols-2 gap-2 text-[11px] tabular-nums">
+                        <div>
+                          <span className="text-[10px] text-text/60 block">
+                            Signed integral
+                          </span>
+                          <span className="font-mono font-semibold">
+                            {formatValue(res.signed ?? 0, 5)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-text/60 block">
+                            Geometric area
+                          </span>
+                          <span className="font-mono font-semibold">
+                            {formatValue(res.area ?? 0, 5)}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-[10.5px] text-amber-600 dark:text-amber-400">
+                        {res?.warning ?? "Interval cannot be integrated"}
+                      </p>
+                    )}
+                    <div className="flex gap-3 text-[10.5px] text-text/75">
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={intItem.showSigned}
+                          onChange={(e) =>
+                            calc.onUpdateIntegral(intItem.id, {
+                              showSigned: e.target.checked,
+                            })
+                          }
+                          className="accent-secondary"
+                        />
+                        <span>Label I</span>
+                      </label>
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={intItem.showArea}
+                          onChange={(e) =>
+                            calc.onUpdateIntegral(intItem.id, {
+                              showArea: e.target.checked,
+                            })
+                          }
+                          className="accent-secondary"
+                        />
+                        <span>Label area</span>
+                      </label>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Critical Points */}
+      <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
+        {(() => {
+          const extItem = calc.extremaItems.find(
+            (e) => e.functionId === item.id,
+          );
+          const infItem = calc.inflectionItems.find(
+            (f) => f.functionId === item.id,
+          );
+          const rootItem = calc.rootItems.find((r) => r.functionId === item.id);
+          const fnIntersections = calc.intersectionItems.filter(
+            (x) => x.functionIdA === item.id || x.functionIdB === item.id,
+          );
+          const extPts = extItem?.enabled
+            ? (calc.extremaResults.get(extItem.id) ?? [])
+            : [];
+          const infPts = infItem?.enabled
+            ? (calc.inflectionResults.get(infItem.id) ?? [])
+            : [];
+          const rPts = rootItem?.enabled
+            ? (calc.rootResults.get(rootItem.id) ?? [])
+            : [];
+          const existingOtherIds = new Set(
+            fnIntersections.map((x) =>
+              x.functionIdA === item.id ? x.functionIdB : x.functionIdA,
+            ),
+          );
+          const availableOtherFns = calc.allRealFunctions.filter(
+            (f) => f.id !== item.id && !existingOtherIds.has(f.id),
+          );
+          return (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] uppercase tracking-wider text-text/55">
+                  Critical Points
+                </span>
+                {availableOtherFns.length > 0 && (
+                  <select
+                    aria-label={`Add intersection for ${item.name}`}
+                    value=""
+                    onChange={(e) => {
+                      const otherId = e.target.value;
+                      if (otherId) calc.onAddIntersection(item.id, otherId);
+                    }}
+                    className="rounded-sm border border-text/20 dark:border-white/20 bg-transparent px-1.5 py-0.5 text-[10px] font-medium text-text/85 hover:bg-text/5 dark:hover:bg-white/10 cursor-pointer"
+                  >
+                    <option value="">+ Intersect with…</option>
+                    {availableOtherFns.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {item.name} ∩ {f.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {/* Stationary points & extrema */}
+                <div className="rounded-sm border border-text/12 dark:border-white/12 px-2 py-1.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex items-center gap-1.5 text-[11px] font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(extItem?.enabled)}
+                        onChange={() => calc.onToggleExtremum(item.id)}
+                        className="accent-secondary"
+                      />
+                      <span>
+                        Stationary / Extrema
+                        {extItem?.enabled ? ` (${extPts.length})` : ""}
+                      </span>
+                    </label>
+                    {extItem && (
+                      <div className="flex items-center gap-1.5">
+                        <label className="flex items-center gap-1 text-[10.5px] text-text/70 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={extItem.showCoords}
+                            onChange={(e) =>
+                              calc.onUpdateExtremum(extItem.id, {
+                                showCoords: e.target.checked,
+                              })
+                            }
+                            className="accent-secondary"
+                          />
+                          <span>Labels</span>
+                        </label>
+                        <PlotRemoveButton
+                          onClick={() => calc.onRemoveExtremum(extItem.id)}
+                          label="Remove stationary points and extrema"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  {extItem?.enabled &&
+                    (extPts.length === 0 ? (
+                      <p className="pl-4 text-[10.5px] text-text/50">
+                        None in visible range.
+                      </p>
+                    ) : (
+                      <ul className="space-y-0.5 pl-4 font-mono text-[10.5px] tabular-nums text-text/80 max-h-36 overflow-y-auto">
+                        {extPts.map((pt, idx) => (
+                          <li
+                            key={`${extItem.id}-${idx}`}
+                            className="leading-snug"
+                          >
+                            <span
+                              className={
+                                pt.kind === "max"
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : pt.kind === "min"
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : "text-amber-700 dark:text-amber-300"
+                              }
+                            >
+                              {pt.kind === "max"
+                                ? "▲ max"
+                                : pt.kind === "min"
+                                  ? "▼ min"
+                                  : "◇ stationary"}
+                            </span>
+                            {pt.degenerate ? (
+                              <span className="text-[9.5px] text-amber-600 dark:text-amber-400">
+                                {" "}
+                                (deg.)
+                              </span>
+                            ) : pt.stationary === false ? (
+                              <span className="text-[9.5px] text-text/50">
+                                {" "}
+                                (corner)
+                              </span>
+                            ) : null}{" "}
+                            ({formatValue(pt.x, 3)}, {formatValue(pt.y, 3)})
+                            {pt.stationary && (
+                              <span className="block text-[9.5px] text-text/55">
+                                {item.name}′=
+                                {pt.firstDerivative !== null &&
+                                pt.firstDerivative !== undefined
+                                  ? formatValue(pt.firstDerivative, 3)
+                                  : "undef"}
+                                {" · "}
+                                {item.name}″=
+                                {pt.secondDerivative !== null &&
+                                pt.secondDerivative !== undefined
+                                  ? formatValue(pt.secondDerivative, 3)
+                                  : "undef"}
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    ))}
+                </div>
+
+                {/* Inflection points */}
+                <div className="rounded-sm border border-text/12 dark:border-white/12 px-2 py-1.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex items-center gap-1.5 text-[11px] font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(infItem?.enabled)}
+                        onChange={() => calc.onToggleInflection(item.id)}
+                        className="accent-secondary"
+                      />
+                      <span>
+                        Inflections
+                        {infItem?.enabled ? ` (${infPts.length})` : ""}
+                      </span>
+                    </label>
+                    {infItem && (
+                      <div className="flex items-center gap-1.5">
+                        <label className="flex items-center gap-1 text-[10.5px] text-text/70 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={infItem.showCoords}
+                            onChange={(e) =>
+                              calc.onUpdateInflection(infItem.id, {
+                                showCoords: e.target.checked,
+                              })
+                            }
+                            className="accent-secondary"
+                          />
+                          <span>Labels</span>
+                        </label>
+                        <PlotRemoveButton
+                          onClick={() => calc.onRemoveInflection(infItem.id)}
+                          label="Remove inflection points"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  {infItem?.enabled &&
+                    (infPts.length === 0 ? (
+                      <p className="pl-4 text-[10.5px] text-text/50">
+                        None in visible range.
+                      </p>
+                    ) : (
+                      <ul className="space-y-0.5 pl-4 font-mono text-[10.5px] tabular-nums text-text/80 max-h-36 overflow-y-auto">
+                        {infPts.map((pt, idx) => (
+                          <li
+                            key={`${infItem.id}-${idx}`}
+                            className="leading-snug"
+                          >
+                            <span className="text-violet-600 dark:text-violet-400">
+                              ✕ inflect
+                            </span>{" "}
+                            ({formatValue(pt.x, 3)}, {formatValue(pt.y, 3)})
+                            <span className="block text-[9.5px] text-text/55">
+                              {pt.transition === "concave-to-convex"
+                                ? "− → +"
+                                : "+ → −"}
+                              {" · "}
+                              {item.name}′=
+                              {pt.firstDerivative !== null
+                                ? formatValue(pt.firstDerivative, 3)
+                                : "undef"}
+                              {" · "}
+                              {pt.secondDerivativeDefined &&
+                              pt.secondDerivative !== null ? (
+                                <>
+                                  {item.name}″=
+                                  {formatValue(pt.secondDerivative, 3)}
+                                </>
+                              ) : (
+                                <span className="text-amber-600 dark:text-amber-400">
+                                  {item.name}″ undef
+                                </span>
+                              )}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ))}
+                </div>
+
+                {/* Roots */}
+                <div className="rounded-sm border border-text/12 dark:border-white/12 px-2 py-1.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex items-center gap-1.5 text-[11px] font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(rootItem?.enabled)}
+                        onChange={() => calc.onToggleRoot(item.id)}
+                        className="accent-secondary"
+                      />
+                      <span>
+                        Roots{rootItem?.enabled ? ` (${rPts.length})` : ""}
+                      </span>
+                    </label>
+                    {rootItem && (
+                      <div className="flex items-center gap-1.5">
+                        <label className="flex items-center gap-1 text-[10.5px] text-text/70 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={rootItem.showCoords}
+                            onChange={(e) =>
+                              calc.onUpdateRoot(rootItem.id, {
+                                showCoords: e.target.checked,
+                              })
+                            }
+                            className="accent-secondary"
+                          />
+                          <span>Labels</span>
+                        </label>
+                        <PlotRemoveButton
+                          onClick={() => calc.onRemoveRoot(rootItem.id)}
+                          label="Remove roots"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  {rootItem?.enabled &&
+                    (rPts.length === 0 ? (
+                      <p className="pl-4 text-[10.5px] text-text/50">
+                        None in visible range.
+                      </p>
+                    ) : (
+                      <ul className="flex flex-wrap gap-x-2.5 gap-y-0.5 pl-4 font-mono text-[10.5px] tabular-nums text-text/80 max-h-28 overflow-y-auto">
+                        {rPts.map((pt, idx) => (
+                          <li key={`${rootItem.id}-${idx}`}>
+                            ({formatValue(pt.x, 3)}, 0)
+                          </li>
+                        ))}
+                      </ul>
+                    ))}
+                </div>
+
+                {/* Intersections involving this curve */}
+                {fnIntersections.map((xItem) => {
+                  const otherId =
+                    xItem.functionIdA === item.id
+                      ? xItem.functionIdB
+                      : xItem.functionIdA;
+                  const otherFn = calc.allRealFunctions.find(
+                    (f) => f.id === otherId,
+                  );
+                  const pts = xItem.enabled
+                    ? (calc.intersectionResults.get(xItem.id) ?? [])
+                    : [];
+                  return (
+                    <div
+                      key={xItem.id}
+                      className="rounded-sm border border-text/12 dark:border-white/12 px-2 py-1.5 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="flex items-center gap-1.5 text-[11px] font-medium cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={xItem.enabled}
+                            onChange={(e) =>
+                              calc.onUpdateIntersection(xItem.id, {
+                                enabled: e.target.checked,
+                              })
+                            }
+                            className="accent-secondary"
+                          />
+                          <span>
+                            {item.name} ∩ {otherFn?.name ?? "g"}
+                            {xItem.enabled ? ` (${pts.length})` : ""}
+                          </span>
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <label className="flex items-center gap-1 text-[10.5px] text-text/70 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={xItem.showCoords}
+                              onChange={(e) =>
+                                calc.onUpdateIntersection(xItem.id, {
+                                  showCoords: e.target.checked,
+                                })
+                              }
+                              className="accent-secondary"
+                            />
+                            <span>Labels</span>
+                          </label>
+                          <PlotRemoveButton
+                            onClick={() => calc.onRemoveIntersection(xItem.id)}
+                            label="Remove intersection"
+                          />
+                        </div>
+                      </div>
+                      {xItem.enabled &&
+                        (pts.length === 0 ? (
+                          <p className="pl-4 text-[10.5px] text-text/50">
+                            None in visible range.
+                          </p>
+                        ) : (
+                          <ul className="space-y-0.5 pl-4 font-mono text-[10.5px] tabular-nums text-text/80 max-h-28 overflow-y-auto">
+                            {pts.map((pt, idx) => (
+                              <li key={`${xItem.id}-${idx}`}>
+                                ({formatValue(pt.x, 3)}, {formatValue(pt.y, 3)})
+                              </li>
+                            ))}
+                          </ul>
+                        ))}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          );
+        })()}
+      </div>
+    </div>
+  );
+}
+
 function SingleCurveRow({
   item,
   compiled,
@@ -477,6 +1221,7 @@ function SingleCurveRow({
   actions,
   onAddTangent,
   onAddIntegral,
+  realCalculus,
 }: {
   item: Extract<Plot2dExprItem, { kind: "function" | "polar" }>;
   compiled?: CompiledExprEntry;
@@ -485,6 +1230,7 @@ function SingleCurveRow({
   actions: SharedRowActions;
   onAddTangent?: (functionId: string) => void;
   onAddIntegral?: (functionId: string) => void;
+  realCalculus?: RealFunctionCalculusProps;
 }) {
   const isPolar = item.kind === "polar";
   const argLabel = isPolar ? "θ" : "x";
@@ -497,6 +1243,29 @@ function SingleCurveRow({
   const showTex = actions.inputMode === "raw" && Boolean(compiled?.tex);
   const showQuickActions = Boolean(onAddTangent || onAddIntegral);
 
+  let calcBadgeCount = 0;
+  if (!isPolar && realCalculus) {
+    calcBadgeCount += realCalculus.tangents.filter(
+      (t) => t.functionId === item.id,
+    ).length;
+    calcBadgeCount += realCalculus.integrals.filter(
+      (i) => i.functionId === item.id,
+    ).length;
+    calcBadgeCount += realCalculus.extremaItems.filter(
+      (e) => e.functionId === item.id && e.enabled,
+    ).length;
+    calcBadgeCount += realCalculus.inflectionItems.filter(
+      (f) => f.functionId === item.id && f.enabled,
+    ).length;
+    calcBadgeCount += realCalculus.rootItems.filter(
+      (r) => r.functionId === item.id && r.enabled,
+    ).length;
+    calcBadgeCount += realCalculus.intersectionItems.filter(
+      (x) =>
+        (x.functionIdA === item.id || x.functionIdB === item.id) && x.enabled,
+    ).length;
+  }
+
   return (
     <ExpressionRowShell
       name={item.name}
@@ -504,7 +1273,19 @@ function SingleCurveRow({
       visible={item.visible}
       title={`${item.name}(${argLabel})`}
       monoTitle={true}
-      expand={isPolar ? { closedLabel: "Range", openLabel: "Done" } : undefined}
+      expand={
+        isPolar
+          ? { closedLabel: "Range", openLabel: "Done" }
+          : realCalculus
+            ? {
+                closedLabel:
+                  calcBadgeCount > 0
+                    ? `Calculus (${calcBadgeCount})`
+                    : "Calculus",
+                openLabel: "Done",
+              }
+            : undefined
+      }
       actions={actions}
       error={compiled?.error}
       rowParams={rowParams}
@@ -536,7 +1317,12 @@ function SingleCurveRow({
               {onAddTangent && (
                 <button
                   type="button"
-                  onClick={() => onAddTangent(item.id)}
+                  onClick={() => {
+                    onAddTangent(item.id);
+                    if (!isPolar && realCalculus && !actions.open) {
+                      actions.onToggleExpanded();
+                    }
+                  }}
                   className="text-[10.5px] font-medium text-secondary dark:text-indigo-300 hover:underline whitespace-nowrap cursor-pointer"
                 >
                   + Tangent
@@ -545,7 +1331,12 @@ function SingleCurveRow({
               {onAddIntegral && (
                 <button
                   type="button"
-                  onClick={() => onAddIntegral(item.id)}
+                  onClick={() => {
+                    onAddIntegral(item.id);
+                    if (!isPolar && realCalculus && !actions.open) {
+                      actions.onToggleExpanded();
+                    }
+                  }}
                   className="text-[10.5px] font-medium text-secondary dark:text-indigo-300 hover:underline whitespace-nowrap cursor-pointer"
                 >
                   {isPolar ? "+ Sector" : "+ Integral"}
@@ -571,6 +1362,15 @@ function SingleCurveRow({
             onChange={(thetaMax) => actions.onUpdate({ thetaMax })}
           />
         </div>
+      )}
+
+      {!isPolar && item.kind === "function" && realCalculus && actions.open && (
+        <RealFunctionCalculusControls
+          item={item}
+          calc={realCalculus}
+          onAddTangent={onAddTangent}
+          onAddIntegral={onAddIntegral}
+        />
       )}
     </ExpressionRowShell>
   );
@@ -914,6 +1714,9 @@ function BivariateFunctionRow({
   onAddInspectionPoint,
   onUpdateInspectionPoint,
   onRemoveInspectionPoint,
+  criticalPoints,
+  hoveredCriticalPoint,
+  onHoverCriticalPoint,
 }: {
   item: Extract<Plot2dExprItem, { kind: "contour" }>;
   compiled?: CompiledExprEntry;
@@ -933,6 +1736,9 @@ function BivariateFunctionRow({
     patch: Partial<BivariateInspectionPoint>,
   ) => void;
   onRemoveInspectionPoint?: (functionId: string, pointId: string) => void;
+  criticalPoints?: Map<string, CriticalPoint3D[]>;
+  hoveredCriticalPoint?: HoveredCriticalPoint | null;
+  onHoverCriticalPoint?: (cp: HoveredCriticalPoint | null) => void;
 }) {
   const showContours = item.showContours !== false;
   const showHeatmap = supportsHeatmap && Boolean(item.showHeatmap);
@@ -1148,6 +1954,20 @@ function BivariateFunctionRow({
             )}
           </div>
 
+          {/* Critical Points Analysis */}
+          <div className="flex flex-col gap-1 pt-1.5 border-t border-text/10 dark:border-white/10">
+            <CriticalPointsPanel
+              itemId={item.id}
+              enabled={Boolean(item.detectCriticalPoints)}
+              onToggleEnabled={(detectCriticalPoints) =>
+                actions.onUpdate({ detectCriticalPoints })
+              }
+              points={criticalPoints?.get(item.id) ?? []}
+              hoveredCriticalPoint={hoveredCriticalPoint}
+              onHoverCriticalPoint={onHoverCriticalPoint}
+            />
+          </div>
+
           {/* Differential Calculus Inspection */}
           <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
             <div className="flex items-center justify-between gap-2">
@@ -1267,76 +2087,13 @@ function BivariateFunctionRow({
                             />
                           </div>
 
-                          {res?.valid ? (
-                            <div className="space-y-1 text-[10.5px] font-mono tabular-nums pt-1 border-t border-text/10 dark:border-white/10">
-                              <div className="flex justify-between gap-2">
-                                <span className="text-text/55">f(x, y)</span>
-                                <span className="text-text/95">
-                                  {formatDiffNum(res.value, 4)}
-                                </span>
-                              </div>
-                              <div className="flex justify-between gap-2">
-                                <span className="text-text/55">∂f/∂x</span>
-                                <span>{formatDiffNum(res.fx, 4)}</span>
-                              </div>
-                              <div className="flex justify-between gap-2">
-                                <span className="text-text/55">∂f/∂y</span>
-                                <span>{formatDiffNum(res.fy, 4)}</span>
-                              </div>
-                              <div className="flex justify-between gap-2">
-                                <span className="text-text/55">∇f</span>
-                                <span>
-                                  ({formatDiffNum(res.fx, 3)},{" "}
-                                  {formatDiffNum(res.fy, 3)})
-                                </span>
-                              </div>
-                              <div className="flex justify-between gap-2">
-                                <span className="text-text/55">‖∇f‖</span>
-                                <span>{formatDiffNum(res.gradNorm, 4)}</span>
-                              </div>
-
-                              <div className="pt-1 border-t border-text/10 dark:border-white/10 flex flex-col gap-1">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-text/55">
-                                    Hessian H
-                                  </span>
-                                  {res.classification && (
-                                    <span
-                                      className={`text-[10px] font-sans font-medium ${
-                                        res.classification === "min"
-                                          ? "text-sky-700 dark:text-sky-300"
-                                          : res.classification === "max"
-                                            ? "text-emerald-700 dark:text-emerald-300"
-                                            : res.classification === "saddle"
-                                              ? "text-amber-700 dark:text-amber-300"
-                                              : "text-text/55"
-                                      }`}
-                                    >
-                                      {res.classification}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 rounded-sm bg-text/3 dark:bg-white/4 px-2 py-1 text-center">
-                                  <span>{formatDiffNum(res.fxx, 3)}</span>
-                                  <span>{formatDiffNum(res.fxy, 3)}</span>
-                                  <span>{formatDiffNum(res.fxy, 3)}</span>
-                                  <span>{formatDiffNum(res.fyy, 3)}</span>
-                                </div>
-                                <div className="flex justify-between gap-2">
-                                  <span className="text-text/55">det(H)</span>
-                                  <span>
-                                    {formatDiffNum(res.hessianDet, 4)}
-                                  </span>
-                                </div>
-                                <div className="flex justify-between gap-2">
-                                  <span className="text-text/55">∇²f</span>
-                                  <span>{formatDiffNum(res.laplacian, 4)}</span>
-                                </div>
-                              </div>
-                            </div>
+                          {res ? (
+                            <ScalarInspectionInfo
+                              data={fromBivariateDiffResult(res)}
+                            />
                           ) : (
                             <p className="text-[10.5px] text-amber-700 dark:text-amber-300">
-                              {res?.note ?? "Undefined at this point"}
+                              Undefined at this point
                             </p>
                           )}
                         </div>
@@ -3077,6 +3834,7 @@ export default function PlotExpressionsSection({
   onMoveItem,
   onAddTangent,
   onAddIntegral,
+  realCalculus,
   visibleHeatmapIds = [],
   supportsHeatmap = false,
   supportsColormapRamps = false,
@@ -3089,6 +3847,9 @@ export default function PlotExpressionsSection({
   onAddInspectionPoint,
   onUpdateInspectionPoint,
   onRemoveInspectionPoint,
+  criticalPoints,
+  hoveredCriticalPoint,
+  onHoverCriticalPoint,
   odeResults,
   odeEquilibria,
   selectedOdeIC,
@@ -3193,6 +3954,7 @@ export default function PlotExpressionsSection({
                 actions={actions}
                 onAddTangent={onAddTangent}
                 onAddIntegral={onAddIntegral}
+                realCalculus={realCalculus}
               />
             );
           case "polar":
@@ -3233,6 +3995,9 @@ export default function PlotExpressionsSection({
                 onAddInspectionPoint={onAddInspectionPoint}
                 onUpdateInspectionPoint={onUpdateInspectionPoint}
                 onRemoveInspectionPoint={onRemoveInspectionPoint}
+                criticalPoints={criticalPoints}
+                hoveredCriticalPoint={hoveredCriticalPoint}
+                onHoverCriticalPoint={onHoverCriticalPoint}
               />
             );
           case "quiver":

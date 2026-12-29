@@ -184,6 +184,8 @@ export interface ContourPlotItem {
   heatmapOpacity?: number;
   /** Optional per-function gradient field overlay (quiver or RK4 streamlines). */
   gradientField?: BivariateGradientFieldConfig;
+  /** Optional dynamic critical-point detection over the visible xy-domain. */
+  detectCriticalPoints?: boolean;
   /** Per-function differential calculus inspection points. */
   inspectionPoints?: BivariateInspectionPoint[];
   visible: boolean;
@@ -522,7 +524,30 @@ export interface IntersectionItem {
 export interface ExtremumPoint {
   x: number;
   y: number;
-  kind: "min" | "max";
+  kind: "min" | "max" | "stationary";
+  /** True for smooth stationary points where f'(x) = 0; false for sharp corners. */
+  stationary?: boolean;
+  firstDerivative?: number | null;
+  secondDerivative?: number | null;
+  /** True when f'(x) = 0 and f''(x) = 0 (second derivative test inconclusive). */
+  degenerate?: boolean;
+}
+
+export interface InflectionItem {
+  id: string;
+  functionId: string;
+  enabled: boolean;
+  showCoords: boolean;
+}
+
+export interface InflectionPoint {
+  x: number;
+  y: number;
+  /** True when f''(x) exists at the point; false for undefined-f'' concavity flips (e.g., cbrt(x)). */
+  secondDerivativeDefined: boolean;
+  firstDerivative: number | null;
+  secondDerivative: number | null;
+  transition: "concave-to-convex" | "convex-to-concave";
 }
 
 export interface RootPoint {
@@ -540,11 +565,17 @@ export interface SnappingConfig {
   showCoords: boolean;
 }
 
+export type ConcavityKind = "convex" | "concave" | "inconclusive" | "undefined";
+
 export interface DerivativeResult {
   y: number | null;
   differentiable: boolean;
   slope: number | null;
   reason?: string;
+  secondDerivative: number | null;
+  secondDifferentiable: boolean;
+  concavity: ConcavityKind;
+  secondReason?: string;
 }
 
 export interface IntegralResult {

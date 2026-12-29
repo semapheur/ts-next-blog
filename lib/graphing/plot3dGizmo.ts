@@ -11,7 +11,12 @@ import {
   v3Sub,
 } from "./plot3dMath";
 import { LineBufferBuilder, SurfaceMeshBuilder } from "./plot3dGeometry";
-import type { Camera3D, GizmoAxisHandle, Vec3 } from "./plot3dTypes";
+import type {
+  Camera3D,
+  GizmoAxisHandle,
+  GizmoConfig3D,
+  Vec3,
+} from "./plot3dTypes";
 import type { RGBA } from "./types";
 
 // ============================================================================
@@ -24,16 +29,20 @@ const AXIS_DIRS: Record<"x" | "y" | "z", Vec3> = {
   z: { x: 0, y: 0, z: 1 },
 };
 
-const AXIS_COLORS: Record<"x" | "y" | "z", RGBA> = {
+const AXIS_COLORS: Record<"x" | "y" | "z" | "u" | "v", RGBA> = {
   x: [0.92, 0.24, 0.24, 0.96],
   y: [0.16, 0.72, 0.34, 0.96],
   z: [0.22, 0.48, 0.96, 0.96],
+  u: [0.92, 0.24, 0.24, 0.96],
+  v: [0.16, 0.72, 0.34, 0.96],
 };
 
-const AXIS_COLORS_ACTIVE: Record<"x" | "y" | "z", RGBA> = {
+const AXIS_COLORS_ACTIVE: Record<"x" | "y" | "z" | "u" | "v", RGBA> = {
   x: [1.0, 0.45, 0.35, 1],
   y: [0.36, 0.92, 0.48, 1],
   z: [0.42, 0.68, 1.0, 1],
+  u: [1.0, 0.45, 0.35, 1],
+  v: [0.36, 0.92, 0.48, 1],
 };
 
 const PLANE_DEFS: Record<
@@ -152,9 +161,84 @@ function pointInQuad2D(
   return inside;
 }
 
+function getActiveAxisHandles(
+  origin: Vec3,
+  scale: number,
+  config?: GizmoConfig3D,
+): Array<{
+  key: "x" | "y" | "z" | "u" | "v";
+  start: Vec3;
+  end: Vec3;
+  dir: Vec3;
+}> {
+  if (config?.mode === "surfaceXY") {
+    return [
+      {
+        key: "x",
+        start: origin,
+        end: v3Add(origin, v3Scale(AXIS_DIRS.x, scale)),
+        dir: AXIS_DIRS.x,
+      },
+      {
+        key: "y",
+        start: origin,
+        end: v3Add(origin, v3Scale(AXIS_DIRS.y, scale)),
+        dir: AXIS_DIRS.y,
+      },
+    ];
+  }
+  if (config?.mode === "parametricUV") {
+    const out: Array<{ key: "u" | "v"; start: Vec3; end: Vec3; dir: Vec3 }> =
+      [];
+    const lenU = v3Len(config.dirU);
+    if (Number.isFinite(lenU) && lenU > 1e-8) {
+      const du = v3Scale(config.dirU, 1 / lenU);
+      out.push({
+        key: "u",
+        start: origin,
+        end: v3Add(origin, v3Scale(du, scale)),
+        dir: du,
+      });
+    }
+    const lenV = v3Len(config.dirV);
+    if (Number.isFinite(lenV) && lenV > 1e-8) {
+      const dv = v3Scale(config.dirV, 1 / lenV);
+      out.push({
+        key: "v",
+        start: origin,
+        end: v3Add(origin, v3Scale(dv, scale)),
+        dir: dv,
+      });
+    }
+    return out;
+  }
+  return [
+    {
+      key: "x",
+      start: origin,
+      end: v3Add(origin, v3Scale(AXIS_DIRS.x, scale)),
+      dir: AXIS_DIRS.x,
+    },
+    {
+      key: "y",
+      start: origin,
+      end: v3Add(origin, v3Scale(AXIS_DIRS.y, scale)),
+      dir: AXIS_DIRS.y,
+    },
+    {
+      key: "z",
+      start: origin,
+      end: v3Add(origin, v3Scale(AXIS_DIRS.z, scale)),
+      dir: AXIS_DIRS.z,
+    },
+  ];
+}
+
 /**
  * Picks the highest-priority gizmo handle under the pointer:
- * 1) center free-drag handle, 2) plane translation quads, 3) axis shafts/tips.
+ * - For `surfaceXY`: only `x` / `y` axis arrows.
+ * - For `parametricUV`: only `u` / `v` local tangent axis arrows.
+ * - For `full` (default): 1) center free-drag handle, 2) plane quads, 3) xyz axis arrows.
  */
 export function pickGizmoHandle(
   screenPos: { x: number; y: number },
@@ -163,38 +247,46 @@ export function pickGizmoHandle(
   viewProj: Float32Array,
   width: number,
   height: number,
+  config?: GizmoConfig3D,
 ): GizmoAxisHandle | null {
-  const geo = getGizmoHandleGeometry(origin, scale);
   const scOrigin = projectWorldToScreen(origin, viewProj, width, height);
   if (!scOrigin) return null;
 
-  // 1. Center free-move sphere
-  if (Math.hypot(screenPos.x - scOrigin.x, screenPos.y - scOrigin.y) < 11) {
-    return "free";
-  }
+  const isRestricted =
+    config?.mode === "surfaceXY" || config?.mode === "parametricUV";
 
-  // 2. Plane translation quads
-  for (const key of ["xy", "xz", "yz"] as const) {
-    const proj = geo.planes[key].map((v) =>
-      projectWorldToScreen(v, viewProj, width, height),
-    );
-    if (proj.every((p): p is NonNullable<typeof p> => p !== null)) {
-      if (pointInQuad2D(screenPos.x, screenPos.y, proj)) {
-        return key;
+  if (isRestricted) {
+    // Let the inspection point marker itself remain directly draggable at the exact center
+    if (Math.hypot(screenPos.x - scOrigin.x, screenPos.y - scOrigin.y) < 10) {
+      return null;
+    }
+  } else {
+    const geo = getGizmoHandleGeometry(origin, scale);
+
+    // 1. Center free-move sphere
+    if (Math.hypot(screenPos.x - scOrigin.x, screenPos.y - scOrigin.y) < 11) {
+      return "free";
+    }
+
+    // 2. Plane translation quads
+    for (const key of ["xy", "xz", "yz"] as const) {
+      const proj = geo.planes[key].map((v) =>
+        projectWorldToScreen(v, viewProj, width, height),
+      );
+      if (proj.every((p): p is NonNullable<typeof p> => p !== null)) {
+        if (pointInQuad2D(screenPos.x, screenPos.y, proj)) {
+          return key;
+        }
       }
     }
   }
 
   // 3. Axis arrows (shaft + tip)
-  let bestAxis: "x" | "y" | "z" | null = null;
+  const axes = getActiveAxisHandles(origin, scale, config);
+  let bestAxis: "x" | "y" | "z" | "u" | "v" | null = null;
   let bestDist = 11;
-  for (const key of ["x", "y", "z"] as const) {
-    const scEnd = projectWorldToScreen(
-      geo.axes[key].end,
-      viewProj,
-      width,
-      height,
-    );
+  for (const ax of axes) {
+    const scEnd = projectWorldToScreen(ax.end, viewProj, width, height);
     if (!scEnd) continue;
     const d = distancePointToSegment2D(
       screenPos.x,
@@ -206,7 +298,7 @@ export function pickGizmoHandle(
     );
     if (d < bestDist) {
       bestDist = d;
-      bestAxis = key;
+      bestAxis = ax.key;
     }
   }
   return bestAxis;
@@ -214,12 +306,15 @@ export function pickGizmoHandle(
 
 /**
  * Builds 3D mesh & line vertices for the Blender-inspired transform gizmo.
+ * Restricted modes (`surfaceXY` and `parametricUV`) show only the two translation
+ * axis handles without plane quads, z arrow, or overlapping center sphere.
  */
 export function buildGizmoMesh3D(
   origin: Vec3,
   scale: number,
   activeHandle: GizmoAxisHandle | null,
   hoveredHandle: GizmoAxisHandle | null,
+  config?: GizmoConfig3D,
 ): {
   lines: Float32Array;
   axisLines: Float32Array;
@@ -231,57 +326,61 @@ export function buildGizmoMesh3D(
     stroke: RGBA;
     strokeWidth: number;
     shape: 0;
-  };
+  } | null;
 } {
-  const geo = getGizmoHandleGeometry(origin, scale);
+  const isRestricted =
+    config?.mode === "surfaceXY" || config?.mode === "parametricUV";
   const lb = new LineBufferBuilder();
   const ab = new LineBufferBuilder();
   const smb = new SurfaceMeshBuilder();
 
   const highlighted = activeHandle ?? hoveredHandle;
 
-  // Translucent plane squares
-  for (const key of ["xy", "xz", "yz"] as const) {
-    const def = PLANE_DEFS[key];
-    const isHi = highlighted === key;
-    const q = geo.planes[key];
-    const fill = isHi ? def.activeColor : def.color;
-    smb.pushTriangle(
-      q[0],
-      q[1],
-      q[2],
-      def.normal,
-      def.normal,
-      def.normal,
-      fill,
-      fill,
-      fill,
-    );
-    smb.pushTriangle(
-      q[0],
-      q[2],
-      q[3],
-      def.normal,
-      def.normal,
-      def.normal,
-      fill,
-      fill,
-      fill,
-    );
-    const border: RGBA = isHi
-      ? [fill[0], fill[1], fill[2], 0.98]
-      : [fill[0], fill[1], fill[2], 0.65];
-    lb.pushLine(q[0], q[1], border);
-    lb.pushLine(q[1], q[2], border);
-    lb.pushLine(q[2], q[3], border);
-    lb.pushLine(q[3], q[0], border);
+  if (!isRestricted) {
+    const geo = getGizmoHandleGeometry(origin, scale);
+    // Translucent plane squares
+    for (const key of ["xy", "xz", "yz"] as const) {
+      const def = PLANE_DEFS[key];
+      const isHi = highlighted === key;
+      const q = geo.planes[key];
+      const fill = isHi ? def.activeColor : def.color;
+      smb.pushTriangle(
+        q[0],
+        q[1],
+        q[2],
+        def.normal,
+        def.normal,
+        def.normal,
+        fill,
+        fill,
+        fill,
+      );
+      smb.pushTriangle(
+        q[0],
+        q[2],
+        q[3],
+        def.normal,
+        def.normal,
+        def.normal,
+        fill,
+        fill,
+        fill,
+      );
+      const border: RGBA = isHi
+        ? [fill[0], fill[1], fill[2], 0.98]
+        : [fill[0], fill[1], fill[2], 0.65];
+      lb.pushLine(q[0], q[1], border);
+      lb.pushLine(q[1], q[2], border);
+      lb.pushLine(q[2], q[3], border);
+      lb.pushLine(q[3], q[0], border);
+    }
   }
 
   // Axis arrows
-  for (const key of ["x", "y", "z"] as const) {
-    const ax = geo.axes[key];
-    const isHi = highlighted === key;
-    const col = isHi ? AXIS_COLORS_ACTIVE[key] : AXIS_COLORS[key];
+  const axes = getActiveAxisHandles(origin, scale, config);
+  for (const ax of axes) {
+    const isHi = highlighted === ax.key;
+    const col = isHi ? AXIS_COLORS_ACTIVE[ax.key] : AXIS_COLORS[ax.key];
     ab.pushLine(ax.start, ax.end, col);
 
     // Arrowhead cone lines (4 crisp fins)
@@ -297,7 +396,7 @@ export function buildGizmoMesh3D(
     }
 
     // Active drag constraint guide rail extending along axis
-    if (activeHandle === key) {
+    if (activeHandle === ax.key) {
       const ext = scale * 10;
       const railCol: RGBA = [col[0], col[1], col[2], 0.42];
       lb.pushLine(
@@ -313,14 +412,16 @@ export function buildGizmoMesh3D(
     lines: lb.toArray(),
     axisLines: ab.toArray(),
     translucent: smb.toArrays().translucent,
-    centerMarker: {
-      world: origin,
-      radius: isFreeHi ? 8.5 : 6.5,
-      fill: isFreeHi ? [1, 0.92, 0.45, 0.98] : [0.98, 0.98, 1.0, 0.92],
-      stroke: isFreeHi ? [0.1, 0.12, 0.18, 1] : [0.15, 0.18, 0.26, 0.9],
-      strokeWidth: 2,
-      shape: 0,
-    },
+    centerMarker: isRestricted
+      ? null
+      : {
+          world: origin,
+          radius: isFreeHi ? 8.5 : 6.5,
+          fill: isFreeHi ? [1, 0.92, 0.45, 0.98] : [0.98, 0.98, 1.0, 0.92],
+          stroke: isFreeHi ? [0.1, 0.12, 0.18, 1] : [0.15, 0.18, 0.26, 0.9],
+          strokeWidth: 2,
+          shape: 0,
+        },
   };
 }
 
@@ -375,9 +476,15 @@ export function solveGizmoWorldTarget(
   rayDir: Vec3,
   anchorOrigin: Vec3,
   cameraForward: Vec3,
+  config?: GizmoConfig3D,
 ): Vec3 | null {
   if (handle === "x" || handle === "y" || handle === "z") {
     return dragRayOnAxis(rayOrigin, rayDir, anchorOrigin, AXIS_DIRS[handle]);
+  }
+  if ((handle === "u" || handle === "v") && config?.mode === "parametricUV") {
+    const dir = handle === "u" ? config.dirU : config.dirV;
+    if (v3Len(dir) < 1e-8) return null;
+    return dragRayOnAxis(rayOrigin, rayDir, anchorOrigin, dir);
   }
   if (handle === "xy" || handle === "xz" || handle === "yz") {
     return dragRayOnPlane(
@@ -546,4 +653,281 @@ export function projectPointOntoParametricSurface3D(
 
   const world = posFn(u, v);
   return { u, v, world: v3IsFinite(world) ? world : targetWorld };
+}
+
+/**
+ * Constrains dragging of a parametric surface inspection point to a single parameter
+ * (`"u"` or `"v"`), holding the orthogonal parameter strictly fixed and continuously
+ * evaluating `posFn(u, v)` along that isoparametric curve.
+ */
+export function solveParametricAxisDrag1D(
+  axis: "u" | "v",
+  targetWorld: Vec3,
+  anchorOrigin: Vec3,
+  anchorU: number,
+  anchorV: number,
+  anchorTangent: Vec3,
+  posFn: (u: number, v: number) => Vec3,
+  uMin: number,
+  uMax: number,
+  vMin: number,
+  vMax: number,
+): { u: number; v: number; world: Vec3 } {
+  const isU = axis === "u";
+  const pMin = isU ? uMin : vMin;
+  const pMax = isU ? uMax : vMax;
+  const pAnchor = Math.max(pMin, Math.min(pMax, isU ? anchorU : anchorV));
+  const span = Math.max(1e-6, pMax - pMin);
+  const clampP = (p: number) => Math.max(pMin, Math.min(pMax, p));
+  const evalP = (p: number): Vec3 =>
+    isU ? posFn(p, anchorV) : posFn(anchorU, p);
+
+  // Initial parameter estimate by projecting world displacement onto the anchored tangent vector
+  let p = pAnchor;
+  const tanLen = v3Len(anchorTangent);
+  if (Number.isFinite(tanLen) && tanLen > 1e-8) {
+    const unitDir = v3Scale(anchorTangent, 1 / tanLen);
+    const s = v3Dot(v3Sub(targetWorld, anchorOrigin), unitDir);
+    if (Number.isFinite(s)) {
+      p = clampP(pAnchor + s / tanLen);
+    }
+  }
+
+  // Refine along the fixed-parameter curve with damped 1D Gauss-Newton steps
+  const h = Math.max(1e-5, span * 5e-4);
+  const maxStep = span * 0.35;
+  const dist2 = (q: Vec3) => {
+    const d = v3Sub(q, targetWorld);
+    return v3Dot(d, d);
+  };
+
+  for (let it = 0; it < 6; it++) {
+    const cur = evalP(p);
+    const plus = evalP(clampP(p + h));
+    const minus = evalP(clampP(p - h));
+    if (![cur, plus, minus].every(v3IsFinite)) break;
+    const dpNum = clampP(p + h) - clampP(p - h);
+    if (Math.abs(dpNum) < 1e-10) break;
+    const deriv = v3Scale(v3Sub(plus, minus), 1 / dpNum);
+    const denom = v3Dot(deriv, deriv);
+    if (!Number.isFinite(denom) || denom < 1e-10) break;
+    let dp = v3Dot(deriv, v3Sub(targetWorld, cur)) / denom;
+    if (!Number.isFinite(dp)) break;
+    if (Math.abs(dp) > maxStep) dp = Math.sign(dp) * maxStep;
+    const curD2 = dist2(cur);
+    let accepted = false;
+    let alpha = 1;
+    for (let ls = 0; ls < 4; ls++) {
+      const cand = clampP(p + alpha * dp);
+      const candW = evalP(cand);
+      if (v3IsFinite(candW) && dist2(candW) <= curD2 + 1e-12) {
+        p = cand;
+        accepted = true;
+        break;
+      }
+      alpha *= 0.5;
+    }
+    if (!accepted || Math.abs(dp * alpha) < 1e-4 * span) break;
+  }
+
+  const world = evalP(p);
+  const safeWorld = v3IsFinite(world) ? world : anchorOrigin;
+  return isU
+    ? { u: p, v: anchorV, world: safeWorld }
+    : { u: anchorU, v: p, world: safeWorld };
+}
+
+/**
+ * Evaluates local surface position and partial derivative tangent vectors
+ * ∂r/∂u and ∂r/∂v at (u, v), using central differences inside the domain
+ * and one-sided differences cleanly at domain boundaries.
+ */
+export function evaluateSurfaceTangents3D(
+  posFn: (u: number, v: number) => Vec3,
+  u: number,
+  v: number,
+  uMin: number,
+  uMax: number,
+  vMin: number,
+  vMax: number,
+): { world: Vec3; tangentU: Vec3; tangentV: Vec3 } | null {
+  const uSpan = Math.max(1e-6, uMax - uMin);
+  const vSpan = Math.max(1e-6, vMax - vMin);
+  const cu = Math.max(uMin, Math.min(uMax, u));
+  const cv = Math.max(vMin, Math.min(vMax, v));
+  const world = posFn(cu, cv);
+  if (!v3IsFinite(world)) return null;
+
+  const hu = Math.max(1e-5, uSpan * 5e-4);
+  const hv = Math.max(1e-5, vSpan * 5e-4);
+
+  const uPlus = Math.min(uMax, cu + hu);
+  const uMinus = Math.max(uMin, cu - hu);
+  const du = uPlus - uMinus;
+  if (du < 1e-10) return null;
+  const pUp = posFn(uPlus, cv);
+  const pUm = posFn(uMinus, cv);
+  if (!v3IsFinite(pUp) || !v3IsFinite(pUm)) return null;
+  const tangentU = v3Scale(v3Sub(pUp, pUm), 1 / du);
+
+  const vPlus = Math.min(vMax, cv + hv);
+  const vMinus = Math.max(vMin, cv - hv);
+  const dv = vPlus - vMinus;
+  if (dv < 1e-10) return null;
+  const pVp = posFn(cu, vPlus);
+  const pVm = posFn(cu, vMinus);
+  if (!v3IsFinite(pVp) || !v3IsFinite(pVm)) return null;
+  const tangentV = v3Scale(v3Sub(pVp, pVm), 1 / dv);
+
+  if (!v3IsFinite(tangentU) || !v3IsFinite(tangentV)) return null;
+  return { world, tangentU, tangentV };
+}
+
+/**
+ * Advances a parametric surface inspection point incrementally along a single coordinate
+ * curve (`"u"` or `"v"`) using continuously recomputed local tangent directions and
+ * screen-space Jacobian projection with RK2 substeps. Keeps the orthogonal parameter
+ * strictly fixed and smoothly tracks curved surfaces past 90°/180° without reversals or jumps.
+ */
+export function stepParametricAxisDragContinuous(options: {
+  axis: "u" | "v";
+  prevScreen: { x: number; y: number };
+  currScreen: { x: number; y: number };
+  currentU: number;
+  currentV: number;
+  posFn: (u: number, v: number) => Vec3;
+  uMin: number;
+  uMax: number;
+  vMin: number;
+  vMax: number;
+  viewProj: Float32Array;
+  viewportWidth: number;
+  viewportHeight: number;
+}): {
+  u: number;
+  v: number;
+  world: Vec3;
+  tangentU: Vec3;
+  tangentV: Vec3;
+} | null {
+  const {
+    axis,
+    prevScreen,
+    currScreen,
+    currentU,
+    currentV,
+    posFn,
+    uMin,
+    uMax,
+    vMin,
+    vMax,
+    viewProj,
+    viewportWidth,
+    viewportHeight,
+  } = options;
+
+  const isU = axis === "u";
+  const pMin = isU ? uMin : vMin;
+  const pMax = isU ? uMax : vMax;
+  const span = Math.max(1e-6, pMax - pMin);
+  const clampP = (p: number) => Math.max(pMin, Math.min(pMax, p));
+  const fixedParam = isU ? currentV : currentU;
+  let p = clampP(isU ? currentU : currentV);
+
+  const evalAt = (param: number) =>
+    isU
+      ? evaluateSurfaceTangents3D(
+          posFn,
+          param,
+          fixedParam,
+          uMin,
+          uMax,
+          vMin,
+          vMax,
+        )
+      : evaluateSurfaceTangents3D(
+          posFn,
+          fixedParam,
+          param,
+          uMin,
+          uMax,
+          vMin,
+          vMax,
+        );
+
+  const dx = currScreen.x - prevScreen.x;
+  const dy = currScreen.y - prevScreen.y;
+  const pxDist = Math.hypot(dx, dy);
+
+  if (pxDist > 1e-4) {
+    const steps = Math.max(1, Math.min(16, Math.ceil(pxDist / 6)));
+    const stepDx = dx / steps;
+    const stepDy = dy / steps;
+    const maxDpPerSubstep = span * 0.08;
+
+    for (let i = 0; i < steps; i++) {
+      const local = evalAt(p);
+      if (!local) break;
+      const tVec = isU ? local.tangentU : local.tangentV;
+      const tanLen = v3Len(tVec);
+      if (!Number.isFinite(tanLen) || tanLen < 1e-7) break;
+      const unitT = v3Scale(tVec, 1 / tanLen);
+
+      const epsWorld = Math.max(1e-3, Math.min(0.25, tanLen * span * 0.01));
+      const sc0 = projectWorldToScreen(
+        local.world,
+        viewProj,
+        viewportWidth,
+        viewportHeight,
+      );
+      const sc1 = projectWorldToScreen(
+        v3Add(local.world, v3Scale(unitT, epsWorld)),
+        viewProj,
+        viewportWidth,
+        viewportHeight,
+      );
+      if (!sc0 || !sc1) break;
+
+      // Screen-space velocity (px per world unit along the current local tangent)
+      const vx = (sc1.x - sc0.x) / epsWorld;
+      const vy = (sc1.y - sc0.y) / epsWorld;
+      const vLen2 = vx * vx + vy * vy;
+      if (!Number.isFinite(vLen2) || vLen2 < 1e-6) break;
+
+      // Soft floor avoids wild spikes when a tangent points nearly straight at the camera
+      const safeDenom = Math.max(vLen2, 4);
+      const ds = (stepDx * vx + stepDy * vy) / safeDenom;
+      if (!Number.isFinite(ds) || Math.abs(ds) < 1e-9) continue;
+
+      let dp = ds / tanLen;
+      if (Math.abs(dp) > maxDpPerSubstep) {
+        dp = Math.sign(dp) * maxDpPerSubstep;
+      }
+
+      // RK2 midpoint refinement so fast drags hug high curvature accurately
+      const pMid = clampP(p + 0.5 * dp);
+      const midLocal = evalAt(pMid);
+      if (midLocal) {
+        const tMid = isU ? midLocal.tangentU : midLocal.tangentV;
+        const midLen = v3Len(tMid);
+        if (Number.isFinite(midLen) && midLen > 1e-7 && v3Dot(tMid, tVec) > 0) {
+          let dpMid = ds / midLen;
+          if (Math.abs(dpMid) > maxDpPerSubstep) {
+            dpMid = Math.sign(dpMid) * maxDpPerSubstep;
+          }
+          dp = dpMid;
+        }
+      }
+
+      const nextP = clampP(p + dp);
+      if (nextP === p) break;
+      p = nextP;
+    }
+  }
+
+  const finalEval = evalAt(p);
+  if (!finalEval) return null;
+  return isU
+    ? { u: p, v: fixedParam, ...finalEval }
+    : { u: fixedParam, v: p, ...finalEval };
 }

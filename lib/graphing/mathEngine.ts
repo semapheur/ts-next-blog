@@ -2,10 +2,12 @@ import { compile, parse, type EvalFunction, type MathNode } from "mathjs";
 import { getRampDef, makeRamp, type RampId } from "./ramp";
 import type {
   AxisLayout,
+  ConcavityKind,
   DerivativeResult,
   ExtremumPoint,
   FillTriangleVertex,
   HeatmapColormap,
+  InflectionPoint,
   IntegralResult,
   IntersectionPoint,
   RGBA,
@@ -1641,13 +1643,56 @@ export function findClosestSnapPoint(
 }
 
 /**
- * Compute numerical derivative f'(x) with guards for undefined points,
- * jump discontinuities, corners/cusps (e.g., |x| at 0), and vertical tangents.
+ * Estimate raw second derivative f''(x) using a central finite difference.
+ */
+function rawSecondDerivative(
+  fn: ScalarEvaluator,
+  x: number,
+  h: number,
+): number {
+  const yL = fn(x - h);
+  const yC = fn(x);
+  const yR = fn(x + h);
+  if (!Number.isFinite(yL) || !Number.isFinite(yC) || !Number.isFinite(yR)) {
+    return Number.NaN;
+  }
+  return (yR - 2 * yC + yL) / (h * h);
+}
+
+function classifyConcavity(
+  d2: number,
+  y: number,
+  slope: number,
+): { value: number; concavity: ConcavityKind } {
+  const zeroTol = Math.max(1e-4, Math.abs(y) * 1e-6, Math.abs(slope) * 1e-6);
+  if (Math.abs(d2) <= zeroTol) {
+    return {
+      value: Math.abs(d2) < 1e-8 ? 0 : d2,
+      concavity: "inconclusive",
+    };
+  }
+  return {
+    value: d2,
+    concavity: d2 > 0 ? "convex" : "concave",
+  };
+}
+
+/**
+ * Compute numerical first derivative f'(x), second derivative f''(x), and local
+ * concavity classification with guards for undefined points, jump discontinuities,
+ * corners/cusps, vertical tangents, and jumps in f''.
  */
 export function computeDerivative(
   fn: ScalarEvaluator,
   x: number,
 ): DerivativeResult {
+  const undefSecond = (secondReason: string) => ({
+    secondDerivative: null,
+    secondDifferentiable: false,
+    concavity: "undefined" as ConcavityKind,
+    secondReason,
+  });
+
   const y = fn(x);
   if (!Number.isFinite(y)) {
     return {
@@ -1655,6 +1700,7 @@ export function computeDerivative(
       differentiable: false,
       slope: null,
       reason: "Undefined at point",
+      ...undefSecond("Undefined at point"),
     };
   }
 
@@ -1668,6 +1714,7 @@ export function computeDerivative(
       differentiable: false,
       slope: null,
       reason: "Endpoint or undefined neighborhood",
+      ...undefSecond("Endpoint or undefined neighborhood"),
     };
   }
 
@@ -1685,6 +1732,7 @@ export function computeDerivative(
       differentiable: false,
       slope: null,
       reason: "Derivative undefined",
+      ...undefSecond("Second derivative undefined"),
     };
   }
 
@@ -1703,6 +1751,7 @@ export function computeDerivative(
       differentiable: false,
       slope: null,
       reason: "Vertical tangent or pole",
+      ...undefSecond("Vertical tangent or pole"),
     };
   }
 
@@ -1713,6 +1762,7 @@ export function computeDerivative(
       differentiable: false,
       slope: null,
       reason: "Discontinuity",
+      ...undefSecond("Discontinuity"),
     };
   }
 
@@ -1725,6 +1775,7 @@ export function computeDerivative(
       differentiable: false,
       slope: null,
       reason: "Non-differentiable corner",
+      ...undefSecond("Non-differentiable corner"),
     };
   }
 
@@ -1737,11 +1788,82 @@ export function computeDerivative(
         differentiable: false,
         slope: null,
         reason: "Derivative unstable at point",
+        ...undefSecond("Second derivative unstable"),
       };
     }
   }
 
-  return { y, differentiable: true, slope: centralSlope };
+  // Second derivative f''(x) using optimal O(eps^(1/4)) central step size
+  const hd = Math.max(1e-4, Math.abs(x) * 1e-4);
+  const d2 = rawSecondDerivative(fn, x, hd);
+  const d2Wide = rawSecondDerivative(fn, x, hd * 3);
+  if (!Number.isFinite(d2) || Math.abs(d2) > 1e5) {
+    return {
+      y,
+      differentiable: true,
+      slope: centralSlope,
+      ...undefSecond("Second derivative undefined"),
+    };
+  }
+
+  // One-sided second derivative check catches curvature jumps like x * |x| at 0
+  const yLm2 = fn(x - 2 * hd);
+  const yLm1 = fn(x - hd);
+  const yRp1 = fn(x + hd);
+  const yRp2 = fn(x + 2 * hd);
+  if (
+    !Number.isFinite(yLm2) ||
+    !Number.isFinite(yLm1) ||
+    !Number.isFinite(yRp1) ||
+    !Number.isFinite(yRp2)
+  ) {
+    return {
+      y,
+      differentiable: true,
+      slope: centralSlope,
+      ...undefSecond("Endpoint or undefined neighborhood"),
+    };
+  }
+  const leftD2 = (y - 2 * yLm1 + yLm2) / (hd * hd);
+  const rightD2 = (yRp2 - 2 * yRp1 + y) / (hd * hd);
+  if (!Number.isFinite(leftD2) || !Number.isFinite(rightD2)) {
+    return {
+      y,
+      differentiable: true,
+      slope: centralSlope,
+      ...undefSecond("Second derivative undefined"),
+    };
+  }
+  const sideMag = Math.max(1, Math.abs(leftD2), Math.abs(rightD2));
+  if (Math.abs(rightD2 - leftD2) / sideMag > 0.35) {
+    return {
+      y,
+      differentiable: true,
+      slope: centralSlope,
+      ...undefSecond("Second derivative discontinuous"),
+    };
+  }
+  if (Number.isFinite(d2Wide)) {
+    const wideMag = Math.max(1, Math.abs(d2), Math.abs(d2Wide));
+    if (Math.abs(d2 - d2Wide) / wideMag > 0.35) {
+      return {
+        y,
+        differentiable: true,
+        slope: centralSlope,
+        ...undefSecond("Second derivative unstable"),
+      };
+    }
+  }
+
+  const classified = classifyConcavity(d2, y, centralSlope);
+  return {
+    y,
+    differentiable: true,
+    slope: centralSlope,
+    secondDerivative: classified.value,
+    secondDifferentiable: true,
+    concavity: classified.concavity,
+  };
 }
 
 function adaptiveSimpson(
@@ -2400,9 +2522,10 @@ export function findRoots(
 }
 
 /**
- * Find visible local extrema (local minima & maxima) of f(x) on [xMin, xMax].
- * Handles smooth extrema and sharp corners (e.g., |x|), while rejecting poles
- * and jump discontinuities.
+ * Find visible critical points on [xMin, xMax]:
+ * - Smooth local minima/maxima (f'(x) = 0, classified with f''(x))
+ * - Degenerate stationary points (f'(x) = 0, f''(x) = 0, e.g., x^3 or x^4 at 0)
+ * - Sharp corner local minima/maxima (e.g., |x|), while rejecting poles & jumps.
  */
 export function findExtrema(
   fn: ScalarEvaluator,
@@ -2429,7 +2552,12 @@ export function findExtrema(
 
   const dedupeEps = Math.max(1e-5, span * 2e-3);
   const results: ExtremumPoint[] = [];
-  const addExtremum = (x: number, y: number, kind: "min" | "max") => {
+
+  const addCritical = (
+    x: number,
+    y: number,
+    kind: "min" | "max" | "stationary",
+  ) => {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     if (Math.abs(y) > 1e5) return;
     if (x < xMin + step * 0.25 || x > xMax - step * 0.25) return;
@@ -2445,13 +2573,79 @@ export function findExtrema(
     const maxJump = Math.max(0.25, Math.abs(y) * 0.35 + step * 25);
     if (Math.abs(yL - y) > maxJump || Math.abs(yR - y) > maxJump) return;
 
-    // Confirm true local extremum relative to immediate neighborhood
     if (kind === "min" && (yL < y - 1e-6 || yR < y - 1e-6)) return;
     if (kind === "max" && (yL > y + 1e-6 || yR > y + 1e-6)) return;
 
-    results.push({ x: cleanX, y: cleanY, kind });
+    const deriv = computeDerivative(fn, x);
+    const isSmoothStationary =
+      deriv.differentiable &&
+      deriv.slope !== null &&
+      Math.abs(deriv.slope) <= Math.max(1e-2, Math.abs(y) * 1e-3 + 5e-3);
+    const d1 =
+      deriv.differentiable && deriv.slope !== null
+        ? Math.abs(deriv.slope) < 1e-4
+          ? 0
+          : deriv.slope
+        : null;
+    const d2 =
+      deriv.secondDifferentiable && deriv.secondDerivative !== null
+        ? Math.abs(deriv.secondDerivative) < 1e-4
+          ? 0
+          : deriv.secondDerivative
+        : null;
+    const isDegenerate =
+      isSmoothStationary &&
+      deriv.secondDifferentiable &&
+      deriv.concavity === "inconclusive";
+
+    if (kind === "stationary") {
+      if (!isSmoothStationary) return;
+      if (deriv.secondDifferentiable && deriv.concavity === "convex") {
+        results.push({
+          x: cleanX,
+          y: cleanY,
+          kind: "min",
+          stationary: true,
+          firstDerivative: d1,
+          secondDerivative: d2,
+          degenerate: false,
+        });
+      } else if (deriv.secondDifferentiable && deriv.concavity === "concave") {
+        results.push({
+          x: cleanX,
+          y: cleanY,
+          kind: "max",
+          stationary: true,
+          firstDerivative: d1,
+          secondDerivative: d2,
+          degenerate: false,
+        });
+      } else if (isDegenerate) {
+        results.push({
+          x: cleanX,
+          y: cleanY,
+          kind: "stationary",
+          stationary: true,
+          firstDerivative: d1,
+          secondDerivative: d2,
+          degenerate: true,
+        });
+      }
+      return;
+    }
+
+    results.push({
+      x: cleanX,
+      y: cleanY,
+      kind,
+      stationary: isSmoothStationary,
+      firstDerivative: isSmoothStationary ? d1 : null,
+      secondDerivative: isSmoothStationary ? d2 : null,
+      degenerate: isDegenerate,
+    });
   };
 
+  // Pass 1: Local minima & maxima (smooth + sharp corners)
   for (let i = 1; i < n; i++) {
     const ym = ys[i - 1];
     const y0 = ys[i];
@@ -2466,8 +2660,223 @@ export function findExtrema(
 
     const opt = goldenSectionOpt(fn, xs[i - 1], xs[i + 1], isMax, 30);
     if (opt) {
-      addExtremum(opt.x, opt.y, isMax ? "max" : "min");
+      addCritical(opt.x, opt.y, isMax ? "max" : "min");
     }
+  }
+
+  // Pass 2: Degenerate / saddle stationary points where f'(x) = 0 without changing sign (e.g., x^3 at 0)
+  const fastSlope = (x: number): number => {
+    const h = Math.max(1e-5, Math.abs(x) * 1e-5);
+    const yL = fn(x - h);
+    const yR = fn(x + h);
+    if (!Number.isFinite(yL) || !Number.isFinite(yR)) return Number.NaN;
+    const s = (yR - yL) / (2 * h);
+    return Number.isFinite(s) && Math.abs(s) < 1e4 ? s : Number.NaN;
+  };
+
+  const slopes = new Float64Array(n + 1);
+  for (let i = 0; i <= n; i++) {
+    slopes[i] = Number.isFinite(ys[i]) ? fastSlope(xs[i]) : Number.NaN;
+  }
+  const slopeZeroTol = Math.max(1e-3, step * 0.2);
+  for (let i = 1; i < n; i++) {
+    const sL = slopes[i - 1];
+    const s0 = slopes[i];
+    const sR = slopes[i + 1];
+    if (!Number.isFinite(sL) || !Number.isFinite(s0) || !Number.isFinite(sR)) {
+      continue;
+    }
+    const aL = Math.abs(sL);
+    const a0 = Math.abs(s0);
+    const aR = Math.abs(sR);
+    if (
+      a0 <= aL &&
+      a0 <= aR &&
+      (a0 < aL || a0 < aR) &&
+      a0 <= Math.max(0.25, slopeZeroTol)
+    ) {
+      const opt = goldenSectionOpt(
+        (x) => Math.abs(fastSlope(x)),
+        xs[i - 1],
+        xs[i + 1],
+        false,
+        28,
+      );
+      if (opt && Number.isFinite(opt.y) && opt.y <= 1e-3) {
+        const yOpt = fn(opt.x);
+        if (Number.isFinite(yOpt)) {
+          addCritical(opt.x, yOpt, "stationary");
+        }
+      }
+    }
+  }
+
+  results.sort((a, b) => a.x - b.x);
+  return results.slice(0, maxResults);
+}
+
+/**
+ * Find visible inflection points on [xMin, xMax] where concavity changes sign.
+ * Covers both smooth zero-crossings of f''(x) and undefined-f'' points where f
+ * remains continuous and concavity flips sign (e.g., cbrt(x), x*|x| at 0), while
+ * rejecting even-multiplicity touches (e.g., x^4), poles (1/x), and jump steps.
+ */
+export function findInflections(
+  fn: ScalarEvaluator,
+  xMin: number,
+  xMax: number,
+  samples = 520,
+  maxResults = 40,
+): InflectionPoint[] {
+  if (!Number.isFinite(xMin) || !Number.isFinite(xMax) || xMax <= xMin) {
+    return [];
+  }
+  const n = Math.max(64, Math.min(1200, Math.round(samples)));
+  const span = xMax - xMin;
+  const step = span / n;
+  const xs = new Float64Array(n + 1);
+  const ys = new Float64Array(n + 1);
+  const d2s = new Float64Array(n + 1);
+
+  const evalD2 = (x: number): number => {
+    const h = Math.max(1e-4, Math.abs(x) * 1e-4);
+    const v = rawSecondDerivative(fn, x, h);
+    if (!Number.isFinite(v) || Math.abs(v) > 1e6) return Number.NaN;
+    return v;
+  };
+
+  let maxAbsY = 1;
+  for (let i = 0; i <= n; i++) {
+    const x = xMin + step * i;
+    xs[i] = x;
+    const y = fn(x);
+    if (Number.isFinite(y) && Math.abs(y) < 1e5) {
+      ys[i] = y;
+      if (Math.abs(y) > maxAbsY) maxAbsY = Math.abs(y);
+      d2s[i] = evalD2(x);
+    } else {
+      ys[i] = Number.NaN;
+      d2s[i] = Number.NaN;
+    }
+  }
+
+  const zeroTol = Math.max(1e-4, maxAbsY * 1e-6);
+  const dedupeEps = Math.max(1e-4, span * 2.5e-3);
+  const results: InflectionPoint[] = [];
+
+  const signOf = (v: number): -1 | 0 | 1 => {
+    if (!Number.isFinite(v)) return 0;
+    if (Math.abs(v) <= zeroTol) return 0;
+    return v > 0 ? 1 : -1;
+  };
+
+  const verifyAndAdd = (xc: number) => {
+    if (!Number.isFinite(xc)) return;
+    if (xc < xMin + step * 0.25 || xc > xMax - step * 0.25) return;
+    const cleanX = Math.abs(xc) < 1e-10 ? 0 : xc;
+    if (results.some((r) => Math.abs(r.x - cleanX) < dedupeEps)) return;
+
+    const yc = fn(cleanX);
+    if (!Number.isFinite(yc) || Math.abs(yc) > 1e5) return;
+    const cleanY = Math.abs(yc) < 1e-10 ? 0 : yc;
+
+    // Continuity guard: reject poles and finite step jumps (e.g., 1/x, sign(x))
+    const eps1 = Math.max(1e-4, Math.min(1e-2, step * 0.2));
+    const eps2 = eps1 * 0.25;
+    const yL1 = fn(cleanX - eps1);
+    const yR1 = fn(cleanX + eps1);
+    const yL2 = fn(cleanX - eps2);
+    const yR2 = fn(cleanX + eps2);
+    if (
+      !Number.isFinite(yL1) ||
+      !Number.isFinite(yR1) ||
+      !Number.isFinite(yL2) ||
+      !Number.isFinite(yR2)
+    ) {
+      return;
+    }
+    const jump1 = Math.abs(yR1 - yL1);
+    const jump2 = Math.abs(yR2 - yL2);
+    const maxJump = Math.max(0.25, Math.abs(yc) * 0.35 + eps1 * 40);
+    if (jump1 > maxJump) return;
+    if (jump2 > Math.max(1e-2, jump1 * 0.92)) return;
+
+    // Strictly one-sided concavity sign-change verification
+    const sideH = Math.max(2e-3, Math.min(0.05, span * 1e-3));
+    const sh = sideH * 0.25;
+    const d2L = rawSecondDerivative(fn, cleanX - sideH, sh);
+    const d2R = rawSecondDerivative(fn, cleanX + sideH, sh);
+    if (!Number.isFinite(d2L) || !Number.isFinite(d2R)) return;
+    const sideTol = Math.max(1e-4, Math.abs(yc) * 1e-6);
+    if (Math.abs(d2L) <= sideTol || Math.abs(d2R) <= sideTol) return;
+    if ((d2L > 0 && d2R > 0) || (d2L < 0 && d2R < 0)) return;
+
+    const deriv = computeDerivative(fn, cleanX);
+    const firstDerivative =
+      deriv.differentiable && deriv.slope !== null
+        ? Math.abs(deriv.slope) < 1e-4
+          ? 0
+          : deriv.slope
+        : null;
+    const secondDerivativeDefined =
+      deriv.secondDifferentiable && deriv.secondDerivative !== null;
+    const secondDerivative = secondDerivativeDefined
+      ? Math.abs(deriv.secondDerivative!) < 1e-3
+        ? 0
+        : deriv.secondDerivative!
+      : null;
+
+    results.push({
+      x: cleanX,
+      y: cleanY,
+      secondDerivativeDefined,
+      firstDerivative,
+      secondDerivative,
+      transition: d2L < 0 ? "concave-to-convex" : "convex-to-concave",
+    });
+  };
+
+  const bisectSignFlip = (aInit: number, bInit: number, sA: -1 | 1): number => {
+    let a = aInit;
+    let b = bInit;
+    for (let k = 0; k < 34; k++) {
+      const m = 0.5 * (a + b);
+      const v = evalD2(m);
+      if (!Number.isFinite(v)) {
+        // Undefined f'' (e.g., cbrt(x)): probe slightly left/right to bracket
+        const gap = (b - a) * 0.1;
+        const vL = evalD2(m - gap);
+        if (Number.isFinite(vL) && Math.abs(vL) > zeroTol) {
+          if ((vL > 0 ? 1 : -1) === sA) a = m - gap;
+          else b = m - gap;
+        } else {
+          return m;
+        }
+        continue;
+      }
+      if (Math.abs(v) <= zeroTol * 0.25) return m;
+      const sM = v > 0 ? 1 : -1;
+      if (sM === sA) a = m;
+      else b = m;
+      if (b - a < 1e-8) return 0.5 * (a + b);
+    }
+    return 0.5 * (a + b);
+  };
+
+  let prevSign: -1 | 0 | 1 = 0;
+  let prevIdx = -1;
+  for (let i = 0; i <= n; i++) {
+    const s = signOf(d2s[i]);
+    if (s === 0) continue;
+    if (prevSign !== 0 && s !== prevSign) {
+      // Allow narrow zero or undefined bridge (covers cbrt(x), x*|x|, x^3 plateaus)
+      if (i - prevIdx <= 4) {
+        const xc = bisectSignFlip(xs[prevIdx], xs[i], prevSign);
+        verifyAndAdd(xc);
+      }
+    }
+    prevSign = s;
+    prevIdx = i;
   }
 
   results.sort((a, b) => a.x - b.x);

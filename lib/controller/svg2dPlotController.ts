@@ -14,6 +14,9 @@ import {
   detectNearestAxis2D,
   findClosestSnapPoint,
   findExtrema,
+  findInflections,
+  findIntersections,
+  findRoots,
   formatValue,
   getAxisScreenPositions2D,
   getWorldBounds,
@@ -87,6 +90,7 @@ import {
   DARK_THEME_PALETTE,
   hexToRgba,
   LIGHT_THEME_PALETTE,
+  mixRgba,
   type AngleUnit,
   type AxisLayout,
   type ContourPlotItem,
@@ -95,8 +99,12 @@ import {
   type ExtremumItem,
   type ExtremumPoint,
   type FillTriangleVertex,
+  type InflectionItem,
+  type InflectionPoint,
   type IntegralItem,
   type IntegralResult,
+  type IntersectionItem,
+  type IntersectionPoint,
   type ParametricCurveItem,
   type PolarDerivativeResult,
   type PolarFunctionItem,
@@ -106,6 +114,8 @@ import {
   type QuiverFieldItem,
   type RealFunctionItem,
   type RGBA,
+  type RootItem,
+  type RootPoint,
   type ScalarOdeItem,
   type SnapHit,
   type SnappingConfig,
@@ -127,7 +137,14 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 export type SvgCoordMode = "cartesian" | "polar";
 
 export type SvgInteractionMode =
-  "pan" | "tangent" | "integral" | "extremum" | "inspect" | "ic";
+  | "pan"
+  | "tangent"
+  | "integral"
+  | "extremum"
+  | "root"
+  | "intersect"
+  | "inspect"
+  | "ic";
 
 export interface SvgContourPlotItem extends ContourPlotItem {
   useColormap: boolean;
@@ -166,6 +183,9 @@ export interface SvgSceneState {
   integrals: IntegralItem[];
   polarIntegrals: PolarIntegralItem[];
   extrema: ExtremumItem[];
+  inflections: InflectionItem[];
+  roots: RootItem[];
+  intersections: IntersectionItem[];
   polarExtrema: ExtremumItem[];
   paramValues?: Record<string, number>;
   drawOrder?: string[];
@@ -186,6 +206,8 @@ export interface SvgPlotCallbacks {
     existingId?: string,
   ) => void;
   onToggleExtremum?: (functionId: string) => void;
+  onToggleRoot?: (functionId: string) => void;
+  onPickIntersection?: (functionId: string) => void;
   onAddInspectionPoint?: (functionId: string, x: number, y: number) => void;
   onSelectInspectionPoint?: (
     target: { functionId: string; pointId: string } | null,
@@ -270,6 +292,9 @@ export interface ComputedCalculusSummary {
   integrals: Map<string, IntegralResult>;
   polarIntegrals: Map<string, PolarIntegralResult>;
   extrema: Map<string, ExtremumPoint[]>;
+  inflections: Map<string, InflectionPoint[]>;
+  roots: Map<string, RootPoint[]>;
+  intersections: Map<string, IntersectionPoint[]>;
   polarExtrema: Map<string, SvgPolarExtremumPoint[]>;
 }
 
@@ -527,6 +552,7 @@ function findPolarExtrema(
   const extrema = findExtrema(fn, thetaMinRad, thetaMaxRad, samples, 24);
   const out: SvgPolarExtremumPoint[] = [];
   for (const pt of extrema) {
+    if (pt.kind === "stationary") continue;
     const r = pt.y;
     const x = r * Math.cos(pt.x);
     const y = r * Math.sin(pt.x);
@@ -1713,7 +1739,7 @@ function findClosestParametricSnap(
 
 function drawMarkerShape(
   parent: SVGElement,
-  shape: "circle" | "up" | "down" | "diamond",
+  shape: "circle" | "up" | "down" | "diamond" | "square" | "cross",
   cx: number,
   cy: number,
   r: number,
@@ -1729,6 +1755,39 @@ function drawMarkerShape(
       fill,
       stroke,
       "stroke-width": strokeWidth.toFixed(2),
+    });
+    return;
+  }
+  if (shape === "cross") {
+    const a = r * 0.72;
+    const d = `M${(cx - a).toFixed(2)},${(cy - a).toFixed(2)}L${(cx + a).toFixed(2)},${(cy + a).toFixed(2)}M${(cx - a).toFixed(2)},${(cy + a).toFixed(2)}L${(cx + a).toFixed(2)},${(cy - a).toFixed(2)}`;
+    addChildElement(parent, "path", {
+      d,
+      fill: "none",
+      stroke,
+      "stroke-width": (strokeWidth + 2.4).toFixed(2),
+      "stroke-linecap": "round",
+    });
+    addChildElement(parent, "path", {
+      d,
+      fill: "none",
+      stroke: fill,
+      "stroke-width": strokeWidth.toFixed(2),
+      "stroke-linecap": "round",
+    });
+    return;
+  }
+  if (shape === "square") {
+    const s = r * 1.65;
+    addChildElement(parent, "rect", {
+      x: (cx - s * 0.5).toFixed(2),
+      y: (cy - s * 0.5).toFixed(2),
+      width: s.toFixed(2),
+      height: s.toFixed(2),
+      fill,
+      stroke,
+      "stroke-width": strokeWidth.toFixed(2),
+      "stroke-linejoin": "round",
     });
     return;
   }
@@ -1845,6 +1904,9 @@ export function computeSvgCalculusSummary(
     integrals: new Map(),
     polarIntegrals: new Map(),
     extrema: new Map(),
+    inflections: new Map(),
+    roots: new Map(),
+    intersections: new Map(),
     polarExtrema: new Map(),
   };
 
@@ -1870,10 +1932,57 @@ export function computeSvgCalculusSummary(
     for (const ex of state.extrema) {
       if (!ex.enabled) continue;
       const entry = fnMap.get(ex.functionId);
-      if (!entry?.fn) continue;
+      if (!entry?.fn) {
+        summary.extrema.set(ex.id, []);
+        continue;
+      }
       summary.extrema.set(
-        ex.functionId,
+        ex.id,
         findExtrema(entry.fn, bounds.xMin, bounds.xMax, 520, 40),
+      );
+    }
+    for (const inf of state.inflections) {
+      if (!inf.enabled) continue;
+      const entry = fnMap.get(inf.functionId);
+      if (!entry?.fn) {
+        summary.inflections.set(inf.id, []);
+        continue;
+      }
+      summary.inflections.set(
+        inf.id,
+        findInflections(entry.fn, bounds.xMin, bounds.xMax, 520, 40),
+      );
+    }
+    for (const rt of state.roots) {
+      if (!rt.enabled) continue;
+      const entry = fnMap.get(rt.functionId);
+      if (!entry?.fn) {
+        summary.roots.set(rt.id, []);
+        continue;
+      }
+      summary.roots.set(
+        rt.id,
+        findRoots(entry.fn, bounds.xMin, bounds.xMax, 520, 40),
+      );
+    }
+    for (const ix of state.intersections) {
+      if (!ix.enabled) continue;
+      const entryA = fnMap.get(ix.functionIdA);
+      const entryB = fnMap.get(ix.functionIdB);
+      if (!entryA?.fn || !entryB?.fn) {
+        summary.intersections.set(ix.id, []);
+        continue;
+      }
+      summary.intersections.set(
+        ix.id,
+        findIntersections(
+          entryA.fn,
+          entryB.fn,
+          bounds.xMin,
+          bounds.xMax,
+          520,
+          40,
+        ),
       );
     }
   } else {
@@ -2262,6 +2371,9 @@ export class Svg2dPlot {
         integrals: new Map(),
         polarIntegrals: new Map(),
         extrema: new Map(),
+        inflections: new Map(),
+        roots: new Map(),
+        intersections: new Map(),
         polarExtrema: new Map(),
       };
     }
@@ -2469,6 +2581,8 @@ export class Svg2dPlot {
       mode === "tangent" ||
       mode === "integral" ||
       mode === "extremum" ||
+      mode === "root" ||
+      mode === "intersect" ||
       mode === "inspect" ||
       mode === "ic"
     ) {
@@ -2779,6 +2893,38 @@ export class Svg2dPlot {
             : Array.from(validIds)[0];
         if (!targetId) return;
         this.#callbacks.onToggleExtremum?.(targetId);
+        return;
+      }
+
+      if (
+        this.#state.mode === "root" &&
+        this.#state.coordMode === "cartesian"
+      ) {
+        const validIds = new Set(
+          this.#compiled.real
+            .filter((e) => e.item.visible && e.fn)
+            .map((e) => e.item.id),
+        );
+        const targetId =
+          hit && validIds.has(hit.functionId)
+            ? hit.functionId
+            : Array.from(validIds)[0];
+        if (!targetId) return;
+        this.#callbacks.onToggleRoot?.(targetId);
+        return;
+      }
+
+      if (
+        this.#state.mode === "intersect" &&
+        this.#state.coordMode === "cartesian"
+      ) {
+        const validIds = new Set(
+          this.#compiled.real
+            .filter((e) => e.item.visible && e.fn)
+            .map((e) => e.item.id),
+        );
+        if (!hit || !validIds.has(hit.functionId)) return;
+        this.#callbacks.onPickIntersection?.(hit.functionId);
         return;
       }
 
@@ -4512,9 +4658,22 @@ export class Svg2dPlot {
         }
         if (tg.showDerivative) {
           if (deriv.differentiable && deriv.slope !== null) {
-            parts.push(`m=${formatValue(deriv.slope, 3)}`);
+            parts.push(`${entry.item.name}'=${formatValue(deriv.slope, 3)}`);
           } else {
-            parts.push(deriv.reason ?? "Non-diff");
+            parts.push(deriv.reason ?? `${entry.item.name}' undef`);
+          }
+          if (deriv.secondDifferentiable && deriv.secondDerivative !== null) {
+            const conc =
+              deriv.concavity === "convex"
+                ? "up"
+                : deriv.concavity === "concave"
+                  ? "down"
+                  : "inconc.";
+            parts.push(
+              `${entry.item.name}''=${formatValue(deriv.secondDerivative, 3)} (${conc})`,
+            );
+          } else {
+            parts.push(`${entry.item.name}'' undef`);
           }
         }
         if (parts.length > 0) {
@@ -5233,37 +5392,231 @@ export class Svg2dPlot {
 
     if (this.#state.coordMode === "cartesian") {
       const fnMap = new Map(this.#compiled.real.map((e) => [e.item.id, e]));
+      const ringStroke = rgbaCss(this.#palette.background);
+
+      // Stationary points & extrema (▲ max, ▼ min, hollow amber ◇ degenerate stationary)
       for (const ex of this.#state.extrema) {
         if (!ex.enabled) continue;
         const entry = fnMap.get(ex.functionId);
         if (!entry?.fn || !entry.item.visible) continue;
         const pts = findExtrema(entry.fn, bounds.xMin, bounds.xMax, 520, 40);
+        const fnColor = entry.item.color;
         for (const pt of pts) {
           const s = worldToScreen(pt.x, pt.y, this.#transform);
-          if (s.y < -12 || s.y > this.#height + 12) continue;
-          const color = pt.kind === "max" ? "#d97706" : "#059669";
+          if (
+            s.x < -12 ||
+            s.x > this.#width + 12 ||
+            s.y < -12 ||
+            s.y > this.#height + 12
+          ) {
+            continue;
+          }
+          const isStationary = pt.kind === "stationary";
+          const isMax = pt.kind === "max";
           drawMarkerShape(
             this.#criticalGroup,
-            pt.kind === "max" ? "up" : "down",
+            isStationary ? "diamond" : isMax ? "up" : "down",
             s.x,
             s.y,
-            6.5,
-            color,
-            "#ffffff",
-            1.6,
+            isStationary ? 6.8 : 6.5,
+            isStationary ? ringStroke : fnColor,
+            isStationary ? "#d97706" : ringStroke,
+            isStationary ? 2.4 : 1.8,
           );
           if (ex.showCoords) {
+            const ly =
+              isMax || isStationary
+                ? s.y < 30
+                  ? s.y + 12
+                  : s.y - 12
+                : s.y > this.#height - 30
+                  ? s.y - 12
+                  : s.y + 12;
+            const lx = Math.max(66, Math.min(this.#width - 66, s.x));
+            const tag = isStationary
+              ? "◇ stat (deg.)"
+              : pt.degenerate
+                ? `${isMax ? "▲ max" : "▼ min"} (deg.)`
+                : isMax
+                  ? "▲ max"
+                  : "▼ min";
             drawCallout(
               this.#criticalGroup,
-              `${pt.kind === "max" ? "▲ max" : "▼ min"} (${formatValue(pt.x, 2)}, ${formatValue(pt.y, 2)})`,
-              s.x,
-              pt.kind === "max" ? s.y - 10 : s.y + 10,
+              `${tag} (${formatValue(pt.x, 2)}, ${formatValue(pt.y, 2)})`,
+              lx,
+              ly,
               "center",
-              pt.kind === "max" ? "bottom" : "top",
+              ly < s.y ? "bottom" : "top",
               labelColor,
               labelBg,
               10,
-              color,
+              isStationary ? "#d97706" : fnColor,
+            );
+          }
+        }
+      }
+
+      // Inflection points (distinct violet cross markers)
+      const inflectionColor = "#9333ea";
+      for (const inf of this.#state.inflections) {
+        if (!inf.enabled) continue;
+        const entry = fnMap.get(inf.functionId);
+        if (!entry?.fn || !entry.item.visible) continue;
+        const pts = findInflections(
+          entry.fn,
+          bounds.xMin,
+          bounds.xMax,
+          520,
+          40,
+        );
+        for (const pt of pts) {
+          const s = worldToScreen(pt.x, pt.y, this.#transform);
+          if (
+            s.x < -12 ||
+            s.x > this.#width + 12 ||
+            s.y < -12 ||
+            s.y > this.#height + 12
+          ) {
+            continue;
+          }
+          drawMarkerShape(
+            this.#criticalGroup,
+            "cross",
+            s.x,
+            s.y,
+            7.0,
+            inflectionColor,
+            ringStroke,
+            2.1,
+          );
+          if (inf.showCoords) {
+            const ly = s.y < 30 ? s.y + 12 : s.y - 12;
+            const lx = Math.max(68, Math.min(this.#width - 68, s.x));
+            const extra = pt.secondDerivativeDefined ? "" : " f'' undef";
+            drawCallout(
+              this.#criticalGroup,
+              `✕ inflect (${formatValue(pt.x, 2)}, ${formatValue(pt.y, 2)})${extra}`,
+              lx,
+              ly,
+              "center",
+              ly < s.y ? "bottom" : "top",
+              labelColor,
+              labelBg,
+              10,
+              inflectionColor,
+            );
+          }
+        }
+      }
+
+      // Roots (square markers on x-axis)
+      for (const rt of this.#state.roots) {
+        if (!rt.enabled) continue;
+        const entry = fnMap.get(rt.functionId);
+        if (!entry?.fn || !entry.item.visible) continue;
+        const pts = findRoots(entry.fn, bounds.xMin, bounds.xMax, 520, 40);
+        const fnColor = entry.item.color;
+        for (const pt of pts) {
+          const s = worldToScreen(pt.x, 0, this.#transform);
+          if (
+            s.x < -12 ||
+            s.x > this.#width + 12 ||
+            s.y < -12 ||
+            s.y > this.#height + 12
+          ) {
+            continue;
+          }
+          drawMarkerShape(
+            this.#criticalGroup,
+            "square",
+            s.x,
+            s.y,
+            5.5,
+            fnColor,
+            ringStroke,
+            1.8,
+          );
+          if (rt.showCoords) {
+            const ly = s.y > this.#height - 42 ? s.y - 12 : s.y + 24;
+            const lx = Math.max(44, Math.min(this.#width - 44, s.x));
+            drawCallout(
+              this.#criticalGroup,
+              `(${formatValue(pt.x, 2)}, 0)`,
+              lx,
+              ly,
+              "center",
+              ly < s.y ? "bottom" : "top",
+              labelColor,
+              labelBg,
+              10,
+              fnColor,
+            );
+          }
+        }
+      }
+
+      // Intersections between two functions (diamond markers, blended color)
+      for (const ix of this.#state.intersections) {
+        if (!ix.enabled) continue;
+        const entryA = fnMap.get(ix.functionIdA);
+        const entryB = fnMap.get(ix.functionIdB);
+        if (
+          !entryA?.fn ||
+          !entryB?.fn ||
+          !entryA.item.visible ||
+          !entryB.item.visible
+        ) {
+          continue;
+        }
+        const pts = findIntersections(
+          entryA.fn,
+          entryB.fn,
+          bounds.xMin,
+          bounds.xMax,
+          520,
+          40,
+        );
+        const mixColor = rgbaCss(
+          mixRgba(
+            hexToRgba(entryA.item.color, 1),
+            hexToRgba(entryB.item.color, 1),
+            0.5,
+          ),
+        );
+        for (const pt of pts) {
+          const s = worldToScreen(pt.x, pt.y, this.#transform);
+          if (
+            s.x < -12 ||
+            s.x > this.#width + 12 ||
+            s.y < -12 ||
+            s.y > this.#height + 12
+          ) {
+            continue;
+          }
+          drawMarkerShape(
+            this.#criticalGroup,
+            "diamond",
+            s.x,
+            s.y,
+            6.5,
+            mixColor,
+            ringStroke,
+            1.9,
+          );
+          if (ix.showCoords) {
+            const ly = s.y < 30 ? s.y + 12 : s.y - 12;
+            const lx = Math.max(52, Math.min(this.#width - 52, s.x));
+            drawCallout(
+              this.#criticalGroup,
+              `(${formatValue(pt.x, 2)}, ${formatValue(pt.y, 2)})`,
+              lx,
+              ly,
+              "center",
+              ly < s.y ? "bottom" : "top",
+              labelColor,
+              labelBg,
+              10,
+              mixColor,
             );
           }
         }

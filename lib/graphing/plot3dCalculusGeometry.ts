@@ -3,8 +3,8 @@ import {
   isPointInPolygon2D,
   polygonBoundingBox2D,
   slicePolylineByFraction3D,
-} from "./plot3dCalculus"
-import { LineBufferBuilder, SurfaceMeshBuilder } from "./plot3dGeometry"
+} from "./plot3dCalculus";
+import { LineBufferBuilder, SurfaceMeshBuilder } from "./plot3dGeometry";
 import {
   sampleColormap3D,
   v3Add,
@@ -13,7 +13,7 @@ import {
   v3Len,
   v3Normalize,
   v3Scale,
-} from "./plot3dMath"
+} from "./plot3dMath";
 import type {
   Bounds3D,
   CriticalPoint3D,
@@ -31,20 +31,25 @@ import type {
   Vec3,
   VectorField3DItem,
   VectorFieldDiffPointResult3D,
-} from "./plot3dTypes"
-import type { RGBA } from "./types"
+} from "./plot3dTypes";
+import type { RGBA } from "./types";
 
 function hexToRgba(hex: string, alpha = 1): RGBA {
-  const clean = hex.replace("#", "")
+  const clean = hex.replace("#", "");
   if (clean.length === 3) {
-    const r = Number.parseInt(clean[0] + clean[0], 16) / 255
-    const g = Number.parseInt(clean[1] + clean[1], 16) / 255
-    const b = Number.parseInt(clean[2] + clean[2], 16) / 255
-    return [r, g, b, alpha]
+    const r = Number.parseInt(clean[0] + clean[0], 16) / 255;
+    const g = Number.parseInt(clean[1] + clean[1], 16) / 255;
+    const b = Number.parseInt(clean[2] + clean[2], 16) / 255;
+    return [r, g, b, alpha];
   }
-  const n = Number.parseInt(clean, 16)
-  if (!Number.isFinite(n)) return [0.95, 0.45, 0.15, alpha]
-  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, alpha]
+  const n = Number.parseInt(clean, 16);
+  if (!Number.isFinite(n)) return [0.95, 0.45, 0.15, alpha];
+  return [
+    ((n >> 16) & 255) / 255,
+    ((n >> 8) & 255) / 255,
+    (n & 255) / 255,
+    alpha,
+  ];
 }
 
 export function pushArrow3D(
@@ -54,21 +59,22 @@ export function pushArrow3D(
   color: RGBA,
   headFraction = 0.24,
 ): void {
-  const len = v3Len(vec)
-  if (!Number.isFinite(len) || len < 1e-6) return
-  const tip = v3Add(origin, vec)
-  lb.pushLine(origin, tip, color)
-  const dir = v3Scale(vec, 1 / len)
-  const ref = Math.abs(dir.z) < 0.8 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 }
-  const u = v3Normalize(v3Cross(dir, ref))
-  const v = v3Normalize(v3Cross(dir, u))
-  const headLen = len * headFraction
-  const headRad = headLen * 0.42
-  const base = v3Add(tip, v3Scale(dir, -headLen))
-  lb.pushLine(tip, v3Add(base, v3Scale(u, headRad)), color)
-  lb.pushLine(tip, v3Add(base, v3Scale(u, -headRad)), color)
-  lb.pushLine(tip, v3Add(base, v3Scale(v, headRad)), color)
-  lb.pushLine(tip, v3Add(base, v3Scale(v, -headRad)), color)
+  const len = v3Len(vec);
+  if (!Number.isFinite(len) || len < 1e-6) return;
+  const tip = v3Add(origin, vec);
+  lb.pushLine(origin, tip, color);
+  const dir = v3Scale(vec, 1 / len);
+  const ref =
+    Math.abs(dir.z) < 0.8 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+  const u = v3Normalize(v3Cross(dir, ref));
+  const v = v3Normalize(v3Cross(dir, u));
+  const headLen = len * headFraction;
+  const headRad = headLen * 0.42;
+  const base = v3Add(tip, v3Scale(dir, -headLen));
+  lb.pushLine(tip, v3Add(base, v3Scale(u, headRad)), color);
+  lb.pushLine(tip, v3Add(base, v3Scale(u, -headRad)), color);
+  lb.pushLine(tip, v3Add(base, v3Scale(v, headRad)), color);
+  lb.pushLine(tip, v3Add(base, v3Scale(v, -headRad)), color);
 }
 
 export function pushBoxOverlay3D(
@@ -83,33 +89,42 @@ export function pushBoxOverlay3D(
   borderCol: RGBA,
   fillCol: RGBA,
 ): void {
-  if (xMax <= xMin || yMax <= yMin || zMax <= zMin) return
-  const c000 = { x: xMin, y: yMin, z: zMin }
-  const c100 = { x: xMax, y: yMin, z: zMin }
-  const c110 = { x: xMax, y: yMax, z: zMin }
-  const c010 = { x: xMin, y: yMax, z: zMin }
-  const c001 = { x: xMin, y: yMin, z: zMax }
-  const c101 = { x: xMax, y: yMin, z: zMax }
-  const c111 = { x: xMax, y: yMax, z: zMax }
-  const c011 = { x: xMin, y: yMax, z: zMax }
+  if (xMax <= xMin || yMax <= yMin || zMax <= zMin) return;
+  const c000 = { x: xMin, y: yMin, z: zMin };
+  const c100 = { x: xMax, y: yMin, z: zMin };
+  const c110 = { x: xMax, y: yMax, z: zMin };
+  const c010 = { x: xMin, y: yMax, z: zMin };
+  const c001 = { x: xMin, y: yMin, z: zMax };
+  const c101 = { x: xMax, y: yMin, z: zMax };
+  const c111 = { x: xMax, y: yMax, z: zMax };
+  const c011 = { x: xMin, y: yMax, z: zMax };
 
   const edges: Array<[Vec3, Vec3]> = [
-    [c000, c100], [c100, c110], [c110, c010], [c010, c000],
-    [c001, c101], [c101, c111], [c111, c011], [c011, c001],
-    [c000, c001], [c100, c101], [c110, c111], [c010, c011],
-  ]
-  for (const [a, b] of edges) lb.pushLine(a, b, borderCol)
+    [c000, c100],
+    [c100, c110],
+    [c110, c010],
+    [c010, c000],
+    [c001, c101],
+    [c101, c111],
+    [c111, c011],
+    [c011, c001],
+    [c000, c001],
+    [c100, c101],
+    [c110, c111],
+    [c010, c011],
+  ];
+  for (const [a, b] of edges) lb.pushLine(a, b, borderCol);
 
   const quad = (a: Vec3, b: Vec3, c: Vec3, d: Vec3, n: Vec3) => {
-    smb.pushTriangle(a, b, c, n, n, n, fillCol, fillCol, fillCol)
-    smb.pushTriangle(a, c, d, n, n, n, fillCol, fillCol, fillCol)
-  }
-  quad(c000, c100, c110, c010, { x: 0, y: 0, z: -1 })
-  quad(c001, c101, c111, c011, { x: 0, y: 0, z: 1 })
-  quad(c000, c100, c101, c001, { x: 0, y: -1, z: 0 })
-  quad(c010, c110, c111, c011, { x: 0, y: 1, z: 0 })
-  quad(c000, c010, c011, c001, { x: -1, y: 0, z: 0 })
-  quad(c100, c110, c111, c101, { x: 1, y: 0, z: 0 })
+    smb.pushTriangle(a, b, c, n, n, n, fillCol, fillCol, fillCol);
+    smb.pushTriangle(a, c, d, n, n, n, fillCol, fillCol, fillCol);
+  };
+  quad(c000, c100, c110, c010, { x: 0, y: 0, z: -1 });
+  quad(c001, c101, c111, c011, { x: 0, y: 0, z: 1 });
+  quad(c000, c100, c101, c001, { x: 0, y: -1, z: 0 });
+  quad(c010, c110, c111, c011, { x: 0, y: 1, z: 0 });
+  quad(c000, c010, c011, c001, { x: -1, y: 0, z: 0 });
+  quad(c100, c110, c111, c101, { x: 1, y: 0, z: 0 });
 }
 
 export function pushCylinderOverlay3D(
@@ -122,26 +137,46 @@ export function pushCylinderOverlay3D(
   fillCol: RGBA,
   segs = 28,
 ): void {
-  if (radius <= 0.01 || zMax <= zMin) return
+  if (radius <= 0.01 || zMax <= zMin) return;
   for (let i = 0; i < segs; i++) {
-    const a0 = (i / segs) * Math.PI * 2
-    const a1 = ((i + 1) / segs) * Math.PI * 2
-    const x0 = radius * Math.cos(a0)
-    const y0 = radius * Math.sin(a0)
-    const x1 = radius * Math.cos(a1)
-    const y1 = radius * Math.sin(a1)
-    const b0 = { x: x0, y: y0, z: zMin }
-    const b1 = { x: x1, y: y1, z: zMin }
-    const t0 = { x: x0, y: y0, z: zMax }
-    const t1 = { x: x1, y: y1, z: zMax }
-    lb.pushLine(b0, b1, borderCol)
-    lb.pushLine(t0, t1, borderCol)
-    if (i % 7 === 0) lb.pushLine(b0, t0, borderCol)
-    const n = v3Normalize({ x: x0 + x1, y: y0 + y1, z: 0 })
-    smb.pushTriangle(b0, b1, t1, n, n, n, fillCol, fillCol, fillCol)
-    smb.pushTriangle(b0, t1, t0, n, n, n, fillCol, fillCol, fillCol)
-    smb.pushTriangle({ x: 0, y: 0, z: zMax }, t0, t1, { x: 0, y: 0, z: 1 }, { x: 0, y: 0, z: 1 }, { x: 0, y: 0, z: 1 }, fillCol, fillCol, fillCol)
-    smb.pushTriangle({ x: 0, y: 0, z: zMin }, b1, b0, { x: 0, y: 0, z: -1 }, { x: 0, y: 0, z: -1 }, { x: 0, y: 0, z: -1 }, fillCol, fillCol, fillCol)
+    const a0 = (i / segs) * Math.PI * 2;
+    const a1 = ((i + 1) / segs) * Math.PI * 2;
+    const x0 = radius * Math.cos(a0);
+    const y0 = radius * Math.sin(a0);
+    const x1 = radius * Math.cos(a1);
+    const y1 = radius * Math.sin(a1);
+    const b0 = { x: x0, y: y0, z: zMin };
+    const b1 = { x: x1, y: y1, z: zMin };
+    const t0 = { x: x0, y: y0, z: zMax };
+    const t1 = { x: x1, y: y1, z: zMax };
+    lb.pushLine(b0, b1, borderCol);
+    lb.pushLine(t0, t1, borderCol);
+    if (i % 7 === 0) lb.pushLine(b0, t0, borderCol);
+    const n = v3Normalize({ x: x0 + x1, y: y0 + y1, z: 0 });
+    smb.pushTriangle(b0, b1, t1, n, n, n, fillCol, fillCol, fillCol);
+    smb.pushTriangle(b0, t1, t0, n, n, n, fillCol, fillCol, fillCol);
+    smb.pushTriangle(
+      { x: 0, y: 0, z: zMax },
+      t0,
+      t1,
+      { x: 0, y: 0, z: 1 },
+      { x: 0, y: 0, z: 1 },
+      { x: 0, y: 0, z: 1 },
+      fillCol,
+      fillCol,
+      fillCol,
+    );
+    smb.pushTriangle(
+      { x: 0, y: 0, z: zMin },
+      b1,
+      b0,
+      { x: 0, y: 0, z: -1 },
+      { x: 0, y: 0, z: -1 },
+      { x: 0, y: 0, z: -1 },
+      fillCol,
+      fillCol,
+      fillCol,
+    );
   }
 }
 
@@ -154,158 +189,192 @@ export function pushSphereOverlay3D(
   uSegs = 24,
   vSegs = 12,
 ): void {
-  if (radius <= 0.01) return
+  if (radius <= 0.01) return;
   for (let i = 0; i < uSegs; i++) {
-    const th0 = (i / uSegs) * Math.PI * 2
-    const th1 = ((i + 1) / uSegs) * Math.PI * 2
+    const th0 = (i / uSegs) * Math.PI * 2;
+    const th1 = ((i + 1) / uSegs) * Math.PI * 2;
     for (let j = 0; j < vSegs; j++) {
-      const ph0 = (j / vSegs) * Math.PI
-      const ph1 = ((j + 1) / vSegs) * Math.PI
+      const ph0 = (j / vSegs) * Math.PI;
+      const ph1 = ((j + 1) / vSegs) * Math.PI;
       const pt = (th: number, ph: number): Vec3 => ({
         x: radius * Math.sin(ph) * Math.cos(th),
         y: radius * Math.sin(ph) * Math.sin(th),
         z: radius * Math.cos(ph),
-      })
-      const p00 = pt(th0, ph0)
-      const p10 = pt(th1, ph0)
-      const p11 = pt(th1, ph1)
-      const p01 = pt(th0, ph1)
-      const n = v3Normalize(v3Add(v3Add(p00, p10), v3Add(p11, p01)))
-      smb.pushTriangle(p00, p10, p11, n, n, n, fillCol, fillCol, fillCol)
-      smb.pushTriangle(p00, p11, p01, n, n, n, fillCol, fillCol, fillCol)
-      if (j === Math.floor(vSegs / 2)) lb.pushLine(p00, p10, borderCol)
+      });
+      const p00 = pt(th0, ph0);
+      const p10 = pt(th1, ph0);
+      const p11 = pt(th1, ph1);
+      const p01 = pt(th0, ph1);
+      const n = v3Normalize(v3Add(v3Add(p00, p10), v3Add(p11, p01)));
+      smb.pushTriangle(p00, p10, p11, n, n, n, fillCol, fillCol, fillCol);
+      smb.pushTriangle(p00, p11, p01, n, n, n, fillCol, fillCol, fillCol);
+      if (j === Math.floor(vSegs / 2)) lb.pushLine(p00, p10, borderCol);
     }
     if (i % 6 === 0) {
       for (let j = 0; j < vSegs; j++) {
-        const ph0 = (j / vSegs) * Math.PI
-        const ph1 = ((j + 1) / vSegs) * Math.PI
+        const ph0 = (j / vSegs) * Math.PI;
+        const ph1 = ((j + 1) / vSegs) * Math.PI;
         lb.pushLine(
-          { x: radius * Math.sin(ph0) * Math.cos(th0), y: radius * Math.sin(ph0) * Math.sin(th0), z: radius * Math.cos(ph0) },
-          { x: radius * Math.sin(ph1) * Math.cos(th0), y: radius * Math.sin(ph1) * Math.sin(th0), z: radius * Math.cos(ph1) },
+          {
+            x: radius * Math.sin(ph0) * Math.cos(th0),
+            y: radius * Math.sin(ph0) * Math.sin(th0),
+            z: radius * Math.cos(ph0),
+          },
+          {
+            x: radius * Math.sin(ph1) * Math.cos(th0),
+            y: radius * Math.sin(ph1) * Math.sin(th0),
+            z: radius * Math.cos(ph1),
+          },
           borderCol,
-        )
+        );
       }
     }
   }
 }
 
 export interface CalculusOverlayCollectors {
-  lb: LineBufferBuilder
-  ab: LineBufferBuilder
-  smb: SurfaceMeshBuilder
+  lb: LineBufferBuilder;
+  ab: LineBufferBuilder;
+  smb: SurfaceMeshBuilder;
   screenMarkers: Array<{
-    world: Vec3
-    radius: number
-    fill: RGBA
-    stroke: RGBA
-    strokeWidth: number
-    shape?: 0 | 1 | 2 | 3 | 4 | 5
-  }>
+    world: Vec3;
+    radius: number;
+    fill: RGBA;
+    stroke: RGBA;
+    strokeWidth: number;
+    shape?: 0 | 1 | 2 | 3 | 4 | 5;
+  }>;
   screenLabels: Array<{
-    text: string
-    world: Vec3
-    color: RGBA
-    bg: RGBA
-    fontSizePx?: number
-  }>
-  labelText: RGBA
-  labelBg: RGBA
+    text: string;
+    world: Vec3;
+    color: RGBA;
+    bg: RGBA;
+    fontSizePx?: number;
+  }>;
+  labelText: RGBA;
+  labelBg: RGBA;
 }
 
-function handlesEqual(a: SelectedHandle3D | null, b: SelectedHandle3D): boolean {
-  if (!a || a.kind !== b.kind || a.itemId !== b.itemId) return false
-  if ("pointId" in a && "pointId" in b) return a.pointId === b.pointId
-  if ("index" in a && "index" in b) return a.index === b.index
-  if ("bound" in a && "bound" in b) return a.bound === b.bound
-  if ("corner" in a && "corner" in b) return a.corner === b.corner
-  return false
+function handlesEqual(
+  a: SelectedHandle3D | null,
+  b: SelectedHandle3D,
+): boolean {
+  if (!a || a.kind !== b.kind || a.itemId !== b.itemId) return false;
+  if ("pointId" in a && "pointId" in b) return a.pointId === b.pointId;
+  if ("index" in a && "index" in b) return a.index === b.index;
+  if ("bound" in a && "bound" in b) return a.bound === b.bound;
+  if ("corner" in a && "corner" in b) return a.corner === b.corner;
+  return false;
 }
 
 export function renderSurfaceDiffPointOverlay(
   c: CalculusOverlayCollectors,
   item: ExplicitSurface3DItem | ParametricSurface3DItem,
   pt: {
-    id: string
-    label: string
-    color: string
-    visible: boolean
-    showTangentPlane: boolean
-    showNormal: boolean
-    showGradient: boolean
-    showDirectional: boolean
-    planeSize: number
-    vectorScale: number
+    id: string;
+    label: string;
+    color: string;
+    visible: boolean;
+    showTangentPlane: boolean;
+    showNormal: boolean;
+    showGradient: boolean;
+    showDirectional: boolean;
+    planeSize: number;
+    vectorScale: number;
   },
   res: DiffPointResult3D,
   selectedHandle: SelectedHandle3D | null,
 ): void {
-  if (!pt.visible || !res.valid || !res.world || !res.normal) return
-  const p = res.world
-  const n = res.normal
+  if (!pt.visible || !res.valid || !res.world || !res.normal) return;
+  const p = res.world;
+  const n = res.normal;
   const handleRef: SelectedHandle3D =
     item.kind === "surface"
       ? { kind: "surfaceDiffPoint", itemId: item.id, pointId: pt.id }
-      : { kind: "paramSurfaceDiffPoint", itemId: item.id, pointId: pt.id }
-  const isSel = handlesEqual(selectedHandle, handleRef)
+      : { kind: "paramSurfaceDiffPoint", itemId: item.id, pointId: pt.id };
+  const isSel = handlesEqual(selectedHandle, handleRef);
 
   if (pt.showTangentPlane && res.basisE1 && res.basisE2) {
-    const lift = v3Scale(n, 0.01)
-    const e1s = v3Scale(res.basisE1, pt.planeSize)
-    const e2s = v3Scale(res.basisE2, pt.planeSize)
-    const center = v3Add(p, lift)
-    const c0 = v3Add(v3Add(center, v3Scale(e1s, -1)), v3Scale(e2s, -1))
-    const c1 = v3Add(v3Add(center, e1s), v3Scale(e2s, -1))
-    const c2 = v3Add(v3Add(center, e1s), e2s)
-    const c3 = v3Add(v3Add(center, v3Scale(e1s, -1)), e2s)
-    const fill = hexToRgba(pt.color, 0.24)
-    c.smb.pushTriangle(c0, c1, c2, n, n, n, fill, fill, fill)
-    c.smb.pushTriangle(c0, c2, c3, n, n, n, fill, fill, fill)
-    const bCol = hexToRgba(pt.color, 0.92)
-    c.lb.pushLine(c0, c1, bCol)
-    c.lb.pushLine(c1, c2, bCol)
-    c.lb.pushLine(c2, c3, bCol)
-    c.lb.pushLine(c3, c0, bCol)
+    const lift = v3Scale(n, 0.01);
+    const e1s = v3Scale(res.basisE1, pt.planeSize);
+    const e2s = v3Scale(res.basisE2, pt.planeSize);
+    const center = v3Add(p, lift);
+    const c0 = v3Add(v3Add(center, v3Scale(e1s, -1)), v3Scale(e2s, -1));
+    const c1 = v3Add(v3Add(center, e1s), v3Scale(e2s, -1));
+    const c2 = v3Add(v3Add(center, e1s), e2s);
+    const c3 = v3Add(v3Add(center, v3Scale(e1s, -1)), e2s);
+    const fill = hexToRgba(pt.color, 0.24);
+    c.smb.pushTriangle(c0, c1, c2, n, n, n, fill, fill, fill);
+    c.smb.pushTriangle(c0, c2, c3, n, n, n, fill, fill, fill);
+    const bCol = hexToRgba(pt.color, 0.92);
+    c.lb.pushLine(c0, c1, bCol);
+    c.lb.pushLine(c1, c2, bCol);
+    c.lb.pushLine(c2, c3, bCol);
+    c.lb.pushLine(c3, c0, bCol);
   }
 
   if (pt.showNormal) {
-    pushArrow3D(c.ab, p, v3Scale(n, 1.05 * pt.vectorScale), [0.39, 0.4, 0.95, 0.98])
+    pushArrow3D(
+      c.ab,
+      p,
+      v3Scale(n, 1.05 * pt.vectorScale),
+      [0.39, 0.4, 0.95, 0.98],
+    );
   }
 
   if (item.kind === "surface") {
     if (pt.showGradient && res.surfaceGradient) {
-      const g = res.surfaceGradient
-      const gLen = v3Len(g)
+      const g = res.surfaceGradient;
+      const gLen = v3Len(g);
       if (gLen > 1e-6) {
-        const len = Math.min(2.0, Math.max(0.28, res.gradientNorm)) * 0.85 * pt.vectorScale
-        pushArrow3D(c.ab, v3Add(p, v3Scale(n, 0.02)), v3Scale(g, len / gLen), [0.94, 0.27, 0.27, 0.98])
+        const len =
+          Math.min(2.0, Math.max(0.28, res.gradientNorm)) *
+          0.85 *
+          pt.vectorScale;
+        pushArrow3D(
+          c.ab,
+          v3Add(p, v3Scale(n, 0.02)),
+          v3Scale(g, len / gLen),
+          [0.94, 0.27, 0.27, 0.98],
+        );
       }
     }
   } else {
     // Parametric surface: show both parameter tangent vectors r_u and r_v
     if (pt.showGradient && res.tangentU && res.tangentV) {
-      const lu = v3Len(res.tangentU)
-      const lv = v3Len(res.tangentV)
+      const lu = v3Len(res.tangentU);
+      const lv = v3Len(res.tangentV);
       if (lu > 1e-6) {
-        const len = Math.min(1.6, Math.max(0.45, lu * 0.5)) * pt.vectorScale
-        pushArrow3D(c.ab, v3Add(p, v3Scale(n, 0.02)), v3Scale(res.tangentU, len / lu), [0.94, 0.27, 0.27, 0.98])
+        const len = Math.min(1.6, Math.max(0.45, lu * 0.5)) * pt.vectorScale;
+        pushArrow3D(
+          c.ab,
+          v3Add(p, v3Scale(n, 0.02)),
+          v3Scale(res.tangentU, len / lu),
+          [0.94, 0.27, 0.27, 0.98],
+        );
       }
       if (lv > 1e-6) {
-        const len = Math.min(1.6, Math.max(0.45, lv * 0.5)) * pt.vectorScale
-        pushArrow3D(c.ab, v3Add(p, v3Scale(n, 0.02)), v3Scale(res.tangentV, len / lv), [0.16, 0.72, 0.34, 0.98])
+        const len = Math.min(1.6, Math.max(0.45, lv * 0.5)) * pt.vectorScale;
+        pushArrow3D(
+          c.ab,
+          v3Add(p, v3Scale(n, 0.02)),
+          v3Scale(res.tangentV, len / lv),
+          [0.16, 0.72, 0.34, 0.98],
+        );
       }
     }
   }
 
   if (pt.showDirectional && res.directionalVec) {
-    const dv = res.directionalVec
-    const dLen = v3Len(dv)
+    const dv = res.directionalVec;
+    const dLen = v3Len(dv);
     if (dLen > 1e-6) {
       pushArrow3D(
         c.ab,
         v3Add(p, v3Scale(n, 0.02)),
         v3Scale(dv, (1.0 * pt.vectorScale) / dLen),
         [0.06, 0.72, 0.51, 0.98],
-      )
+      );
     }
   }
 
@@ -316,14 +385,14 @@ export function renderSurfaceDiffPointOverlay(
     stroke: isSel ? [1, 1, 1, 1] : [1, 1, 1, 0.85],
     strokeWidth: isSel ? 2.5 : 1.5,
     shape: 0,
-  })
+  });
   c.screenLabels.push({
     text: pt.label,
     world: v3Add(p, v3Scale(n, 0.24)),
     color: c.labelText,
     bg: c.labelBg,
     fontSizePx: isSel ? 11 : 10,
-  })
+  });
 }
 
 export function renderGradientFieldOverlay(
@@ -334,24 +403,43 @@ export function renderGradientFieldOverlay(
   colorByMagnitude: boolean,
   colormap: Parameters<typeof sampleColormap3D>[0],
   uniformColorHex: string,
+  cellSize?: number,
 ): void {
-  const uniform = hexToRgba(uniformColorHex, 0.92)
+  const uniform = hexToRgba(uniformColorHex, 0.92);
+  const useCellScale =
+    cellSize !== undefined && Number.isFinite(cellSize) && cellSize > 1e-6;
   for (const s of samples) {
-    if (s.magnitude < 1e-6) continue
-    const gLen = v3Len(s.gradient)
-    if (gLen < 1e-6) continue
-    const tMag = maxMag > 1e-6 ? Math.min(1, s.magnitude / maxMag) : 0
-    const len = Math.min(1.35, Math.max(0.18, tMag * 0.9)) * scale
-    const col = colorByMagnitude ? sampleColormap3D(colormap, tMag, 0.94, false) : uniform
-    pushArrow3D(c.lb, v3Add(s.world, v3Scale(s.normal, 0.02)), v3Scale(s.gradient, len / gLen), col, 0.28)
+    if (s.magnitude < 1e-6) continue;
+    const gLen = v3Len(s.gradient);
+    if (gLen < 1e-6) continue;
+    const tMag = maxMag > 1e-6 ? Math.min(1, s.magnitude / maxMag) : 0;
+    const len =
+      (useCellScale
+        ? Math.min(
+            cellSize * 0.88,
+            Math.max(cellSize * 0.18, tMag * cellSize * 0.85),
+          )
+        : Math.min(1.35, Math.max(0.18, tMag * 0.9))) * scale;
+    const col = colorByMagnitude
+      ? sampleColormap3D(colormap, tMag, 0.94, false)
+      : uniform;
+    pushArrow3D(
+      c.lb,
+      v3Add(s.world, v3Scale(s.normal, 0.02)),
+      v3Scale(s.gradient, len / gLen),
+      col,
+      0.28,
+    );
   }
 }
 
 export function renderCriticalPointsOverlay(
   c: CalculusOverlayCollectors,
   points: CriticalPoint3D[],
+  hoveredCpId?: string | null,
 ): void {
   for (const cp of points) {
+    const isHovered = Boolean(hoveredCpId && cp.id === hoveredCpId);
     const fill: RGBA =
       cp.kind === "max"
         ? [0.06, 0.72, 0.45, 1]
@@ -359,15 +447,35 @@ export function renderCriticalPointsOverlay(
           ? [0.15, 0.52, 0.95, 1]
           : cp.kind === "saddle"
             ? [0.95, 0.62, 0.12, 1]
-            : [0.6, 0.6, 0.65, 1]
+            : [0.6, 0.6, 0.65, 1];
+    if (isHovered) {
+      c.screenMarkers.push({
+        world: { x: cp.x, y: cp.y, z: cp.z },
+        radius: 10.5,
+        fill: [1, 0.9, 0.25, 0.28],
+        stroke: [1, 0.88, 0.2, 0.98],
+        strokeWidth: 2.2,
+        shape: 0,
+      });
+    }
     c.screenMarkers.push({
       world: { x: cp.x, y: cp.y, z: cp.z },
-      radius: 5.5,
+      radius: isHovered ? 7.2 : 5.5,
       fill,
-      stroke: [1, 1, 1, 0.95],
-      strokeWidth: 1.5,
+      stroke: isHovered ? [1, 0.94, 0.35, 1] : [1, 1, 1, 0.95],
+      strokeWidth: isHovered ? 2.2 : 1.5,
       shape: cp.kind === "max" ? 2 : cp.kind === "min" ? 3 : 1,
-    })
+    });
+    if (isHovered) {
+      const suffix = cp.reason === "undefined-gradient" ? " (∇f undef)" : "";
+      c.screenLabels.push({
+        text: `${cp.kind}${suffix} (${cp.x.toFixed(2)}, ${cp.y.toFixed(2)}, ${cp.z.toFixed(2)})`,
+        world: { x: cp.x, y: cp.y, z: cp.z },
+        color: c.labelText,
+        bg: c.labelBg,
+        fontSizePx: 10,
+      });
+    }
   }
 }
 
@@ -378,46 +486,80 @@ export function renderPlanarPolygonAndVolumeOverlay(
   domainMode: "rectangle" | "polygon" | "parametric",
   rect: { xMin: number; xMax: number; yMin: number; yMax: number },
   polygon: Point2D[],
-  param: { uMin: number; uMax: number; yMinFn?: (u: number) => number; yMaxFn?: (u: number) => number },
+  param: {
+    uMin: number;
+    uMax: number;
+    yMinFn?: (u: number) => number;
+    yMaxFn?: (u: number) => number;
+  },
   showDomain: boolean,
   showVolume: boolean,
   selectedHandle: SelectedHandle3D | null,
   polyHandleKind: "surfaceDoublePolyVertex" | "surfaceScalarPolyVertex",
   accentHex = "#06b6d4",
 ): void {
-  const borderCol = hexToRgba(accentHex, 0.95)
-  const domFill = hexToRgba(accentHex, 0.18)
-  const volFill = hexToRgba(accentHex, 0.24)
-  const nRes = 14
+  const borderCol = hexToRgba(accentHex, 0.95);
+  const domFill = hexToRgba(accentHex, 0.18);
+  const volFill = hexToRgba(accentHex, 0.24);
+  const nRes = 14;
 
   const pushCell = (x0: number, y0: number, x1: number, y1: number) => {
-    const z00 = surfaceZFn(x0, y0)
-    const z10 = surfaceZFn(x1, y0)
-    const z11 = surfaceZFn(x1, y1)
-    const z01 = surfaceZFn(x0, y1)
-    if (![z00, z10, z11, z01].every(Number.isFinite)) return
+    const z00 = surfaceZFn(x0, y0);
+    const z10 = surfaceZFn(x1, y0);
+    const z11 = surfaceZFn(x1, y1);
+    const z01 = surfaceZFn(x0, y1);
+    if (![z00, z10, z11, z01].every(Number.isFinite)) return;
     if (showDomain) {
-      const up: Vec3 = { x: 0, y: 0, z: 1 }
-      c.smb.pushTriangle({ x: x0, y: y0, z: 0 }, { x: x1, y: y0, z: 0 }, { x: x1, y: y1, z: 0 }, up, up, up, domFill, domFill, domFill)
-      c.smb.pushTriangle({ x: x0, y: y0, z: 0 }, { x: x1, y: y1, z: 0 }, { x: x0, y: y1, z: 0 }, up, up, up, domFill, domFill, domFill)
+      const up: Vec3 = { x: 0, y: 0, z: 1 };
+      c.smb.pushTriangle(
+        { x: x0, y: y0, z: 0 },
+        { x: x1, y: y0, z: 0 },
+        { x: x1, y: y1, z: 0 },
+        up,
+        up,
+        up,
+        domFill,
+        domFill,
+        domFill,
+      );
+      c.smb.pushTriangle(
+        { x: x0, y: y0, z: 0 },
+        { x: x1, y: y1, z: 0 },
+        { x: x0, y: y1, z: 0 },
+        up,
+        up,
+        up,
+        domFill,
+        domFill,
+        domFill,
+      );
     }
     if (showVolume) {
-      const up: Vec3 = { x: 0, y: 0, z: 1 }
-      const p00 = { x: x0, y: y0, z: z00 }
-      const p10 = { x: x1, y: y0, z: z10 }
-      const p11 = { x: x1, y: y1, z: z11 }
-      const p01 = { x: x0, y: y1, z: z01 }
-      c.smb.pushTriangle(p00, p10, p11, up, up, up, volFill, volFill, volFill)
-      c.smb.pushTriangle(p00, p11, p01, up, up, up, volFill, volFill, volFill)
+      const up: Vec3 = { x: 0, y: 0, z: 1 };
+      const p00 = { x: x0, y: y0, z: z00 };
+      const p10 = { x: x1, y: y0, z: z10 };
+      const p11 = { x: x1, y: y1, z: z11 };
+      const p01 = { x: x0, y: y1, z: z01 };
+      c.smb.pushTriangle(p00, p10, p11, up, up, up, volFill, volFill, volFill);
+      c.smb.pushTriangle(p00, p11, p01, up, up, up, volFill, volFill, volFill);
     }
-  }
+  };
 
-  if (domainMode === "rectangle" && rect.xMax > rect.xMin && rect.yMax > rect.yMin) {
-    const dx = (rect.xMax - rect.xMin) / nRes
-    const dy = (rect.yMax - rect.yMin) / nRes
+  if (
+    domainMode === "rectangle" &&
+    rect.xMax > rect.xMin &&
+    rect.yMax > rect.yMin
+  ) {
+    const dx = (rect.xMax - rect.xMin) / nRes;
+    const dy = (rect.yMax - rect.yMin) / nRes;
     for (let i = 0; i < nRes; i++) {
       for (let j = 0; j < nRes; j++) {
-        pushCell(rect.xMin + i * dx, rect.yMin + j * dy, rect.xMin + (i + 1) * dx, rect.yMin + (j + 1) * dy)
+        pushCell(
+          rect.xMin + i * dx,
+          rect.yMin + j * dy,
+          rect.xMin + (i + 1) * dx,
+          rect.yMin + (j + 1) * dy,
+        );
       }
     }
     const corners: Point2D[] = [
@@ -425,49 +567,77 @@ export function renderPlanarPolygonAndVolumeOverlay(
       { x: rect.xMax, y: rect.yMin },
       { x: rect.xMax, y: rect.yMax },
       { x: rect.xMin, y: rect.yMax },
-    ]
+    ];
     for (let e = 0; e < 4; e++) {
-      const a = corners[e]
-      const b = corners[(e + 1) % 4]
-      if (showDomain) c.lb.pushLine({ x: a.x, y: a.y, z: 0.01 }, { x: b.x, y: b.y, z: 0.01 }, borderCol)
+      const a = corners[e];
+      const b = corners[(e + 1) % 4];
+      if (showDomain)
+        c.lb.pushLine(
+          { x: a.x, y: a.y, z: 0.01 },
+          { x: b.x, y: b.y, z: 0.01 },
+          borderCol,
+        );
       if (showVolume) {
-        const za = surfaceZFn(a.x, a.y)
-        if (Number.isFinite(za)) c.lb.pushLine({ x: a.x, y: a.y, z: 0 }, { x: a.x, y: a.y, z: za }, hexToRgba(accentHex, 0.55))
+        const za = surfaceZFn(a.x, a.y);
+        if (Number.isFinite(za))
+          c.lb.pushLine(
+            { x: a.x, y: a.y, z: 0 },
+            { x: a.x, y: a.y, z: za },
+            hexToRgba(accentHex, 0.55),
+          );
         for (let s = 0; s < 16; s++) {
-          const t0 = s / 16
-          const t1 = (s + 1) / 16
-          const x0 = a.x + (b.x - a.x) * t0
-          const y0 = a.y + (b.y - a.y) * t0
-          const x1 = a.x + (b.x - a.x) * t1
-          const y1 = a.y + (b.y - a.y) * t1
-          const z0 = surfaceZFn(x0, y0)
-          const z1 = surfaceZFn(x1, y1)
+          const t0 = s / 16;
+          const t1 = (s + 1) / 16;
+          const x0 = a.x + (b.x - a.x) * t0;
+          const y0 = a.y + (b.y - a.y) * t0;
+          const x1 = a.x + (b.x - a.x) * t1;
+          const y1 = a.y + (b.y - a.y) * t1;
+          const z0 = surfaceZFn(x0, y0);
+          const z1 = surfaceZFn(x1, y1);
           if (Number.isFinite(z0) && Number.isFinite(z1)) {
-            c.lb.pushLine({ x: x0, y: y0, z: z0 + 0.02 }, { x: x1, y: y1, z: z1 + 0.02 }, borderCol)
+            c.lb.pushLine(
+              { x: x0, y: y0, z: z0 + 0.02 },
+              { x: x1, y: y1, z: z1 + 0.02 },
+              borderCol,
+            );
           }
         }
       }
     }
   } else if (domainMode === "polygon" && polygon.length >= 3) {
-    const bb = polygonBoundingBox2D(polygon)
+    const bb = polygonBoundingBox2D(polygon);
     if (bb) {
-      const dx = (bb.xMax - bb.xMin) / nRes
-      const dy = (bb.yMax - bb.yMin) / nRes
+      const dx = (bb.xMax - bb.xMin) / nRes;
+      const dy = (bb.yMax - bb.yMin) / nRes;
       for (let i = 0; i < nRes; i++) {
         for (let j = 0; j < nRes; j++) {
-          const cx = bb.xMin + (i + 0.5) * dx
-          const cy = bb.yMin + (j + 0.5) * dy
+          const cx = bb.xMin + (i + 0.5) * dx;
+          const cy = bb.yMin + (j + 0.5) * dy;
           if (isPointInPolygon2D(cx, cy, polygon)) {
-            pushCell(bb.xMin + i * dx, bb.yMin + j * dy, bb.xMin + (i + 1) * dx, bb.yMin + (j + 1) * dy)
+            pushCell(
+              bb.xMin + i * dx,
+              bb.yMin + j * dy,
+              bb.xMin + (i + 1) * dx,
+              bb.yMin + (j + 1) * dy,
+            );
           }
         }
       }
     }
     for (let i = 0; i < polygon.length; i++) {
-      const a = polygon[i]
-      const b = polygon[(i + 1) % polygon.length]
-      if (showDomain) c.lb.pushLine({ x: a.x, y: a.y, z: 0.01 }, { x: b.x, y: b.y, z: 0.01 }, borderCol)
-      const isSel = handlesEqual(selectedHandle, { kind: polyHandleKind, itemId: item.id, index: i })
+      const a = polygon[i];
+      const b = polygon[(i + 1) % polygon.length];
+      if (showDomain)
+        c.lb.pushLine(
+          { x: a.x, y: a.y, z: 0.01 },
+          { x: b.x, y: b.y, z: 0.01 },
+          borderCol,
+        );
+      const isSel = handlesEqual(selectedHandle, {
+        kind: polyHandleKind,
+        itemId: item.id,
+        index: i,
+      });
       c.screenMarkers.push({
         world: { x: a.x, y: a.y, z: 0.02 },
         radius: isSel ? 7 : 5,
@@ -475,45 +645,67 @@ export function renderPlanarPolygonAndVolumeOverlay(
         stroke: [1, 1, 1, 0.95],
         strokeWidth: isSel ? 2.2 : 1.5,
         shape: 0,
-      })
+      });
       if (showVolume) {
-        const za = surfaceZFn(a.x, a.y)
-        if (Number.isFinite(za)) c.lb.pushLine({ x: a.x, y: a.y, z: 0 }, { x: a.x, y: a.y, z: za }, hexToRgba(accentHex, 0.55))
+        const za = surfaceZFn(a.x, a.y);
+        if (Number.isFinite(za))
+          c.lb.pushLine(
+            { x: a.x, y: a.y, z: 0 },
+            { x: a.x, y: a.y, z: za },
+            hexToRgba(accentHex, 0.55),
+          );
         for (let s = 0; s < 12; s++) {
-          const t0 = s / 12
-          const t1 = (s + 1) / 12
-          const x0 = a.x + (b.x - a.x) * t0
-          const y0 = a.y + (b.y - a.y) * t0
-          const x1 = a.x + (b.x - a.x) * t1
-          const y1 = a.y + (b.y - a.y) * t1
-          const z0 = surfaceZFn(x0, y0)
-          const z1 = surfaceZFn(x1, y1)
+          const t0 = s / 12;
+          const t1 = (s + 1) / 12;
+          const x0 = a.x + (b.x - a.x) * t0;
+          const y0 = a.y + (b.y - a.y) * t0;
+          const x1 = a.x + (b.x - a.x) * t1;
+          const y1 = a.y + (b.y - a.y) * t1;
+          const z0 = surfaceZFn(x0, y0);
+          const z1 = surfaceZFn(x1, y1);
           if (Number.isFinite(z0) && Number.isFinite(z1)) {
-            c.lb.pushLine({ x: x0, y: y0, z: z0 + 0.02 }, { x: x1, y: y1, z: z1 + 0.02 }, borderCol)
+            c.lb.pushLine(
+              { x: x0, y: y0, z: z0 + 0.02 },
+              { x: x1, y: y1, z: z1 + 0.02 },
+              borderCol,
+            );
           }
         }
       }
     }
-  } else if (domainMode === "parametric" && param.yMinFn && param.yMaxFn && param.uMax > param.uMin) {
-    const du = (param.uMax - param.uMin) / nRes
+  } else if (
+    domainMode === "parametric" &&
+    param.yMinFn &&
+    param.yMaxFn &&
+    param.uMax > param.uMin
+  ) {
+    const du = (param.uMax - param.uMin) / nRes;
     for (let i = 0; i < nRes; i++) {
-      const u0 = param.uMin + i * du
-      const u1 = u0 + du
-      const y0a = param.yMinFn(u0)
-      const y1a = param.yMaxFn(u0)
-      const y0b = param.yMinFn(u1)
-      const y1b = param.yMaxFn(u1)
-      if (![y0a, y1a, y0b, y1b].every(Number.isFinite)) continue
+      const u0 = param.uMin + i * du;
+      const u1 = u0 + du;
+      const y0a = param.yMinFn(u0);
+      const y1a = param.yMaxFn(u0);
+      const y0b = param.yMinFn(u1);
+      const y1b = param.yMaxFn(u1);
+      if (![y0a, y1a, y0b, y1b].every(Number.isFinite)) continue;
       if (showDomain) {
-        c.lb.pushLine({ x: u0, y: y0a, z: 0.01 }, { x: u1, y: y0b, z: 0.01 }, borderCol)
-        c.lb.pushLine({ x: u0, y: y1a, z: 0.01 }, { x: u1, y: y1b, z: 0.01 }, borderCol)
+        c.lb.pushLine(
+          { x: u0, y: y0a, z: 0.01 },
+          { x: u1, y: y0b, z: 0.01 },
+          borderCol,
+        );
+        c.lb.pushLine(
+          { x: u0, y: y1a, z: 0.01 },
+          { x: u1, y: y1b, z: 0.01 },
+          borderCol,
+        );
       }
       if (y1a > y0a && y1b > y0b) {
-        const yLo = 0.5 * (y0a + y0b)
-        const yHi = 0.5 * (y1a + y1b)
-        const dy = (yHi - yLo) / 8
+        const yLo = 0.5 * (y0a + y0b);
+        const yHi = 0.5 * (y1a + y1b);
+        const dy = (yHi - yLo) / 8;
         for (let j = 0; j < 8; j++) {
-          pushCell(u0, yLo + j * dy, u1, yLo + (j + 1) * dy)
+          pushCell(u0, yLo + j * dy, u1, yLo + (j + 1) * dy);
         }
       }
     }
@@ -529,55 +721,64 @@ export function renderSurfaceLineIntegralOverlay(
   paramFy: ((t: number) => number) | null,
   selectedHandle: SelectedHandle3D | null,
 ): void {
-  if (!cfg.enabled) return
-  const baseCol: RGBA = [0.92, 0.22, 0.58, 0.45]
-  const activeCol: RGBA = [0.95, 0.18, 0.52, 1]
-  const projCol: RGBA = [0.98, 0.55, 0.18, 0.98]
+  if (!cfg.enabled) return;
+  const baseCol: RGBA = [0.92, 0.22, 0.58, 0.45];
+  const activeCol: RGBA = [0.95, 0.18, 0.52, 1];
+  const projCol: RGBA = [0.98, 0.55, 0.18, 0.98];
 
   const samplePath = (): Vec3[] => {
     if (cfg.mode === "polyline") {
-      return cfg.vertices.map((p) => ({ x: p.x, y: p.y, z: 0.01 }))
+      return cfg.vertices.map((p) => ({ x: p.x, y: p.y, z: 0.01 }));
     }
-    if (!paramFx || !paramFy) return []
-    const pts: Vec3[] = []
-    const N = 80
+    if (!paramFx || !paramFy) return [];
+    const pts: Vec3[] = [];
+    const N = 80;
     for (let i = 0; i <= N; i++) {
-      const t = cfg.tMin + (i / N) * (cfg.tMax - cfg.tMin)
-      const x = paramFx(t)
-      const y = paramFy(t)
-      if (Number.isFinite(x) && Number.isFinite(y)) pts.push({ x, y, z: 0.01 })
+      const t = cfg.tMin + (i / N) * (cfg.tMax - cfg.tMin);
+      const x = paramFx(t);
+      const y = paramFy(t);
+      if (Number.isFinite(x) && Number.isFinite(y)) pts.push({ x, y, z: 0.01 });
     }
-    return pts
-  }
+    return pts;
+  };
 
-  const pts = samplePath()
-  if (pts.length < 2) return
+  const pts = samplePath();
+  if (pts.length < 2) return;
 
   if (cfg.showPath) {
-    for (let i = 0; i < pts.length - 1; i++) c.lb.pushLine(pts[i], pts[i + 1], baseCol)
+    for (let i = 0; i < pts.length - 1; i++)
+      c.lb.pushLine(pts[i], pts[i + 1], baseCol);
   }
 
-  const sliced = slicePolylineByFraction3D(pts, cfg.boundA, cfg.boundB)
+  const sliced = slicePolylineByFraction3D(pts, cfg.boundA, cfg.boundB);
   if (sliced.subVertices.length >= 2) {
     for (let i = 0; i < sliced.subVertices.length - 1; i++) {
-      const a = sliced.subVertices[i]
-      const b = sliced.subVertices[i + 1]
-      if (cfg.showPath) c.ab.pushLine(a, b, activeCol)
+      const a = sliced.subVertices[i];
+      const b = sliced.subVertices[i + 1];
+      if (cfg.showPath) c.ab.pushLine(a, b, activeCol);
       if (cfg.showProjection && surfaceZFn) {
-        const segs = 10
+        const segs = 10;
         for (let s = 0; s < segs; s++) {
-          const t0 = s / segs
-          const t1 = (s + 1) / segs
-          const x0 = a.x + (b.x - a.x) * t0
-          const y0 = a.y + (b.y - a.y) * t0
-          const x1 = a.x + (b.x - a.x) * t1
-          const y1 = a.y + (b.y - a.y) * t1
-          const z0 = surfaceZFn(x0, y0)
-          const z1 = surfaceZFn(x1, y1)
+          const t0 = s / segs;
+          const t1 = (s + 1) / segs;
+          const x0 = a.x + (b.x - a.x) * t0;
+          const y0 = a.y + (b.y - a.y) * t0;
+          const x1 = a.x + (b.x - a.x) * t1;
+          const y1 = a.y + (b.y - a.y) * t1;
+          const z0 = surfaceZFn(x0, y0);
+          const z1 = surfaceZFn(x1, y1);
           if (Number.isFinite(z0) && Number.isFinite(z1)) {
-            c.ab.pushLine({ x: x0, y: y0, z: z0 + 0.03 }, { x: x1, y: y1, z: z1 + 0.03 }, projCol)
+            c.ab.pushLine(
+              { x: x0, y: y0, z: z0 + 0.03 },
+              { x: x1, y: y1, z: z1 + 0.03 },
+              projCol,
+            );
             if (s === 0 && i === 0) {
-              c.lb.pushLine({ x: x0, y: y0, z: 0 }, { x: x0, y: y0, z: z0 }, [0.98, 0.55, 0.18, 0.45])
+              c.lb.pushLine(
+                { x: x0, y: y0, z: 0 },
+                { x: x0, y: y0, z: z0 },
+                [0.98, 0.55, 0.18, 0.45],
+              );
             }
           }
         }
@@ -587,7 +788,11 @@ export function renderSurfaceLineIntegralOverlay(
 
   if (cfg.mode === "polyline") {
     cfg.vertices.forEach((v, idx) => {
-      const isSel = handlesEqual(selectedHandle, { kind: "surfaceLineVertex", itemId: item.id, index: idx })
+      const isSel = handlesEqual(selectedHandle, {
+        kind: "surfaceLineVertex",
+        itemId: item.id,
+        index: idx,
+      });
       c.screenMarkers.push({
         world: { x: v.x, y: v.y, z: 0.02 },
         radius: isSel ? 7 : 5,
@@ -595,15 +800,19 @@ export function renderSurfaceLineIntegralOverlay(
         stroke: [1, 1, 1, 0.95],
         strokeWidth: isSel ? 2.2 : 1.5,
         shape: 0,
-      })
-    })
+      });
+    });
   }
 
   for (const bound of ["a", "b"] as const) {
-    const frac = bound === "a" ? cfg.boundA : cfg.boundB
-    const bp = evalPolylineAtFraction3D(pts, frac)
-    if (!bp) continue
-    const isSel = handlesEqual(selectedHandle, { kind: "surfaceLineBound", itemId: item.id, bound })
+    const frac = bound === "a" ? cfg.boundA : cfg.boundB;
+    const bp = evalPolylineAtFraction3D(pts, frac);
+    if (!bp) continue;
+    const isSel = handlesEqual(selectedHandle, {
+      kind: "surfaceLineBound",
+      itemId: item.id,
+      bound,
+    });
     c.screenMarkers.push({
       world: bp,
       radius: isSel ? 7.5 : 6,
@@ -611,14 +820,14 @@ export function renderSurfaceLineIntegralOverlay(
       stroke: [1, 1, 1, 1],
       strokeWidth: isSel ? 2.4 : 1.6,
       shape: 1,
-    })
+    });
     c.screenLabels.push({
       text: bound === "a" ? "A" : "B",
       world: { x: bp.x, y: bp.y, z: bp.z + 0.2 },
       color: c.labelText,
       bg: c.labelBg,
       fontSizePx: 10,
-    })
+    });
   }
 }
 
@@ -629,30 +838,60 @@ export function renderCurveCalculusOverlay(
   diffResults: Map<string, CurveDiffPointResult3D>,
   selectedHandle: SelectedHandle3D | null,
 ): void {
-  const diff = item.diff
+  const diff = item.diff;
   if (diff?.enabled) {
     for (const pt of diff.points) {
-      if (!pt.visible) continue
-      const res = diffResults.get(`${item.id}:${pt.id}`)
-      if (!res?.valid || !res.world) continue
-      const isSel = handlesEqual(selectedHandle, { kind: "curveDiffPoint", itemId: item.id, pointId: pt.id })
+      if (!pt.visible) continue;
+      const res = diffResults.get(`${item.id}:${pt.id}`);
+      if (!res?.valid || !res.world) continue;
+      const isSel = handlesEqual(selectedHandle, {
+        kind: "curveDiffPoint",
+        itemId: item.id,
+        pointId: pt.id,
+      });
       if (pt.showVelocity && res.velocity) {
-        const vLen = v3Len(res.velocity)
+        const vLen = v3Len(res.velocity);
         if (vLen > 1e-6) {
-          pushArrow3D(c.ab, res.world, v3Scale(res.velocity, Math.min(2.0, vLen * 0.5) * pt.vectorScale / vLen), [0.06, 0.72, 0.51, 0.98])
+          pushArrow3D(
+            c.ab,
+            res.world,
+            v3Scale(
+              res.velocity,
+              (Math.min(2.0, vLen * 0.5) * pt.vectorScale) / vLen,
+            ),
+            [0.06, 0.72, 0.51, 0.98],
+          );
         }
       }
       if (pt.showAcceleration && res.acceleration) {
-        const aLen = v3Len(res.acceleration)
+        const aLen = v3Len(res.acceleration);
         if (aLen > 1e-6) {
-          pushArrow3D(c.ab, res.world, v3Scale(res.acceleration, Math.min(1.8, aLen * 0.4) * pt.vectorScale / aLen), [0.94, 0.27, 0.27, 0.98])
+          pushArrow3D(
+            c.ab,
+            res.world,
+            v3Scale(
+              res.acceleration,
+              (Math.min(1.8, aLen * 0.4) * pt.vectorScale) / aLen,
+            ),
+            [0.94, 0.27, 0.27, 0.98],
+          );
         }
       }
       if (pt.showNormal && res.unitNormal) {
-        pushArrow3D(c.ab, res.world, v3Scale(res.unitNormal, 0.95 * pt.vectorScale), [0.22, 0.52, 0.98, 0.98])
+        pushArrow3D(
+          c.ab,
+          res.world,
+          v3Scale(res.unitNormal, 0.95 * pt.vectorScale),
+          [0.22, 0.52, 0.98, 0.98],
+        );
       }
       if (pt.showBinormal && res.unitBinormal) {
-        pushArrow3D(c.ab, res.world, v3Scale(res.unitBinormal, 0.95 * pt.vectorScale), [0.76, 0.36, 0.96, 0.98])
+        pushArrow3D(
+          c.ab,
+          res.world,
+          v3Scale(res.unitBinormal, 0.95 * pt.vectorScale),
+          [0.76, 0.36, 0.96, 0.98],
+        );
       }
       c.screenMarkers.push({
         world: res.world,
@@ -661,38 +900,42 @@ export function renderCurveCalculusOverlay(
         stroke: [1, 1, 1, 0.95],
         strokeWidth: isSel ? 2.4 : 1.5,
         shape: 0,
-      })
+      });
       c.screenLabels.push({
         text: pt.label,
         world: { x: res.world.x, y: res.world.y, z: res.world.z + 0.22 },
         color: c.labelText,
         bg: c.labelBg,
         fontSizePx: isSel ? 11 : 10,
-      })
+      });
     }
   }
 
-  const integ = item.integration
+  const integ = item.integration;
   if (integ?.enabled) {
-    const lo = Math.min(integ.tA, integ.tB)
-    const hi = Math.max(integ.tA, integ.tB)
+    const lo = Math.min(integ.tA, integ.tB);
+    const hi = Math.max(integ.tA, integ.tB);
     if (integ.highlightSegment && hi > lo) {
-      const segs = 72
-      let prev: Vec3 | null = null
+      const segs = 72;
+      let prev: Vec3 | null = null;
       for (let i = 0; i <= segs; i++) {
-        const t = lo + (i / segs) * (hi - lo)
-        const p = posFn(t)
+        const t = lo + (i / segs) * (hi - lo);
+        const p = posFn(t);
         if (prev && v3IsFinite(p) && v3IsFinite(prev)) {
-          c.ab.pushLine(prev, p, [0.98, 0.62, 0.12, 1])
+          c.ab.pushLine(prev, p, [0.98, 0.62, 0.12, 1]);
         }
-        prev = p
+        prev = p;
       }
     }
     for (const bound of ["a", "b"] as const) {
-      const t = bound === "a" ? integ.tA : integ.tB
-      const p = posFn(t)
-      if (!v3IsFinite(p)) continue
-      const isSel = handlesEqual(selectedHandle, { kind: "curveIntegralBound", itemId: item.id, bound })
+      const t = bound === "a" ? integ.tA : integ.tB;
+      const p = posFn(t);
+      if (!v3IsFinite(p)) continue;
+      const isSel = handlesEqual(selectedHandle, {
+        kind: "curveIntegralBound",
+        itemId: item.id,
+        bound,
+      });
       c.screenMarkers.push({
         world: p,
         radius: isSel ? 7.5 : 6,
@@ -700,14 +943,14 @@ export function renderCurveCalculusOverlay(
         stroke: [1, 1, 1, 1],
         strokeWidth: isSel ? 2.4 : 1.6,
         shape: 1,
-      })
+      });
       c.screenLabels.push({
         text: bound === "a" ? "tₐ" : "tᵦ",
         world: { x: p.x, y: p.y, z: p.z + 0.22 },
         color: c.labelText,
         bg: c.labelBg,
         fontSizePx: 10,
-      })
+      });
     }
   }
 }
@@ -719,102 +962,118 @@ export function renderDivergenceVolumeOverlay(
   showPoints: boolean,
   opacity: number,
 ): void {
-  const maxAbs = Math.max(1e-6, data.maxAbsDiv)
+  const maxAbs = Math.max(1e-6, data.maxAbsDiv);
   const colorForDiv = (val: number, alpha: number): RGBA => {
-    const t = Math.max(0, Math.min(1, 0.5 + 0.5 * (val / maxAbs)))
-    return sampleColormap3D("coolwarm", t, alpha, false)
-  }
+    const t = Math.max(0, Math.min(1, 0.5 + 0.5 * (val / maxAbs)));
+    return sampleColormap3D("coolwarm", t, alpha, false);
+  };
 
   if (showSlices) {
     // XY slice at z
     {
-      const s = data.sliceXY
-      const n = s.res
-      const dx = (s.xMax - s.xMin) / (n - 1)
-      const dy = (s.yMax - s.yMin) / (n - 1)
-      const norm: Vec3 = { x: 0, y: 0, z: 1 }
+      const s = data.sliceXY;
+      const n = s.res;
+      const dx = (s.xMax - s.xMin) / (n - 1);
+      const dy = (s.yMax - s.yMin) / (n - 1);
+      const norm: Vec3 = { x: 0, y: 0, z: 1 };
       for (let i = 0; i < n - 1; i++) {
         for (let j = 0; j < n - 1; j++) {
-          const v00 = s.values[i * n + j]
-          const v10 = s.values[(i + 1) * n + j]
-          const v11 = s.values[(i + 1) * n + (j + 1)]
-          const v01 = s.values[i * n + (j + 1)]
-          if (![v00, v10, v11, v01].every(Number.isFinite)) continue
-          const x0 = s.xMin + i * dx
-          const y0 = s.yMin + j * dy
-          const p00 = { x: x0, y: y0, z: s.z }
-          const p10 = { x: x0 + dx, y: y0, z: s.z }
-          const p11 = { x: x0 + dx, y: y0 + dy, z: s.z }
-          const p01 = { x: x0, y: y0 + dy, z: s.z }
-          const c00 = colorForDiv(v00, opacity)
-          const c10 = colorForDiv(v10, opacity)
-          const c11 = colorForDiv(v11, opacity)
-          const c01 = colorForDiv(v01, opacity)
-          c.smb.pushTriangle(p00, p10, p11, norm, norm, norm, c00, c10, c11)
-          c.smb.pushTriangle(p00, p11, p01, norm, norm, norm, c00, c11, c01)
+          const v00 = s.values[i * n + j];
+          const v10 = s.values[(i + 1) * n + j];
+          const v11 = s.values[(i + 1) * n + (j + 1)];
+          const v01 = s.values[i * n + (j + 1)];
+          if (![v00, v10, v11, v01].every(Number.isFinite)) continue;
+          const x0 = s.xMin + i * dx;
+          const y0 = s.yMin + j * dy;
+          const p00 = { x: x0, y: y0, z: s.z };
+          const p10 = { x: x0 + dx, y: y0, z: s.z };
+          const p11 = { x: x0 + dx, y: y0 + dy, z: s.z };
+          const p01 = { x: x0, y: y0 + dy, z: s.z };
+          const c00 = colorForDiv(v00, opacity);
+          const c10 = colorForDiv(v10, opacity);
+          const c11 = colorForDiv(v11, opacity);
+          const c01 = colorForDiv(v01, opacity);
+          c.smb.pushTriangle(p00, p10, p11, norm, norm, norm, c00, c10, c11);
+          c.smb.pushTriangle(p00, p11, p01, norm, norm, norm, c00, c11, c01);
         }
       }
-      const bCol: RGBA = [0.6, 0.65, 0.75, 0.55]
-      c.lb.pushLine({ x: s.xMin, y: s.yMin, z: s.z }, { x: s.xMax, y: s.yMin, z: s.z }, bCol)
-      c.lb.pushLine({ x: s.xMax, y: s.yMin, z: s.z }, { x: s.xMax, y: s.yMax, z: s.z }, bCol)
-      c.lb.pushLine({ x: s.xMax, y: s.yMax, z: s.z }, { x: s.xMin, y: s.yMax, z: s.z }, bCol)
-      c.lb.pushLine({ x: s.xMin, y: s.yMax, z: s.z }, { x: s.xMin, y: s.yMin, z: s.z }, bCol)
+      const bCol: RGBA = [0.6, 0.65, 0.75, 0.55];
+      c.lb.pushLine(
+        { x: s.xMin, y: s.yMin, z: s.z },
+        { x: s.xMax, y: s.yMin, z: s.z },
+        bCol,
+      );
+      c.lb.pushLine(
+        { x: s.xMax, y: s.yMin, z: s.z },
+        { x: s.xMax, y: s.yMax, z: s.z },
+        bCol,
+      );
+      c.lb.pushLine(
+        { x: s.xMax, y: s.yMax, z: s.z },
+        { x: s.xMin, y: s.yMax, z: s.z },
+        bCol,
+      );
+      c.lb.pushLine(
+        { x: s.xMin, y: s.yMax, z: s.z },
+        { x: s.xMin, y: s.yMin, z: s.z },
+        bCol,
+      );
     }
     // XZ slice at y
     {
-      const s = data.sliceXZ
-      const n = s.res
-      const dx = (s.xMax - s.xMin) / (n - 1)
-      const dz = (s.zMax - s.zMin) / (n - 1)
-      const norm: Vec3 = { x: 0, y: 1, z: 0 }
+      const s = data.sliceXZ;
+      const n = s.res;
+      const dx = (s.xMax - s.xMin) / (n - 1);
+      const dz = (s.zMax - s.zMin) / (n - 1);
+      const norm: Vec3 = { x: 0, y: 1, z: 0 };
       for (let i = 0; i < n - 1; i++) {
         for (let j = 0; j < n - 1; j++) {
-          const v00 = s.values[i * n + j]
-          const v10 = s.values[(i + 1) * n + j]
-          const v11 = s.values[(i + 1) * n + (j + 1)]
-          const v01 = s.values[i * n + (j + 1)]
-          if (![v00, v10, v11, v01].every(Number.isFinite)) continue
-          const x0 = s.xMin + i * dx
-          const z0 = s.zMin + j * dz
-          const p00 = { x: x0, y: s.y, z: z0 }
-          const p10 = { x: x0 + dx, y: s.y, z: z0 }
-          const p11 = { x: x0 + dx, y: s.y, z: z0 + dz }
-          const p01 = { x: x0, y: s.y, z: z0 + dz }
-          const c00 = colorForDiv(v00, opacity)
-          const c10 = colorForDiv(v10, opacity)
-          const c11 = colorForDiv(v11, opacity)
-          const c01 = colorForDiv(v01, opacity)
-          c.smb.pushTriangle(p00, p10, p11, norm, norm, norm, c00, c10, c11)
-          c.smb.pushTriangle(p00, p11, p01, norm, norm, norm, c00, c11, c01)
+          const v00 = s.values[i * n + j];
+          const v10 = s.values[(i + 1) * n + j];
+          const v11 = s.values[(i + 1) * n + (j + 1)];
+          const v01 = s.values[i * n + (j + 1)];
+          if (![v00, v10, v11, v01].every(Number.isFinite)) continue;
+          const x0 = s.xMin + i * dx;
+          const z0 = s.zMin + j * dz;
+          const p00 = { x: x0, y: s.y, z: z0 };
+          const p10 = { x: x0 + dx, y: s.y, z: z0 };
+          const p11 = { x: x0 + dx, y: s.y, z: z0 + dz };
+          const p01 = { x: x0, y: s.y, z: z0 + dz };
+          const c00 = colorForDiv(v00, opacity);
+          const c10 = colorForDiv(v10, opacity);
+          const c11 = colorForDiv(v11, opacity);
+          const c01 = colorForDiv(v01, opacity);
+          c.smb.pushTriangle(p00, p10, p11, norm, norm, norm, c00, c10, c11);
+          c.smb.pushTriangle(p00, p11, p01, norm, norm, norm, c00, c11, c01);
         }
       }
     }
     // YZ slice at x
     {
-      const s = data.sliceYZ
-      const n = s.res
-      const dy = (s.yMax - s.yMin) / (n - 1)
-      const dz = (s.zMax - s.zMin) / (n - 1)
-      const norm: Vec3 = { x: 1, y: 0, z: 0 }
+      const s = data.sliceYZ;
+      const n = s.res;
+      const dy = (s.yMax - s.yMin) / (n - 1);
+      const dz = (s.zMax - s.zMin) / (n - 1);
+      const norm: Vec3 = { x: 1, y: 0, z: 0 };
       for (let i = 0; i < n - 1; i++) {
         for (let j = 0; j < n - 1; j++) {
-          const v00 = s.values[i * n + j]
-          const v10 = s.values[(i + 1) * n + j]
-          const v11 = s.values[(i + 1) * n + (j + 1)]
-          const v01 = s.values[i * n + (j + 1)]
-          if (![v00, v10, v11, v01].every(Number.isFinite)) continue
-          const y0 = s.yMin + i * dy
-          const z0 = s.zMin + j * dz
-          const p00 = { x: s.x, y: y0, z: z0 }
-          const p10 = { x: s.x, y: y0 + dy, z: z0 }
-          const p11 = { x: s.x, y: y0 + dy, z: z0 + dz }
-          const p01 = { x: s.x, y: y0, z: z0 + dz }
-          const c00 = colorForDiv(v00, opacity)
-          const c10 = colorForDiv(v10, opacity)
-          const c11 = colorForDiv(v11, opacity)
-          const c01 = colorForDiv(v01, opacity)
-          c.smb.pushTriangle(p00, p10, p11, norm, norm, norm, c00, c10, c11)
-          c.smb.pushTriangle(p00, p11, p01, norm, norm, norm, c00, c11, c01)
+          const v00 = s.values[i * n + j];
+          const v10 = s.values[(i + 1) * n + j];
+          const v11 = s.values[(i + 1) * n + (j + 1)];
+          const v01 = s.values[i * n + (j + 1)];
+          if (![v00, v10, v11, v01].every(Number.isFinite)) continue;
+          const y0 = s.yMin + i * dy;
+          const z0 = s.zMin + j * dz;
+          const p00 = { x: s.x, y: y0, z: z0 };
+          const p10 = { x: s.x, y: y0 + dy, z: z0 };
+          const p11 = { x: s.x, y: y0 + dy, z: z0 + dz };
+          const p01 = { x: s.x, y: y0, z: z0 + dz };
+          const c00 = colorForDiv(v00, opacity);
+          const c10 = colorForDiv(v10, opacity);
+          const c11 = colorForDiv(v11, opacity);
+          const c01 = colorForDiv(v01, opacity);
+          c.smb.pushTriangle(p00, p10, p11, norm, norm, norm, c00, c10, c11);
+          c.smb.pushTriangle(p00, p11, p01, norm, norm, norm, c00, c11, c01);
         }
       }
     }
@@ -822,8 +1081,8 @@ export function renderDivergenceVolumeOverlay(
 
   if (showPoints) {
     for (const pt of data.points) {
-      const col = colorForDiv(pt.value, 0.92)
-      const magRatio = Math.min(1, Math.abs(pt.value) / maxAbs)
+      const col = colorForDiv(pt.value, 0.92);
+      const magRatio = Math.min(1, Math.abs(pt.value) / maxAbs);
       c.screenMarkers.push({
         world: pt.world,
         radius: 2.5 + magRatio * 3.0,
@@ -831,7 +1090,7 @@ export function renderDivergenceVolumeOverlay(
         stroke: [1, 1, 1, 0.35],
         strokeWidth: 0.8,
         shape: 0,
-      })
+      });
     }
   }
 }
@@ -845,13 +1104,13 @@ export function renderCurlFieldOverlay(
   colormap: Parameters<typeof sampleColormap3D>[0],
 ): void {
   for (const s of samples) {
-    if (s.magnitude < 1e-6) continue
-    const tMag = maxMag > 1e-6 ? Math.min(1, s.magnitude / maxMag) : 0
-    const len = Math.min(1.4, Math.max(0.2, tMag * 0.95)) * scale
+    if (s.magnitude < 1e-6) continue;
+    const tMag = maxMag > 1e-6 ? Math.min(1, s.magnitude / maxMag) : 0;
+    const len = Math.min(1.4, Math.max(0.2, tMag * 0.95)) * scale;
     const col: RGBA = colorByMagnitude
       ? sampleColormap3D(colormap, tMag, 0.92, false)
-      : [0.68, 0.32, 0.95, 0.92]
-    pushArrow3D(c.lb, s.world, v3Scale(s.curl, len / s.magnitude), col, 0.28)
+      : [0.68, 0.32, 0.95, 0.92];
+    pushArrow3D(c.lb, s.world, v3Scale(s.curl, len / s.magnitude), col, 0.28);
   }
 }
 
@@ -861,23 +1120,43 @@ export function renderVectorFieldDiffPointsOverlay(
   results: Map<string, VectorFieldDiffPointResult3D>,
   selectedHandle: SelectedHandle3D | null,
 ): void {
-  const diff = item.diff
-  if (!diff?.enabled) return
+  const diff = item.diff;
+  if (!diff?.enabled) return;
   for (const pt of diff.points) {
-    if (!pt.visible) continue
-    const res = results.get(`${item.id}:${pt.id}`)
-    if (!res) continue
-    const isSel = handlesEqual(selectedHandle, { kind: "vectorFieldDiffPoint", itemId: item.id, pointId: pt.id })
+    if (!pt.visible) continue;
+    const res = results.get(`${item.id}:${pt.id}`);
+    if (!res) continue;
+    const isSel = handlesEqual(selectedHandle, {
+      kind: "vectorFieldDiffPoint",
+      itemId: item.id,
+      pointId: pt.id,
+    });
     if (pt.showField && res.field) {
-      const fLen = v3Len(res.field)
+      const fLen = v3Len(res.field);
       if (fLen > 1e-6) {
-        pushArrow3D(c.ab, res.world, v3Scale(res.field, Math.min(1.8, fLen * 0.45) * pt.vectorScale / fLen), [0.16, 0.62, 0.96, 0.98])
+        pushArrow3D(
+          c.ab,
+          res.world,
+          v3Scale(
+            res.field,
+            (Math.min(1.8, fLen * 0.45) * pt.vectorScale) / fLen,
+          ),
+          [0.16, 0.62, 0.96, 0.98],
+        );
       }
     }
     if (pt.showCurl && res.curl) {
-      const cLen = v3Len(res.curl)
+      const cLen = v3Len(res.curl);
       if (cLen > 1e-6) {
-        pushArrow3D(c.ab, res.world, v3Scale(res.curl, Math.min(1.8, cLen * 0.45) * pt.vectorScale / cLen), [0.78, 0.32, 0.96, 0.98])
+        pushArrow3D(
+          c.ab,
+          res.world,
+          v3Scale(
+            res.curl,
+            (Math.min(1.8, cLen * 0.45) * pt.vectorScale) / cLen,
+          ),
+          [0.78, 0.32, 0.96, 0.98],
+        );
       }
     }
     c.screenMarkers.push({
@@ -887,16 +1166,17 @@ export function renderVectorFieldDiffPointsOverlay(
       stroke: [1, 1, 1, 0.95],
       strokeWidth: isSel ? 2.4 : 1.5,
       shape: 0,
-    })
+    });
     c.screenLabels.push({
-      text: pt.showDivergence && res.divergence !== null
-        ? `${pt.label} · ∇·F=${res.divergence.toFixed(2)}`
-        : pt.label,
+      text:
+        pt.showDivergence && res.divergence !== null
+          ? `${pt.label} · ∇·F=${res.divergence.toFixed(2)}`
+          : pt.label,
       world: { x: res.world.x, y: res.world.y, z: res.world.z + 0.24 },
       color: c.labelText,
       bg: c.labelBg,
       fontSizePx: isSel ? 11 : 10,
-    })
+    });
   }
 }
 
@@ -909,44 +1189,60 @@ export function renderVectorFieldLineIntegralOverlay(
   fz: ((t: number) => number) | null,
   selectedHandle: SelectedHandle3D | null,
 ): void {
-  if (!cfg.enabled) return
-  const baseCol: RGBA = [0.12, 0.72, 0.65, 0.45]
-  const activeCol: RGBA = [0.06, 0.8, 0.68, 1]
+  if (!cfg.enabled) return;
+  const baseCol: RGBA = [0.12, 0.72, 0.65, 0.45];
+  const activeCol: RGBA = [0.06, 0.8, 0.68, 1];
 
-  const pts: Vec3[] = []
+  const pts: Vec3[] = [];
   if (cfg.mode === "polyline") {
-    pts.push(...cfg.vertices)
+    pts.push(...cfg.vertices);
   } else if (fx && fy && fz) {
-    const N = 80
+    const N = 80;
     for (let i = 0; i <= N; i++) {
-      const t = cfg.tMin + (i / N) * (cfg.tMax - cfg.tMin)
-      const p = { x: fx(t), y: fy(t), z: fz(t) }
-      if (v3IsFinite(p)) pts.push(p)
+      const t = cfg.tMin + (i / N) * (cfg.tMax - cfg.tMin);
+      const p = { x: fx(t), y: fy(t), z: fz(t) };
+      if (v3IsFinite(p)) pts.push(p);
     }
   }
-  if (pts.length < 2) return
+  if (pts.length < 2) return;
 
   if (cfg.showPath) {
-    for (let i = 0; i < pts.length - 1; i++) c.lb.pushLine(pts[i], pts[i + 1], baseCol)
+    for (let i = 0; i < pts.length - 1; i++)
+      c.lb.pushLine(pts[i], pts[i + 1], baseCol);
   }
-  const sliced = slicePolylineByFraction3D(pts, cfg.boundA, cfg.boundB)
+  const sliced = slicePolylineByFraction3D(pts, cfg.boundA, cfg.boundB);
   if (sliced.subVertices.length >= 2) {
     for (let i = 0; i < sliced.subVertices.length - 1; i++) {
-      const a = sliced.subVertices[i]
-      const b = sliced.subVertices[i + 1]
-      c.ab.pushLine(a, b, activeCol)
+      const a = sliced.subVertices[i];
+      const b = sliced.subVertices[i + 1];
+      c.ab.pushLine(a, b, activeCol);
       if (i % 8 === 0 || i === sliced.subVertices.length - 2) {
-        const mid = { x: 0.5 * (a.x + b.x), y: 0.5 * (a.y + b.y), z: 0.5 * (a.z + b.z) }
-        const d = { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z }
-        const len = v3Len(d)
-        if (len > 1e-4) pushArrow3D(c.ab, mid, v3Scale(d, Math.min(0.42, len * 0.55) / len), activeCol, 0.45)
+        const mid = {
+          x: 0.5 * (a.x + b.x),
+          y: 0.5 * (a.y + b.y),
+          z: 0.5 * (a.z + b.z),
+        };
+        const d = { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z };
+        const len = v3Len(d);
+        if (len > 1e-4)
+          pushArrow3D(
+            c.ab,
+            mid,
+            v3Scale(d, Math.min(0.42, len * 0.55) / len),
+            activeCol,
+            0.45,
+          );
       }
     }
   }
 
   if (cfg.mode === "polyline") {
     cfg.vertices.forEach((v, idx) => {
-      const isSel = handlesEqual(selectedHandle, { kind: "vectorFieldLineVertex", itemId: item.id, index: idx })
+      const isSel = handlesEqual(selectedHandle, {
+        kind: "vectorFieldLineVertex",
+        itemId: item.id,
+        index: idx,
+      });
       c.screenMarkers.push({
         world: v,
         radius: isSel ? 7 : 5,
@@ -954,13 +1250,20 @@ export function renderVectorFieldLineIntegralOverlay(
         stroke: [1, 1, 1, 0.95],
         strokeWidth: isSel ? 2.2 : 1.5,
         shape: 0,
-      })
-    })
+      });
+    });
   }
   for (const bound of ["a", "b"] as const) {
-    const bp = evalPolylineAtFraction3D(pts, bound === "a" ? cfg.boundA : cfg.boundB)
-    if (!bp) continue
-    const isSel = handlesEqual(selectedHandle, { kind: "vectorFieldLineBound", itemId: item.id, bound })
+    const bp = evalPolylineAtFraction3D(
+      pts,
+      bound === "a" ? cfg.boundA : cfg.boundB,
+    );
+    if (!bp) continue;
+    const isSel = handlesEqual(selectedHandle, {
+      kind: "vectorFieldLineBound",
+      itemId: item.id,
+      bound,
+    });
     c.screenMarkers.push({
       world: bp,
       radius: isSel ? 7.5 : 6,
@@ -968,7 +1271,7 @@ export function renderVectorFieldLineIntegralOverlay(
       stroke: [1, 1, 1, 1],
       strokeWidth: isSel ? 2.4 : 1.6,
       shape: 1,
-    })
+    });
   }
 }
 
@@ -984,47 +1287,51 @@ export function renderFluxSurfaceOverlay(
   flipOrientation: boolean,
   renderPatchMesh: boolean,
 ): void {
-  const fill: RGBA = flipOrientation ? [0.94, 0.42, 0.24, 0.22] : [0.14, 0.56, 0.95, 0.22]
-  const nCol: RGBA = flipOrientation ? [0.94, 0.42, 0.24, 0.95] : [0.14, 0.56, 0.95, 0.95]
-  const flip = flipOrientation ? -1 : 1
+  const fill: RGBA = flipOrientation
+    ? [0.94, 0.42, 0.24, 0.22]
+    : [0.14, 0.56, 0.95, 0.22];
+  const nCol: RGBA = flipOrientation
+    ? [0.94, 0.42, 0.24, 0.95]
+    : [0.14, 0.56, 0.95, 0.95];
+  const flip = flipOrientation ? -1 : 1;
 
   if (renderPatchMesh && uMax > uMin && vMax > vMin) {
-    const n = 16
-    const du = (uMax - uMin) / n
-    const dv = (vMax - vMin) / n
+    const n = 16;
+    const du = (uMax - uMin) / n;
+    const dv = (vMax - vMin) / n;
     for (let i = 0; i < n; i++) {
       for (let j = 0; j < n; j++) {
-        const u0 = uMin + i * du
-        const v0 = vMin + j * dv
-        const p00 = posFn(u0, v0)
-        const p10 = posFn(u0 + du, v0)
-        const p11 = posFn(u0 + du, v0 + dv)
-        const p01 = posFn(u0, v0 + dv)
-        if (![p00, p10, p11, p01].every(v3IsFinite)) continue
-        const ru = { x: p10.x - p00.x, y: p10.y - p00.y, z: p10.z - p00.z }
-        const rv = { x: p01.x - p00.x, y: p01.y - p00.y, z: p01.z - p00.z }
-        const nVec = v3Normalize(v3Scale(v3Cross(ru, rv), flip))
-        c.smb.pushTriangle(p00, p10, p11, nVec, nVec, nVec, fill, fill, fill)
-        c.smb.pushTriangle(p00, p11, p01, nVec, nVec, nVec, fill, fill, fill)
+        const u0 = uMin + i * du;
+        const v0 = vMin + j * dv;
+        const p00 = posFn(u0, v0);
+        const p10 = posFn(u0 + du, v0);
+        const p11 = posFn(u0 + du, v0 + dv);
+        const p01 = posFn(u0, v0 + dv);
+        if (![p00, p10, p11, p01].every(v3IsFinite)) continue;
+        const ru = { x: p10.x - p00.x, y: p10.y - p00.y, z: p10.z - p00.z };
+        const rv = { x: p01.x - p00.x, y: p01.y - p00.y, z: p01.z - p00.z };
+        const nVec = v3Normalize(v3Scale(v3Cross(ru, rv), flip));
+        c.smb.pushTriangle(p00, p10, p11, nVec, nVec, nVec, fill, fill, fill);
+        c.smb.pushTriangle(p00, p11, p01, nVec, nVec, nVec, fill, fill, fill);
       }
     }
   }
 
   if (showNormals && uMax > uMin && vMax > vMin) {
-    const nd = Math.max(2, Math.min(10, Math.round(normalDensity)))
-    const eps = 1e-3
+    const nd = Math.max(2, Math.min(10, Math.round(normalDensity)));
+    const eps = 1e-3;
     for (let i = 1; i < nd; i++) {
-      const u = uMin + (i / nd) * (uMax - uMin)
+      const u = uMin + (i / nd) * (uMax - uMin);
       for (let j = 1; j < nd; j++) {
-        const v = vMin + (j / nd) * (vMax - vMin)
-        const p = posFn(u, v)
-        const pu = posFn(u + eps, v)
-        const pv = posFn(u, v + eps)
-        if (![p, pu, pv].every(v3IsFinite)) continue
-        const du = { x: pu.x - p.x, y: pu.y - p.y, z: pu.z - p.z }
-        const dv = { x: pv.x - p.x, y: pv.y - p.y, z: pv.z - p.z }
-        const nVec = v3Normalize(v3Cross(du, dv))
-        pushArrow3D(c.lb, p, v3Scale(nVec, 0.55 * flip), nCol, 0.28)
+        const v = vMin + (j / nd) * (vMax - vMin);
+        const p = posFn(u, v);
+        const pu = posFn(u + eps, v);
+        const pv = posFn(u, v + eps);
+        if (![p, pu, pv].every(v3IsFinite)) continue;
+        const du = { x: pu.x - p.x, y: pu.y - p.y, z: pu.z - p.z };
+        const dv = { x: pv.x - p.x, y: pv.y - p.y, z: pv.z - p.z };
+        const nVec = v3Normalize(v3Cross(du, dv));
+        pushArrow3D(c.lb, p, v3Scale(nVec, 0.55 * flip), nCol, 0.28);
       }
     }
   }
@@ -1036,102 +1343,119 @@ export function resolveSelectedHandleWorldPos(
   diffResults: Map<string, DiffPointResult3D>,
   curveDiffResults: Map<string, CurveDiffPointResult3D>,
   curvePosFn: (item: ParametricCurve3DItem) => ((t: number) => Vec3) | null,
-  surfaceLineParamFn: (item: ExplicitSurface3DItem) => { fx: (t: number) => number; fy: (t: number) => number } | null,
-  vfLineParamFn: (item: VectorField3DItem) => { fx: (t: number) => number; fy: (t: number) => number; fz: (t: number) => number } | null,
+  surfaceLineParamFn: (
+    item: ExplicitSurface3DItem,
+  ) => { fx: (t: number) => number; fy: (t: number) => number } | null,
+  vfLineParamFn: (
+    item: VectorField3DItem,
+  ) => {
+    fx: (t: number) => number;
+    fy: (t: number) => number;
+    fz: (t: number) => number;
+  } | null,
 ): Vec3 | null {
-  if (!handle) return null
-  const item = items.find((it) => it.id === handle.itemId)
-  if (!item) return null
+  if (!handle) return null;
+  const item = items.find((it) => it.id === handle.itemId);
+  if (!item) return null;
 
   switch (handle.kind) {
     case "surfaceDiffPoint":
     case "paramSurfaceDiffPoint": {
-      const r = diffResults.get(`${item.id}:${handle.pointId}`)
-      return r?.world ?? null
+      const r = diffResults.get(`${item.id}:${handle.pointId}`);
+      return r?.world ?? null;
     }
     case "surfaceLineVertex": {
-      if (item.kind !== "surface" || !item.integration) return null
-      const v = item.integration.lineIntegral.vertices[handle.index]
-      return v ? { x: v.x, y: v.y, z: 0.02 } : null
+      if (item.kind !== "surface" || !item.integration) return null;
+      const v = item.integration.lineIntegral.vertices[handle.index];
+      return v ? { x: v.x, y: v.y, z: 0.02 } : null;
     }
     case "surfaceLineBound": {
-      if (item.kind !== "surface" || !item.integration) return null
-      const li = item.integration.lineIntegral
-      const pts: Vec3[] = []
+      if (item.kind !== "surface" || !item.integration) return null;
+      const li = item.integration.lineIntegral;
+      const pts: Vec3[] = [];
       if (li.mode === "polyline") {
-        for (const p of li.vertices) pts.push({ x: p.x, y: p.y, z: 0.02 })
+        for (const p of li.vertices) pts.push({ x: p.x, y: p.y, z: 0.02 });
       } else {
-        const pf = surfaceLineParamFn(item)
-        if (!pf) return null
+        const pf = surfaceLineParamFn(item);
+        if (!pf) return null;
         for (let i = 0; i <= 80; i++) {
-          const t = li.tMin + (i / 80) * (li.tMax - li.tMin)
-          const x = pf.fx(t)
-          const y = pf.fy(t)
-          if (Number.isFinite(x) && Number.isFinite(y)) pts.push({ x, y, z: 0.02 })
+          const t = li.tMin + (i / 80) * (li.tMax - li.tMin);
+          const x = pf.fx(t);
+          const y = pf.fy(t);
+          if (Number.isFinite(x) && Number.isFinite(y))
+            pts.push({ x, y, z: 0.02 });
         }
       }
-      return evalPolylineAtFraction3D(pts, handle.bound === "a" ? li.boundA : li.boundB)
+      return evalPolylineAtFraction3D(
+        pts,
+        handle.bound === "a" ? li.boundA : li.boundB,
+      );
     }
     case "surfaceDoublePolyVertex": {
-      if (item.kind !== "surface" || !item.integration) return null
-      const p = item.integration.doubleIntegral.polygon[handle.index]
-      return p ? { x: p.x, y: p.y, z: 0.02 } : null
+      if (item.kind !== "surface" || !item.integration) return null;
+      const p = item.integration.doubleIntegral.polygon[handle.index];
+      return p ? { x: p.x, y: p.y, z: 0.02 } : null;
     }
     case "surfaceScalarPolyVertex": {
-      if (item.kind !== "surface" || !item.integration) return null
-      const p = item.integration.surfaceIntegral.polygon[handle.index]
-      return p ? { x: p.x, y: p.y, z: 0.02 } : null
+      if (item.kind !== "surface" || !item.integration) return null;
+      const p = item.integration.surfaceIntegral.polygon[handle.index];
+      return p ? { x: p.x, y: p.y, z: 0.02 } : null;
     }
     case "paramSurfaceVolumeCorner": {
-      if (item.kind !== "parametricSurface" || !item.integration) return null
-      const vi = item.integration.volumeIntegral
+      if (item.kind !== "parametricSurface" || !item.integration) return null;
+      const vi = item.integration.volumeIntegral;
       return handle.corner === "min"
         ? { x: vi.xMin, y: vi.yMin, z: vi.zMin }
-        : { x: vi.xMax, y: vi.yMax, z: vi.zMax }
+        : { x: vi.xMax, y: vi.yMax, z: vi.zMax };
     }
     case "curveDiffPoint": {
-      const r = curveDiffResults.get(`${item.id}:${handle.pointId}`)
-      return r?.world ?? null
+      const r = curveDiffResults.get(`${item.id}:${handle.pointId}`);
+      return r?.world ?? null;
     }
     case "curveIntegralBound": {
-      if (item.kind !== "curve" || !item.integration) return null
-      const fn = curvePosFn(item)
-      if (!fn) return null
-      const p = fn(handle.bound === "a" ? item.integration.tA : item.integration.tB)
-      return v3IsFinite(p) ? p : null
+      if (item.kind !== "curve" || !item.integration) return null;
+      const fn = curvePosFn(item);
+      if (!fn) return null;
+      const p = fn(
+        handle.bound === "a" ? item.integration.tA : item.integration.tB,
+      );
+      return v3IsFinite(p) ? p : null;
     }
     case "vectorFieldDiffPoint": {
-      if (item.kind !== "quiver" || !item.diff) return null
-      const pt = item.diff.points.find((p) => p.id === handle.pointId)
-      return pt ? pt.position : null
+      if (item.kind !== "quiver" || !item.diff) return null;
+      const pt = item.diff.points.find((p) => p.id === handle.pointId);
+      return pt ? pt.position : null;
     }
     case "vectorFieldLineVertex": {
-      if (item.kind !== "quiver" || !item.integration) return null
-      return item.integration.lineIntegral.vertices[handle.index] ?? null
+      if (item.kind !== "quiver" || !item.integration) return null;
+      return item.integration.lineIntegral.vertices[handle.index] ?? null;
     }
     case "vectorFieldLineBound": {
-      if (item.kind !== "quiver" || !item.integration) return null
-      const li = item.integration.lineIntegral
-      const pts: Vec3[] = []
+      if (item.kind !== "quiver" || !item.integration) return null;
+      const li = item.integration.lineIntegral;
+      const pts: Vec3[] = [];
       if (li.mode === "polyline") {
-        pts.push(...li.vertices)
+        pts.push(...li.vertices);
       } else {
-        const pf = vfLineParamFn(item)
-        if (!pf) return null
+        const pf = vfLineParamFn(item);
+        if (!pf) return null;
         for (let i = 0; i <= 80; i++) {
-          const t = li.tMin + (i / 80) * (li.tMax - li.tMin)
-          const p = { x: pf.fx(t), y: pf.fy(t), z: pf.fz(t) }
-          if (v3IsFinite(p)) pts.push(p)
+          const t = li.tMin + (i / 80) * (li.tMax - li.tMin);
+          const p = { x: pf.fx(t), y: pf.fy(t), z: pf.fz(t) };
+          if (v3IsFinite(p)) pts.push(p);
         }
       }
-      return evalPolylineAtFraction3D(pts, handle.bound === "a" ? li.boundA : li.boundB)
+      return evalPolylineAtFraction3D(
+        pts,
+        handle.bound === "a" ? li.boundA : li.boundB,
+      );
     }
     case "vectorFieldVolumeCorner": {
-      if (item.kind !== "quiver" || !item.integration) return null
-      const vi = item.integration.volumeIntegral
+      if (item.kind !== "quiver" || !item.integration) return null;
+      const vi = item.integration.volumeIntegral;
       return handle.corner === "min"
         ? { x: vi.xMin, y: vi.yMin, z: vi.zMin }
-        : { x: vi.xMax, y: vi.yMax, z: vi.zMax }
+        : { x: vi.xMax, y: vi.yMax, z: vi.zMax };
     }
   }
 }
@@ -1141,125 +1465,245 @@ export function collectSelectableHandles3D(
   diffResults: Map<string, DiffPointResult3D>,
   curveDiffResults: Map<string, CurveDiffPointResult3D>,
   curvePosFn: (item: ParametricCurve3DItem) => ((t: number) => Vec3) | null,
-  surfaceLineParamFn: (item: ExplicitSurface3DItem) => { fx: (t: number) => number; fy: (t: number) => number } | null,
-  vfLineParamFn: (item: VectorField3DItem) => { fx: (t: number) => number; fy: (t: number) => number; fz: (t: number) => number } | null,
+  surfaceLineParamFn: (
+    item: ExplicitSurface3DItem,
+  ) => { fx: (t: number) => number; fy: (t: number) => number } | null,
+  vfLineParamFn: (
+    item: VectorField3DItem,
+  ) => {
+    fx: (t: number) => number;
+    fy: (t: number) => number;
+    fz: (t: number) => number;
+  } | null,
 ): Array<{ handle: SelectedHandle3D; world: Vec3 }> {
-  const out: Array<{ handle: SelectedHandle3D; world: Vec3 }> = []
+  const out: Array<{ handle: SelectedHandle3D; world: Vec3 }> = [];
   for (const item of items) {
-    if (!item.visible) continue
+    if (!item.visible) continue;
     if (item.kind === "surface") {
       if (item.diff?.enabled) {
         for (const pt of item.diff.points) {
-          if (!pt.visible) continue
-          const r = diffResults.get(`${item.id}:${pt.id}`)
-          if (r?.world) out.push({ handle: { kind: "surfaceDiffPoint", itemId: item.id, pointId: pt.id }, world: r.world })
+          if (!pt.visible) continue;
+          const r = diffResults.get(`${item.id}:${pt.id}`);
+          if (r?.world)
+            out.push({
+              handle: {
+                kind: "surfaceDiffPoint",
+                itemId: item.id,
+                pointId: pt.id,
+              },
+              world: r.world,
+            });
         }
       }
-      const li = item.integration?.lineIntegral
+      const li = item.integration?.lineIntegral;
       if (li?.enabled) {
-        const pts: Vec3[] = []
+        const pts: Vec3[] = [];
         if (li.mode === "polyline") {
           li.vertices.forEach((v, index) => {
-            const w = { x: v.x, y: v.y, z: 0.02 }
-            pts.push(w)
-            out.push({ handle: { kind: "surfaceLineVertex", itemId: item.id, index }, world: w })
-          })
+            const w = { x: v.x, y: v.y, z: 0.02 };
+            pts.push(w);
+            out.push({
+              handle: { kind: "surfaceLineVertex", itemId: item.id, index },
+              world: w,
+            });
+          });
         } else {
-          const pf = surfaceLineParamFn(item)
+          const pf = surfaceLineParamFn(item);
           if (pf) {
             for (let i = 0; i <= 60; i++) {
-              const t = li.tMin + (i / 60) * (li.tMax - li.tMin)
-              const x = pf.fx(t)
-              const y = pf.fy(t)
-              if (Number.isFinite(x) && Number.isFinite(y)) pts.push({ x, y, z: 0.02 })
+              const t = li.tMin + (i / 60) * (li.tMax - li.tMin);
+              const x = pf.fx(t);
+              const y = pf.fy(t);
+              if (Number.isFinite(x) && Number.isFinite(y))
+                pts.push({ x, y, z: 0.02 });
             }
           }
         }
-        const pa = evalPolylineAtFraction3D(pts, li.boundA)
-        const pb = evalPolylineAtFraction3D(pts, li.boundB)
-        if (pa) out.push({ handle: { kind: "surfaceLineBound", itemId: item.id, bound: "a" }, world: pa })
-        if (pb) out.push({ handle: { kind: "surfaceLineBound", itemId: item.id, bound: "b" }, world: pb })
+        const pa = evalPolylineAtFraction3D(pts, li.boundA);
+        const pb = evalPolylineAtFraction3D(pts, li.boundB);
+        if (pa)
+          out.push({
+            handle: { kind: "surfaceLineBound", itemId: item.id, bound: "a" },
+            world: pa,
+          });
+        if (pb)
+          out.push({
+            handle: { kind: "surfaceLineBound", itemId: item.id, bound: "b" },
+            world: pb,
+          });
       }
-      const di = item.integration?.doubleIntegral
+      const di = item.integration?.doubleIntegral;
       if (di?.enabled && di.domainMode === "polygon") {
         di.polygon.forEach((p, index) => {
-          out.push({ handle: { kind: "surfaceDoublePolyVertex", itemId: item.id, index }, world: { x: p.x, y: p.y, z: 0.02 } })
-        })
+          out.push({
+            handle: { kind: "surfaceDoublePolyVertex", itemId: item.id, index },
+            world: { x: p.x, y: p.y, z: 0.02 },
+          });
+        });
       }
-      const si = item.integration?.surfaceIntegral
+      const si = item.integration?.surfaceIntegral;
       if (si?.enabled && si.domainMode === "polygon") {
         si.polygon.forEach((p, index) => {
-          out.push({ handle: { kind: "surfaceScalarPolyVertex", itemId: item.id, index }, world: { x: p.x, y: p.y, z: 0.02 } })
-        })
+          out.push({
+            handle: { kind: "surfaceScalarPolyVertex", itemId: item.id, index },
+            world: { x: p.x, y: p.y, z: 0.02 },
+          });
+        });
       }
     } else if (item.kind === "parametricSurface") {
       if (item.diff?.enabled) {
         for (const pt of item.diff.points) {
-          if (!pt.visible) continue
-          const r = diffResults.get(`${item.id}:${pt.id}`)
-          if (r?.world) out.push({ handle: { kind: "paramSurfaceDiffPoint", itemId: item.id, pointId: pt.id }, world: r.world })
+          if (!pt.visible) continue;
+          const r = diffResults.get(`${item.id}:${pt.id}`);
+          if (r?.world)
+            out.push({
+              handle: {
+                kind: "paramSurfaceDiffPoint",
+                itemId: item.id,
+                pointId: pt.id,
+              },
+              world: r.world,
+            });
         }
       }
-      const vi = item.integration?.volumeIntegral
+      const vi = item.integration?.volumeIntegral;
       if (vi?.enabled && vi.domainMode === "box" && vi.showDomain) {
-        out.push({ handle: { kind: "paramSurfaceVolumeCorner", itemId: item.id, corner: "min" }, world: { x: vi.xMin, y: vi.yMin, z: vi.zMin } })
-        out.push({ handle: { kind: "paramSurfaceVolumeCorner", itemId: item.id, corner: "max" }, world: { x: vi.xMax, y: vi.yMax, z: vi.zMax } })
+        out.push({
+          handle: {
+            kind: "paramSurfaceVolumeCorner",
+            itemId: item.id,
+            corner: "min",
+          },
+          world: { x: vi.xMin, y: vi.yMin, z: vi.zMin },
+        });
+        out.push({
+          handle: {
+            kind: "paramSurfaceVolumeCorner",
+            itemId: item.id,
+            corner: "max",
+          },
+          world: { x: vi.xMax, y: vi.yMax, z: vi.zMax },
+        });
       }
     } else if (item.kind === "curve") {
       if (item.diff?.enabled) {
         for (const pt of item.diff.points) {
-          if (!pt.visible) continue
-          const r = curveDiffResults.get(`${item.id}:${pt.id}`)
-          if (r?.world) out.push({ handle: { kind: "curveDiffPoint", itemId: item.id, pointId: pt.id }, world: r.world })
+          if (!pt.visible) continue;
+          const r = curveDiffResults.get(`${item.id}:${pt.id}`);
+          if (r?.world)
+            out.push({
+              handle: {
+                kind: "curveDiffPoint",
+                itemId: item.id,
+                pointId: pt.id,
+              },
+              world: r.world,
+            });
         }
       }
       if (item.integration?.enabled) {
-        const fn = curvePosFn(item)
+        const fn = curvePosFn(item);
         if (fn) {
-          const pa = fn(item.integration.tA)
-          const pb = fn(item.integration.tB)
-          if (v3IsFinite(pa)) out.push({ handle: { kind: "curveIntegralBound", itemId: item.id, bound: "a" }, world: pa })
-          if (v3IsFinite(pb)) out.push({ handle: { kind: "curveIntegralBound", itemId: item.id, bound: "b" }, world: pb })
+          const pa = fn(item.integration.tA);
+          const pb = fn(item.integration.tB);
+          if (v3IsFinite(pa))
+            out.push({
+              handle: {
+                kind: "curveIntegralBound",
+                itemId: item.id,
+                bound: "a",
+              },
+              world: pa,
+            });
+          if (v3IsFinite(pb))
+            out.push({
+              handle: {
+                kind: "curveIntegralBound",
+                itemId: item.id,
+                bound: "b",
+              },
+              world: pb,
+            });
         }
       }
     } else if (item.kind === "quiver") {
       if (item.diff?.enabled) {
         for (const pt of item.diff.points) {
-          if (!pt.visible) continue
-          out.push({ handle: { kind: "vectorFieldDiffPoint", itemId: item.id, pointId: pt.id }, world: pt.position })
+          if (!pt.visible) continue;
+          out.push({
+            handle: {
+              kind: "vectorFieldDiffPoint",
+              itemId: item.id,
+              pointId: pt.id,
+            },
+            world: pt.position,
+          });
         }
       }
-      const li = item.integration?.lineIntegral
+      const li = item.integration?.lineIntegral;
       if (li?.enabled) {
-        const pts: Vec3[] = []
+        const pts: Vec3[] = [];
         if (li.mode === "polyline") {
           li.vertices.forEach((v, index) => {
-            pts.push(v)
-            out.push({ handle: { kind: "vectorFieldLineVertex", itemId: item.id, index }, world: v })
-          })
+            pts.push(v);
+            out.push({
+              handle: { kind: "vectorFieldLineVertex", itemId: item.id, index },
+              world: v,
+            });
+          });
         } else {
-          const pf = vfLineParamFn(item)
+          const pf = vfLineParamFn(item);
           if (pf) {
             for (let i = 0; i <= 60; i++) {
-              const t = li.tMin + (i / 60) * (li.tMax - li.tMin)
-              const p = { x: pf.fx(t), y: pf.fy(t), z: pf.fz(t) }
-              if (v3IsFinite(p)) pts.push(p)
+              const t = li.tMin + (i / 60) * (li.tMax - li.tMin);
+              const p = { x: pf.fx(t), y: pf.fy(t), z: pf.fz(t) };
+              if (v3IsFinite(p)) pts.push(p);
             }
           }
         }
-        const pa = evalPolylineAtFraction3D(pts, li.boundA)
-        const pb = evalPolylineAtFraction3D(pts, li.boundB)
-        if (pa) out.push({ handle: { kind: "vectorFieldLineBound", itemId: item.id, bound: "a" }, world: pa })
-        if (pb) out.push({ handle: { kind: "vectorFieldLineBound", itemId: item.id, bound: "b" }, world: pb })
+        const pa = evalPolylineAtFraction3D(pts, li.boundA);
+        const pb = evalPolylineAtFraction3D(pts, li.boundB);
+        if (pa)
+          out.push({
+            handle: {
+              kind: "vectorFieldLineBound",
+              itemId: item.id,
+              bound: "a",
+            },
+            world: pa,
+          });
+        if (pb)
+          out.push({
+            handle: {
+              kind: "vectorFieldLineBound",
+              itemId: item.id,
+              bound: "b",
+            },
+            world: pb,
+          });
       }
-      const vi = item.integration?.volumeIntegral
+      const vi = item.integration?.volumeIntegral;
       if (vi?.enabled && vi.domainMode === "box" && vi.showDomain) {
-        out.push({ handle: { kind: "vectorFieldVolumeCorner", itemId: item.id, corner: "min" }, world: { x: vi.xMin, y: vi.yMin, z: vi.zMin } })
-        out.push({ handle: { kind: "vectorFieldVolumeCorner", itemId: item.id, corner: "max" }, world: { x: vi.xMax, y: vi.yMax, z: vi.zMax } })
+        out.push({
+          handle: {
+            kind: "vectorFieldVolumeCorner",
+            itemId: item.id,
+            corner: "min",
+          },
+          world: { x: vi.xMin, y: vi.yMin, z: vi.zMin },
+        });
+        out.push({
+          handle: {
+            kind: "vectorFieldVolumeCorner",
+            itemId: item.id,
+            corner: "max",
+          },
+          world: { x: vi.xMax, y: vi.yMax, z: vi.zMax },
+        });
       }
     }
   }
-  return out
+  return out;
 }
 
 export function clampHandleBoundsHelper(bounds: Bounds3D, p: Vec3): Vec3 {
@@ -1267,5 +1711,5 @@ export function clampHandleBoundsHelper(bounds: Bounds3D, p: Vec3): Vec3 {
     x: Math.max(bounds.xMin, Math.min(bounds.xMax, p.x)),
     y: Math.max(bounds.yMin, Math.min(bounds.yMax, p.y)),
     z: Math.max(bounds.zMin, Math.min(bounds.zMax, p.z)),
-  }
+  };
 }

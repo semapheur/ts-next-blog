@@ -79,13 +79,16 @@ import {
   type BivariateInspectionPoint,
   type DiscreteMapItem,
   type ExtremumItem,
+  type InflectionItem,
   type IntegralItem,
+  type IntersectionItem,
   type OdeInitialCondition,
   type ParametricCurveItem,
   type PolarFunctionItem,
   type PolarIntegralItem,
   type PolarTangentItem,
   type RealFunctionItem,
+  type RootItem,
   type ScalarOdeItem,
   type SnappingConfig,
   type TangentItem,
@@ -132,6 +135,9 @@ const EMPTY_SUMMARY: ComputedCalculusSummary = {
   integrals: new Map(),
   polarIntegrals: new Map(),
   extrema: new Map(),
+  inflections: new Map(),
+  roots: new Map(),
+  intersections: new Map(),
   polarExtrema: new Map(),
 };
 
@@ -164,9 +170,21 @@ const MODE_OPTIONS: Array<{
   },
   {
     id: "extremum",
-    label: "Critical",
+    label: "Extrema",
     title: "Click a curve to toggle visible local minima and maxima",
     hint: "Click a curve to toggle visible local minima and maxima",
+  },
+  {
+    id: "root",
+    label: "Roots",
+    title: "Click a curve to mark roots f(x) = 0",
+    hint: "Click a curve to mark roots f(x) = 0",
+  },
+  {
+    id: "intersect",
+    label: "Intersect",
+    title: "Click two curves consecutively to mark intersections",
+    hint: "Click the first function curve to find intersections",
   },
   {
     id: "inspect",
@@ -230,6 +248,12 @@ export default function InteractiveSvgPlotApp() {
   const [integrals, setIntegrals] = useState<IntegralItem[]>([]);
   const [polarIntegrals, setPolarIntegrals] = useState<PolarIntegralItem[]>([]);
   const [extrema, setExtrema] = useState<ExtremumItem[]>([]);
+  const [inflections, setInflections] = useState<InflectionItem[]>([]);
+  const [roots, setRoots] = useState<RootItem[]>([]);
+  const [intersections, setIntersections] = useState<IntersectionItem[]>([]);
+  const [pendingIntersectFnId, setPendingIntersectFnId] = useState<
+    string | null
+  >(null);
   const [polarExtrema, setPolarExtrema] = useState<ExtremumItem[]>([]);
   const [selectedInspectionPoint, setSelectedInspectionPoint] = useState<{
     functionId: string;
@@ -373,6 +397,9 @@ export default function InteractiveSvgPlotApp() {
       integrals,
       polarIntegrals,
       extrema,
+      inflections,
+      roots,
+      intersections,
       polarExtrema,
       paramValues: params.values,
       drawOrder: itemOrder,
@@ -401,6 +428,9 @@ export default function InteractiveSvgPlotApp() {
       integrals,
       polarIntegrals,
       extrema,
+      inflections,
+      roots,
+      intersections,
       polarExtrema,
       params.values,
       itemOrder,
@@ -1157,7 +1187,65 @@ export default function InteractiveSvgPlotApp() {
             { id: makeId("ex"), functionId, enabled: true, showCoords: true },
           ];
         });
+        setExpandedIds((prev) =>
+          prev.has(functionId) ? prev : new Set(prev).add(functionId),
+        );
       }
+    },
+    onToggleRoot: (functionId: string) => {
+      setRoots((prev) => {
+        const existing = prev.find((r) => r.functionId === functionId);
+        if (existing) {
+          return prev.map((r) =>
+            r.id === existing.id ? { ...r, enabled: !r.enabled } : r,
+          );
+        }
+        return [
+          ...prev,
+          { id: makeId("rt"), functionId, enabled: true, showCoords: true },
+        ];
+      });
+      setExpandedIds((prev) =>
+        prev.has(functionId) ? prev : new Set(prev).add(functionId),
+      );
+    },
+    onPickIntersection: (functionId: string) => {
+      if (!pendingIntersectFnId) {
+        setPendingIntersectFnId(functionId);
+        return;
+      }
+      if (functionId === pendingIntersectFnId) return;
+      const fnA = pendingIntersectFnId;
+      const fnB = functionId;
+      setIntersections((prev) => {
+        const existing = prev.find(
+          (x) =>
+            (x.functionIdA === fnA && x.functionIdB === fnB) ||
+            (x.functionIdA === fnB && x.functionIdB === fnA),
+        );
+        if (existing) {
+          return prev.map((x) =>
+            x.id === existing.id ? { ...x, enabled: true } : x,
+          );
+        }
+        return [
+          ...prev,
+          {
+            id: makeId("ix"),
+            functionIdA: fnA,
+            functionIdB: fnB,
+            enabled: true,
+            showCoords: true,
+          },
+        ];
+      });
+      setExpandedIds((prev) => {
+        const next = new Set(prev);
+        next.add(fnA);
+        next.add(fnB);
+        return next;
+      });
+      setPendingIntersectFnId(null);
     },
     onAddInspectionPoint: (functionId: string, x: number, y: number) => {
       addInspectionPoint(functionId, x, y);
@@ -1208,6 +1296,9 @@ export default function InteractiveSvgPlotApp() {
       onAddOrUpdateIntegral: (fid, a, b, eid) =>
         callbacksRef.current.onAddOrUpdateIntegral?.(fid, a, b, eid),
       onToggleExtremum: (fid) => callbacksRef.current.onToggleExtremum?.(fid),
+      onToggleRoot: (fid) => callbacksRef.current.onToggleRoot?.(fid),
+      onPickIntersection: (fid) =>
+        callbacksRef.current.onPickIntersection?.(fid),
       onAddInspectionPoint: (fid, x, y) =>
         callbacksRef.current.onAddInspectionPoint?.(fid, x, y),
       onSelectInspectionPoint: (target) =>
@@ -1542,6 +1633,12 @@ export default function InteractiveSvgPlotApp() {
     setTangents((prev) => prev.filter((t) => t.functionId !== id));
     setIntegrals((prev) => prev.filter((ig) => ig.functionId !== id));
     setExtrema((prev) => prev.filter((ex) => ex.functionId !== id));
+    setInflections((prev) => prev.filter((f) => f.functionId !== id));
+    setRoots((prev) => prev.filter((r) => r.functionId !== id));
+    setIntersections((prev) =>
+      prev.filter((x) => x.functionIdA !== id && x.functionIdB !== id),
+    );
+    setPendingIntersectFnId((cur) => (cur === id ? null : cur));
 
     setPolarFunctions((prev) => prev.filter((f) => f.id !== id));
     setPolarTangents((prev) => prev.filter((t) => t.functionId !== id));
@@ -1620,18 +1717,36 @@ export default function InteractiveSvgPlotApp() {
   const toolbarModes = useMemo(
     () =>
       MODE_OPTIONS.filter(
-        (opt) => !(coordMode === "polar" && opt.id === "ic"),
+        (opt) =>
+          !(
+            coordMode === "polar" &&
+            (opt.id === "ic" || opt.id === "root" || opt.id === "intersect")
+          ),
       ).map((opt) => ({
         id: opt.id,
         label:
-          opt.id === "integral" && coordMode === "polar" ? "Sector" : opt.label,
+          opt.id === "integral" && coordMode === "polar"
+            ? "Sector"
+            : opt.id === "extremum" && coordMode === "polar"
+              ? "Critical"
+              : opt.label,
         title: opt.title,
       })),
     [coordMode],
   );
 
+  const pendingIntersectFn = pendingIntersectFnId
+    ? realFunctions.find((f) => f.id === pendingIntersectFnId)
+    : undefined;
+
   const activeModeMeta =
     MODE_OPTIONS.find((m) => m.id === mode) ?? MODE_OPTIONS[0];
+  const viewportHint =
+    mode === "intersect" && coordMode === "cartesian"
+      ? pendingIntersectFn
+        ? `Selected ${pendingIntersectFn.name}. Click a second function curve to find intersections.`
+        : "Click the first function curve to find intersections."
+      : activeModeMeta.hint;
 
   const handleQuickAddTangent = (functionId?: string) => {
     const targetId =
@@ -1642,6 +1757,11 @@ export default function InteractiveSvgPlotApp() {
       targetId,
       coordMode === "polar" ? (angleUnit === "deg" ? 30 : Math.PI / 6) : 0,
     );
+    if (coordMode === "cartesian") {
+      setExpandedIds((prev) =>
+        prev.has(targetId) ? prev : new Set(prev).add(targetId),
+      );
+    }
     setMode("tangent");
   };
 
@@ -1655,6 +1775,11 @@ export default function InteractiveSvgPlotApp() {
       0,
       coordMode === "polar" ? (angleUnit === "deg" ? 90 : Math.PI / 2) : 2,
     );
+    if (coordMode === "cartesian") {
+      setExpandedIds((prev) =>
+        prev.has(targetId) ? prev : new Set(prev).add(targetId),
+      );
+    }
     setMode("integral");
   };
 
@@ -1679,7 +1804,7 @@ export default function InteractiveSvgPlotApp() {
         onTogglePanel={() => setPanelOpen((v) => !v)}
         toolbarOpen={toolbarOpen}
         onToggleToolbar={() => setToolbarOpen((v) => !v)}
-        viewportHint={activeModeMeta.hint}
+        viewportHint={viewportHint}
         toolbar={
           <PlotTopToolbar
             panelOpen={panelOpen}
@@ -1691,7 +1816,11 @@ export default function InteractiveSvgPlotApp() {
                 value={coordMode}
                 onChange={(nextCoord) => {
                   setCoordMode(nextCoord);
-                  if (nextCoord === "polar" && mode === "ic") {
+                  setPendingIntersectFnId(null);
+                  if (
+                    nextCoord === "polar" &&
+                    (mode === "ic" || mode === "root" || mode === "intersect")
+                  ) {
                     setMode("pan");
                   }
                 }}
@@ -1706,7 +1835,10 @@ export default function InteractiveSvgPlotApp() {
             }
             modeOptions={toolbarModes}
             activeMode={mode}
-            onModeChange={(next) => setMode(next as SvgInteractionMode)}
+            onModeChange={(next) => {
+              if (next !== "intersect") setPendingIntersectFnId(null);
+              setMode(next as SvgInteractionMode);
+            }}
             axisLayout={coordMode === "cartesian" ? axisLayout : undefined}
             onAxisLayoutChange={
               coordMode === "cartesian" ? setAxisLayout : undefined
@@ -1765,6 +1897,141 @@ export default function InteractiveSvgPlotApp() {
               onMoveItem={moveItem}
               onAddTangent={handleQuickAddTangent}
               onAddIntegral={handleQuickAddIntegral}
+              realCalculus={
+                coordMode === "cartesian"
+                  ? {
+                      allRealFunctions: realFunctions,
+                      tangents,
+                      tangentResults: calculusSummary.tangents,
+                      onUpdateTangent: (id, patch) =>
+                        setTangents((prev) =>
+                          prev.map((it) =>
+                            it.id === id ? { ...it, ...patch } : it,
+                          ),
+                        ),
+                      onRemoveTangent: (id) =>
+                        setTangents((prev) =>
+                          prev.filter((it) => it.id !== id),
+                        ),
+                      integrals,
+                      integralResults: calculusSummary.integrals,
+                      onUpdateIntegral: (id, patch) =>
+                        setIntegrals((prev) =>
+                          prev.map((it) =>
+                            it.id === id ? { ...it, ...patch } : it,
+                          ),
+                        ),
+                      onRemoveIntegral: (id) =>
+                        setIntegrals((prev) =>
+                          prev.filter((it) => it.id !== id),
+                        ),
+                      extremaItems: extrema,
+                      inflectionItems: inflections,
+                      rootItems: roots,
+                      intersectionItems: intersections,
+                      extremaResults: calculusSummary.extrema,
+                      inflectionResults: calculusSummary.inflections,
+                      rootResults: calculusSummary.roots,
+                      intersectionResults: calculusSummary.intersections,
+                      onToggleExtremum: (fnId) =>
+                        callbacksRef.current.onToggleExtremum?.(fnId),
+                      onToggleInflection: (fnId) =>
+                        setInflections((prev) => {
+                          const existing = prev.find(
+                            (f) => f.functionId === fnId,
+                          );
+                          if (existing) {
+                            return prev.map((f) =>
+                              f.id === existing.id
+                                ? { ...f, enabled: !f.enabled }
+                                : f,
+                            );
+                          }
+                          return [
+                            ...prev,
+                            {
+                              id: makeId("inf"),
+                              functionId: fnId,
+                              enabled: true,
+                              showCoords: true,
+                            },
+                          ];
+                        }),
+                      onToggleRoot: (fnId) =>
+                        callbacksRef.current.onToggleRoot?.(fnId),
+                      onAddIntersection: (functionIdA, functionIdB) => {
+                        if (functionIdA === functionIdB) return;
+                        setIntersections((prev) => {
+                          const existing = prev.find(
+                            (x) =>
+                              (x.functionIdA === functionIdA &&
+                                x.functionIdB === functionIdB) ||
+                              (x.functionIdA === functionIdB &&
+                                x.functionIdB === functionIdA),
+                          );
+                          if (existing) {
+                            return prev.map((x) =>
+                              x.id === existing.id
+                                ? { ...x, enabled: true }
+                                : x,
+                            );
+                          }
+                          return [
+                            ...prev,
+                            {
+                              id: makeId("ix"),
+                              functionIdA,
+                              functionIdB,
+                              enabled: true,
+                              showCoords: true,
+                            },
+                          ];
+                        });
+                        setExpandedIds((prev) => {
+                          const next = new Set(prev);
+                          next.add(functionIdA);
+                          return next;
+                        });
+                      },
+                      onUpdateExtremum: (id, patch) =>
+                        setExtrema((prev) =>
+                          prev.map((x) =>
+                            x.id === id ? { ...x, ...patch } : x,
+                          ),
+                        ),
+                      onRemoveExtremum: (id) =>
+                        setExtrema((prev) => prev.filter((x) => x.id !== id)),
+                      onUpdateInflection: (id, patch) =>
+                        setInflections((prev) =>
+                          prev.map((x) =>
+                            x.id === id ? { ...x, ...patch } : x,
+                          ),
+                        ),
+                      onRemoveInflection: (id) =>
+                        setInflections((prev) =>
+                          prev.filter((x) => x.id !== id),
+                        ),
+                      onUpdateRoot: (id, patch) =>
+                        setRoots((prev) =>
+                          prev.map((x) =>
+                            x.id === id ? { ...x, ...patch } : x,
+                          ),
+                        ),
+                      onRemoveRoot: (id) =>
+                        setRoots((prev) => prev.filter((x) => x.id !== id)),
+                      onUpdateIntersection: (id, patch) =>
+                        setIntersections((prev) =>
+                          prev.map((x) =>
+                            x.id === id ? { ...x, ...patch } : x,
+                          ),
+                        ),
+                      onRemoveIntersection: (id) =>
+                        setIntersections((prev) =>
+                          prev.filter((x) => x.id !== id),
+                        ),
+                    }
+                  : undefined
+              }
               supportsHeatmap={false}
               supportsColormapRamps={true}
               legendById={legendById}
@@ -1797,78 +2064,94 @@ export default function InteractiveSvgPlotApp() {
               params={params}
             />
 
-            <PlotTangentsSection
-              coordMode={coordMode}
-              angleUnit={angleUnit}
-              realFunctions={realFunctions}
-              polarFunctions={polarFunctions}
-              tangents={tangents}
-              polarTangents={polarTangents}
-              tangentResults={calculusSummary.tangents}
-              polarTangentResults={calculusSummary.polarTangents}
-              onUpdateTangent={(id, patch) =>
-                setTangents((prev) =>
-                  prev.map((it) => (it.id === id ? { ...it, ...patch } : it)),
-                )
-              }
-              onRemoveTangent={(id) =>
-                setTangents((prev) => prev.filter((it) => it.id !== id))
-              }
-              onUpdatePolarTangent={(id, patch) =>
-                setPolarTangents((prev) =>
-                  prev.map((it) => (it.id === id ? { ...it, ...patch } : it)),
-                )
-              }
-              onRemovePolarTangent={(id) =>
-                setPolarTangents((prev) => prev.filter((it) => it.id !== id))
-              }
-              onQuickAdd={() => handleQuickAddTangent()}
-              showOverlayToggles={true}
-            />
+            {coordMode === "polar" && (
+              <>
+                <PlotTangentsSection
+                  coordMode="polar"
+                  angleUnit={angleUnit}
+                  realFunctions={realFunctions}
+                  polarFunctions={polarFunctions}
+                  tangents={tangents}
+                  polarTangents={polarTangents}
+                  tangentResults={calculusSummary.tangents}
+                  polarTangentResults={calculusSummary.polarTangents}
+                  onUpdateTangent={(id, patch) =>
+                    setTangents((prev) =>
+                      prev.map((it) =>
+                        it.id === id ? { ...it, ...patch } : it,
+                      ),
+                    )
+                  }
+                  onRemoveTangent={(id) =>
+                    setTangents((prev) => prev.filter((it) => it.id !== id))
+                  }
+                  onUpdatePolarTangent={(id, patch) =>
+                    setPolarTangents((prev) =>
+                      prev.map((it) =>
+                        it.id === id ? { ...it, ...patch } : it,
+                      ),
+                    )
+                  }
+                  onRemovePolarTangent={(id) =>
+                    setPolarTangents((prev) =>
+                      prev.filter((it) => it.id !== id),
+                    )
+                  }
+                  onQuickAdd={() => handleQuickAddTangent()}
+                  showOverlayToggles={true}
+                />
 
-            <PlotIntegralsSection
-              coordMode={coordMode}
-              angleUnit={angleUnit}
-              realFunctions={realFunctions}
-              polarFunctions={polarFunctions}
-              integrals={integrals}
-              polarIntegrals={polarIntegrals}
-              integralResults={calculusSummary.integrals}
-              polarIntegralResults={calculusSummary.polarIntegrals}
-              onUpdateIntegral={(id, patch) =>
-                setIntegrals((prev) =>
-                  prev.map((it) => (it.id === id ? { ...it, ...patch } : it)),
-                )
-              }
-              onRemoveIntegral={(id) =>
-                setIntegrals((prev) => prev.filter((it) => it.id !== id))
-              }
-              onUpdatePolarIntegral={(id, patch) =>
-                setPolarIntegrals((prev) =>
-                  prev.map((it) => (it.id === id ? { ...it, ...patch } : it)),
-                )
-              }
-              onRemovePolarIntegral={(id) =>
-                setPolarIntegrals((prev) => prev.filter((it) => it.id !== id))
-              }
-              onQuickAdd={() => handleQuickAddIntegral()}
-              showOverlayToggles={true}
-            />
+                <PlotIntegralsSection
+                  coordMode="polar"
+                  angleUnit={angleUnit}
+                  realFunctions={realFunctions}
+                  polarFunctions={polarFunctions}
+                  integrals={integrals}
+                  polarIntegrals={polarIntegrals}
+                  integralResults={calculusSummary.integrals}
+                  polarIntegralResults={calculusSummary.polarIntegrals}
+                  onUpdateIntegral={(id, patch) =>
+                    setIntegrals((prev) =>
+                      prev.map((it) =>
+                        it.id === id ? { ...it, ...patch } : it,
+                      ),
+                    )
+                  }
+                  onRemoveIntegral={(id) =>
+                    setIntegrals((prev) => prev.filter((it) => it.id !== id))
+                  }
+                  onUpdatePolarIntegral={(id, patch) =>
+                    setPolarIntegrals((prev) =>
+                      prev.map((it) =>
+                        it.id === id ? { ...it, ...patch } : it,
+                      ),
+                    )
+                  }
+                  onRemovePolarIntegral={(id) =>
+                    setPolarIntegrals((prev) =>
+                      prev.filter((it) => it.id !== id),
+                    )
+                  }
+                  onQuickAdd={() => handleQuickAddIntegral()}
+                  showOverlayToggles={true}
+                />
 
-            <PlotCriticalPointsSection
-              mode="per-function"
-              coordMode={coordMode}
-              angleUnit={angleUnit}
-              realFunctions={realFunctions}
-              polarFunctions={polarFunctions}
-              extrema={extrema}
-              polarExtrema={polarExtrema}
-              cartesianExtremaPts={calculusSummary.extrema}
-              polarExtremaPts={calculusSummary.polarExtrema}
-              onToggleFunctionExtremum={(fnId) =>
-                callbacksRef.current.onToggleExtremum?.(fnId)
-              }
-            />
+                <PlotCriticalPointsSection
+                  mode="per-function"
+                  coordMode="polar"
+                  angleUnit={angleUnit}
+                  realFunctions={realFunctions}
+                  polarFunctions={polarFunctions}
+                  extrema={extrema}
+                  polarExtrema={polarExtrema}
+                  cartesianExtremaPts={calculusSummary.extrema}
+                  polarExtremaPts={calculusSummary.polarExtrema}
+                  onToggleFunctionExtremum={(fnId) =>
+                    callbacksRef.current.onToggleExtremum?.(fnId)
+                  }
+                />
+              </>
+            )}
           </>
         }
         viewport={

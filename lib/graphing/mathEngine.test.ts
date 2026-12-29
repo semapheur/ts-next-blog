@@ -14,6 +14,7 @@ import {
   detectNearestAxis2D,
   findClosestSnapPoint,
   findExtrema,
+  findInflections,
   findIntersections,
   findRoots,
   getAxisScreenPositions2D,
@@ -25,6 +26,7 @@ import {
 import {
   buildColoredContourBatches,
   compileSvgSceneItems,
+  computeSvgCalculusSummary,
   computeSvgColormapLegends,
   type SvgSceneState,
 } from "../controller/svg2dPlotController";
@@ -776,6 +778,9 @@ test("buildColoredContourBatches and colormap legend preserve range and continuo
     integrals: [],
     polarIntegrals: [],
     extrema: [],
+    inflections: [],
+    roots: [],
+    intersections: [],
     polarExtrema: [],
   };
   const compiled = compileSvgSceneItems(scene);
@@ -984,4 +989,202 @@ test("getAxisScreenPositions2D, detectNearestAxis2D, and scaleTransformAxisAtPoi
     scaleTransformAxisAtPoint(defaultTransform, "y", sx, sy, 1e8).scaleY,
     1e6,
   );
+  const summary = computeSvgCalculusSummary(
+    {
+      coordMode: "cartesian",
+      axisLayout: "cross",
+      angleUnit: "rad",
+      showMinorGrid: true,
+      mode: "pan",
+      snapping: { enabled: true, thresholdPx: 18, showCoords: true },
+      realFunctions: [
+        {
+          id: "fn-a",
+          kind: "function",
+          name: "f",
+          expression: "x^2 - 1",
+          color: "#2563eb",
+          visible: true,
+        },
+        {
+          id: "fn-b",
+          kind: "function",
+          name: "g",
+          expression: "3",
+          color: "#dc2626",
+          visible: true,
+        },
+      ],
+      polarFunctions: [],
+      parametricCurves: [],
+      contourPlots: [],
+      quiverFields: [],
+      scalarOdes: [],
+      tangents: [],
+      polarTangents: [],
+      integrals: [],
+      polarIntegrals: [],
+      extrema: [
+        { id: "ex-1", functionId: "fn-a", enabled: true, showCoords: true },
+      ],
+      inflections: [],
+      roots: [
+        { id: "rt-1", functionId: "fn-a", enabled: true, showCoords: true },
+      ],
+      intersections: [
+        {
+          id: "ix-1",
+          functionIdA: "fn-a",
+          functionIdB: "fn-b",
+          enabled: true,
+          showCoords: true,
+        },
+      ],
+      polarExtrema: [],
+    },
+    compileSvgSceneItems({
+      coordMode: "cartesian",
+      axisLayout: "cross",
+      angleUnit: "rad",
+      showMinorGrid: true,
+      mode: "pan",
+      snapping: { enabled: true, thresholdPx: 18, showCoords: true },
+      realFunctions: [
+        {
+          id: "fn-a",
+          kind: "function",
+          name: "f",
+          expression: "x^2 - 1",
+          color: "#2563eb",
+          visible: true,
+        },
+        {
+          id: "fn-b",
+          kind: "function",
+          name: "g",
+          expression: "3",
+          color: "#dc2626",
+          visible: true,
+        },
+      ],
+      polarFunctions: [],
+      parametricCurves: [],
+      contourPlots: [],
+      quiverFields: [],
+      scalarOdes: [],
+      tangents: [],
+      polarTangents: [],
+      integrals: [],
+      polarIntegrals: [],
+      extrema: [],
+      inflections: [],
+      roots: [],
+      intersections: [],
+      polarExtrema: [],
+    }),
+    defaultTransform,
+    800,
+    600,
+  );
+  assert.equal(summary.extrema.get("ex-1")?.length, 1);
+  assert.equal(summary.extrema.get("ex-1")?.[0].kind, "min");
+  assert.equal(summary.roots.get("rt-1")?.length, 2);
+  assert.equal(summary.intersections.get("ix-1")?.length, 2);
+});
+
+test("computeDerivative computes second derivative and concavity with discontinuity guards", () => {
+  const quad = compileRealFunction("x^2").evaluator!;
+  const q1 = computeDerivative(quad, 1);
+  assert.equal(q1.differentiable, true);
+  assert.equal(q1.secondDifferentiable, true);
+  assert.ok(
+    q1.secondDerivative !== null && Math.abs(q1.secondDerivative - 2) < 1e-3,
+  );
+  assert.equal(q1.concavity, "convex");
+
+  const negQuad = compileRealFunction("-x^2").evaluator!;
+  const nq = computeDerivative(negQuad, 0.5);
+  assert.equal(nq.secondDifferentiable, true);
+  assert.ok(
+    nq.secondDerivative !== null && Math.abs(nq.secondDerivative + 2) < 1e-3,
+  );
+  assert.equal(nq.concavity, "concave");
+
+  const cubic = compileRealFunction("x^3").evaluator!;
+  const c0 = computeDerivative(cubic, 0);
+  assert.equal(c0.secondDifferentiable, true);
+  assert.equal(c0.secondDerivative, 0);
+  assert.equal(c0.concavity, "inconclusive");
+
+  const line = compileRealFunction("2*x + 3").evaluator!;
+  const l0 = computeDerivative(line, 1.5);
+  assert.equal(l0.secondDifferentiable, true);
+  assert.equal(l0.concavity, "inconclusive");
+
+  const corner = compileRealFunction("abs(x)").evaluator!;
+  const ab0 = computeDerivative(corner, 0);
+  assert.equal(ab0.differentiable, false);
+  assert.equal(ab0.secondDifferentiable, false);
+  assert.equal(ab0.concavity, "undefined");
+
+  // x * |x| is C^1 at 0 with a jump in f'' from -2 to +2
+  const xAbs = compileRealFunction("x * abs(x)").evaluator!;
+  const xa0 = computeDerivative(xAbs, 0);
+  assert.equal(xa0.differentiable, true);
+  assert.equal(xa0.secondDifferentiable, false);
+  assert.equal(xa0.concavity, "undefined");
+});
+
+test("findExtrema distinguishes degenerate stationary points and findInflections detects smooth and undefined-f'' inflections", () => {
+  const cubic = compileRealFunction("x^3").evaluator!;
+  const cubicCrit = findExtrema(cubic, -2, 2);
+  assert.equal(cubicCrit.length, 1);
+  assert.equal(cubicCrit[0].kind, "stationary");
+  assert.equal(cubicCrit[0].degenerate, true);
+  assert.ok(Math.abs(cubicCrit[0].x) < 1e-3);
+
+  const cubicInf = findInflections(cubic, -2, 2);
+  assert.equal(cubicInf.length, 1);
+  assert.ok(Math.abs(cubicInf[0].x) < 1e-3);
+  assert.equal(cubicInf[0].secondDerivativeDefined, true);
+  assert.equal(cubicInf[0].transition, "concave-to-convex");
+
+  // x^4 at 0: degenerate local min, NOT an inflection point
+  const quartic = compileRealFunction("x^4").evaluator!;
+  const qCrit = findExtrema(quartic, -2, 2);
+  assert.equal(qCrit.length, 1);
+  assert.equal(qCrit[0].kind, "min");
+  assert.equal(qCrit[0].degenerate, true);
+  assert.equal(findInflections(quartic, -2, 2).length, 0);
+
+  // sin(x) on [-4, 4] has inflections at -pi, 0, pi
+  const sinFn = compileRealFunction("sin(x)").evaluator!;
+  const sinInf = findInflections(sinFn, -4, 4);
+  assert.equal(sinInf.length, 3);
+  assert.ok(Math.abs(sinInf[0].x + Math.PI) < 1e-2);
+  assert.ok(Math.abs(sinInf[1].x) < 1e-2);
+  assert.ok(Math.abs(sinInf[2].x - Math.PI) < 1e-2);
+
+  // cbrt(x): vertical tangent & undefined f'' at 0, still continuous concavity flip
+  const cbrtFn = compileRealFunction("cbrt(x)").evaluator!;
+  const cbrtInf = findInflections(cbrtFn, -2, 2);
+  assert.equal(cbrtInf.length, 1);
+  assert.ok(Math.abs(cbrtInf[0].x) < 2e-2);
+  assert.equal(cbrtInf[0].secondDerivativeDefined, false);
+  assert.equal(cbrtInf[0].transition, "convex-to-concave");
+
+  // x * |x|: continuous with f'' jumping from -2 to +2 at 0
+  const xAbsFn = compileRealFunction("x * abs(x)").evaluator!;
+  const xAbsInf = findInflections(xAbsFn, -2, 2);
+  assert.equal(xAbsInf.length, 1);
+  assert.ok(Math.abs(xAbsInf[0].x) < 2e-2);
+  assert.equal(xAbsInf[0].secondDerivativeDefined, false);
+  assert.equal(xAbsInf[0].transition, "concave-to-convex");
+
+  // Poles and step jumps must never be reported as inflection points
+  const invFn = compileRealFunction("1 / x").evaluator!;
+  assert.equal(findInflections(invFn, -3, 3).length, 0);
+
+  const stepFn = (x: number) => (x < 0 ? -1 : x > 0 ? 1 : 0);
+  assert.equal(findInflections(stepFn, -2, 2).length, 0);
 });

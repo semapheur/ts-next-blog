@@ -220,6 +220,8 @@ export interface CriticalPoint3D {
   eig1: number;
   eig2: number;
   note: string;
+  /** Distinguishes smooth ∇f = 0 roots from defined points where ∇f is undefined or discontinuous. */
+  reason?: "stationary" | "undefined-gradient";
 }
 
 export interface DiffPoint3D {
@@ -664,7 +666,13 @@ export interface Point2D {
   y: number;
 }
 
-export type GizmoAxisHandle = "x" | "y" | "z" | "xy" | "xz" | "yz" | "free";
+export type GizmoAxisHandle =
+  "x" | "y" | "z" | "xy" | "xz" | "yz" | "u" | "v" | "free";
+
+export type GizmoConfig3D =
+  | { mode: "full" }
+  | { mode: "surfaceXY" }
+  | { mode: "parametricUV"; dirU: Vec3; dirV: Vec3 };
 
 export type SelectedHandle3D =
   | { kind: "surfaceDiffPoint"; itemId: string; pointId: string }
