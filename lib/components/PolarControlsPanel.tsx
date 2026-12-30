@@ -11,8 +11,20 @@ import PlotExpressionsSection, {
   type CompiledQuiverEntry,
   type Plot2dAddKind,
 } from "lib/components/plot/PlotExpressionsSection";
+import type { HoveredCriticalPoint } from "lib/components/plot/CriticalPointsPanel";
+import type {
+  BivariateDiffResult,
+  VectorFieldInspectResult,
+} from "lib/graphing/bivariateCalculus";
+import type {
+  BivariateIntegrationBounds,
+  BivariateIntegrationHandle,
+  BivariateIntegrationResult,
+} from "lib/graphing/bivariateIntegration";
+import type { CriticalPoint3D } from "lib/graphing/plot3dTypes";
 import type {
   AngleUnit,
+  BivariateInspectionPoint,
   DerivativeResult,
   IntegralItem,
   IntegralResult,
@@ -72,6 +84,28 @@ export interface PolarControlsPanelProps {
   supportsColormapRamps?: boolean;
   legendById?: Map<string, CodomainLegendMeta>;
   params?: ParameterStoreController;
+  inspectionResults?: Map<string, BivariateDiffResult>;
+  vectorFieldInspectionResults?: Map<string, VectorFieldInspectResult>;
+  selectedInspectionPoint?: { functionId: string; pointId: string } | null;
+  onSelectInspectionPoint?: (
+    target: { functionId: string; pointId: string } | null,
+  ) => void;
+  onAddInspectionPoint?: (functionId: string) => void;
+  onUpdateInspectionPoint?: (
+    functionId: string,
+    pointId: string,
+    patch: Partial<BivariateInspectionPoint>,
+  ) => void;
+  onRemoveInspectionPoint?: (functionId: string, pointId: string) => void;
+  criticalPoints?: Map<string, CriticalPoint3D[]>;
+  hoveredCriticalPoint?: HoveredCriticalPoint | null;
+  onHoverCriticalPoint?: (cp: HoveredCriticalPoint | null) => void;
+  integrationResults?: Map<string, BivariateIntegrationResult>;
+  selectedIntegrationHandle?: BivariateIntegrationHandle | null;
+  onSelectIntegrationHandle?: (
+    handle: BivariateIntegrationHandle | null,
+  ) => void;
+  getDefaultIntegrationBounds?: () => BivariateIntegrationBounds;
 }
 
 const EMPTY_REAL_FUNCTIONS: RealFunctionItem[] = [];
@@ -108,6 +142,20 @@ export default function PolarControlsPanel({
   supportsColormapRamps = true,
   legendById,
   params,
+  inspectionResults,
+  vectorFieldInspectionResults,
+  selectedInspectionPoint,
+  onSelectInspectionPoint,
+  onAddInspectionPoint,
+  onUpdateInspectionPoint,
+  onRemoveInspectionPoint,
+  criticalPoints,
+  hoveredCriticalPoint,
+  onHoverCriticalPoint,
+  integrationResults,
+  selectedIntegrationHandle,
+  onSelectIntegrationHandle,
+  getDefaultIntegrationBounds,
 }: PolarControlsPanelProps) {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const seenIdsRef = useRef<Set<string>>(
@@ -183,6 +231,20 @@ export default function PolarControlsPanel({
         supportsColormapRamps={supportsColormapRamps}
         legendById={legendById}
         params={params}
+        inspectionResults={inspectionResults}
+        vectorFieldInspectionResults={vectorFieldInspectionResults}
+        selectedInspectionPoint={selectedInspectionPoint}
+        onSelectInspectionPoint={onSelectInspectionPoint}
+        onAddInspectionPoint={onAddInspectionPoint}
+        onUpdateInspectionPoint={onUpdateInspectionPoint}
+        onRemoveInspectionPoint={onRemoveInspectionPoint}
+        criticalPoints={criticalPoints}
+        hoveredCriticalPoint={hoveredCriticalPoint}
+        onHoverCriticalPoint={onHoverCriticalPoint}
+        integrationResults={integrationResults}
+        selectedIntegrationHandle={selectedIntegrationHandle}
+        onSelectIntegrationHandle={onSelectIntegrationHandle}
+        getDefaultIntegrationBounds={getDefaultIntegrationBounds}
       />
 
       <PlotTangentsSection

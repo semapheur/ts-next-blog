@@ -308,6 +308,7 @@ import {
   evaluateVectorFieldInspect,
   formatDiffCompactReadout,
   formatVectorFieldCompactReadout,
+  isBivariateDiffEnabled,
   nextBivariatePointLabel,
   resolveScalarDisplayRange,
   type BivariateDiffResult,
@@ -3400,7 +3401,7 @@ export default function Gpu2dPlotApp() {
     const map = new Map<string, BivariateDiffResult>();
     if (coordSystem === "complex") return map;
     for (const item of activeVisualizations) {
-      if (item.kind !== "contour") continue;
+      if (item.kind !== "contour" || !isBivariateDiffEnabled(item)) continue;
       const pts = item.inspectionPoints;
       if (!pts || pts.length === 0) continue;
       const c = compiled.scalarMap.get(item.id);
@@ -3967,8 +3968,14 @@ export default function Gpu2dPlotApp() {
     if (is3DViewport || coordSystem === "complex") return "off";
     const parts: string[] = [];
     for (const item of activeVisualizations) {
-      if (!item.visible || item.kind !== "contour") continue;
-      if (!item.detectCriticalPoints) continue;
+      if (
+        !item.visible ||
+        item.kind !== "contour" ||
+        !isBivariateDiffEnabled(item) ||
+        !item.detectCriticalPoints
+      ) {
+        continue;
+      }
       parts.push(`${item.id}|${item.expression}`);
     }
     return parts.join(";;");
@@ -4032,8 +4039,14 @@ export default function Gpu2dPlotApp() {
     const runDetection = () => {
       const next = new Map<string, CriticalPoint3D[]>();
       for (const item of activeVisualizations) {
-        if (!item.visible || item.kind !== "contour") continue;
-        if (!item.detectCriticalPoints) continue;
+        if (
+          !item.visible ||
+          item.kind !== "contour" ||
+          !isBivariateDiffEnabled(item) ||
+          !item.detectCriticalPoints
+        ) {
+          continue;
+        }
         const c = compiled.scalarMap.get(item.id);
         if (!c?.evaluator) continue;
         const cps = detectCriticalPoints3D(
@@ -4482,7 +4495,7 @@ export default function Gpu2dPlotApp() {
           }
 
           const gf = item.gradientField;
-          if (gf?.enabled) {
+          if (isBivariateDiffEnabled(item) && gf?.enabled) {
             const { pFn, qFn } = createGradientFieldEvaluators(c.evaluator);
             const gfRampId = gf.rampId ?? "plasma";
             const gfColor = hexToRgba(gf.color ?? "#dc2626", 0.92);
@@ -6549,554 +6562,6 @@ export default function Gpu2dPlotApp() {
           }
         }
 
-        // 5e. Bivariate f(x,y) differential inspection points (marker, gradient arrow, compact readout)
-        for (const item of visualizations) {
-          if (!item.visible || item.kind !== "contour") continue;
-          const pts = item.inspectionPoints;
-          if (!pts || pts.length === 0) continue;
-          for (const pt of pts) {
-            if (!pt.visible) continue;
-            const sc = worldToScreen(pt.x, pt.y, transform);
-            if (
-              sc.x < -36 ||
-              sc.x > width + 36 ||
-              sc.y < -36 ||
-              sc.y > height + 36
-            )
-              continue;
-            const isSel =
-              selectedInspectionPoint?.functionId === item.id &&
-              selectedInspectionPoint?.pointId === pt.id;
-            const ptColor = hexToRgba(pt.color, 1);
-            const res = bivariateInspectionResults.get(`${item.id}:${pt.id}`);
-
-            if (
-              res &&
-              res.valid &&
-              res.fx !== null &&
-              res.fy !== null &&
-              res.gradNorm !== null &&
-              res.gradNorm > 1e-6
-            ) {
-              const arrow = computeInspectArrowScreen(
-                sc.x,
-                sc.y,
-                res.fx,
-                res.fy,
-                transform.scaleX,
-                transform.scaleY,
-              );
-              if (arrow) {
-                const haloCol: [number, number, number, number] =
-                  themeMode === "dark"
-                    ? [0.06, 0.06, 0.08, 0.72]
-                    : [1, 1, 1, 0.85];
-                strokes.push({
-                  x1: arrow.x1,
-                  y1: arrow.y1,
-                  x2: arrow.x2,
-                  y2: arrow.y2,
-                  halfWidth: 2.6,
-                  color: haloCol,
-                });
-                strokes.push({
-                  x1: arrow.x2,
-                  y1: arrow.y2,
-                  x2: arrow.wing1X,
-                  y2: arrow.wing1Y,
-                  halfWidth: 2.3,
-                  color: haloCol,
-                });
-                strokes.push({
-                  x1: arrow.x2,
-                  y1: arrow.y2,
-                  x2: arrow.wing2X,
-                  y2: arrow.wing2Y,
-                  halfWidth: 2.3,
-                  color: haloCol,
-                });
-                strokes.push({
-                  x1: arrow.x1,
-                  y1: arrow.y1,
-                  x2: arrow.x2,
-                  y2: arrow.y2,
-                  halfWidth: 1.5,
-                  color: ptColor,
-                });
-                strokes.push({
-                  x1: arrow.x2,
-                  y1: arrow.y2,
-                  x2: arrow.wing1X,
-                  y2: arrow.wing1Y,
-                  halfWidth: 1.35,
-                  color: ptColor,
-                });
-                strokes.push({
-                  x1: arrow.x2,
-                  y1: arrow.y2,
-                  x2: arrow.wing2X,
-                  y2: arrow.wing2Y,
-                  halfWidth: 1.35,
-                  color: ptColor,
-                });
-              }
-            }
-
-            if (isSel) {
-              markers.push({
-                cx: sc.x,
-                cy: sc.y,
-                radius: 9.2,
-                fill: [ptColor[0], ptColor[1], ptColor[2], 0.2],
-                stroke: ptColor,
-                strokeWidth: 1.8,
-              });
-            }
-            markers.push({
-              cx: sc.x,
-              cy: sc.y,
-              radius: 5.8,
-              fill: ptColor,
-              stroke: bgContrastRing,
-              strokeWidth: 2.0,
-            });
-
-            const readout = res
-              ? formatDiffCompactReadout(pt.label, res)
-              : `${pt.label}: undef`;
-            const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 165);
-            labels.push({
-              text: readout,
-              x: pos.x,
-              y: pos.y,
-              alignX: pos.alignX,
-              alignY: pos.alignY,
-              color: palette.labelText,
-              bg: palette.labelBg,
-              fontSizePx: 11,
-            });
-          }
-        }
-
-        // 5e-ii. Bivariate f(x,y) critical points overlay (matches 3D markers & hover halo)
-        for (const item of visualizations) {
-          if (
-            !item.visible ||
-            item.kind !== "contour" ||
-            !item.detectCriticalPoints
-          )
-            continue;
-          const cps = criticalPoints2d.get(item.id);
-          if (!cps || cps.length === 0) continue;
-          for (const cp of cps) {
-            const sc = worldToScreen(cp.x, cp.y, transform);
-            if (
-              sc.x < -20 ||
-              sc.x > width + 20 ||
-              sc.y < -20 ||
-              sc.y > height + 20
-            )
-              continue;
-            const isHovered =
-              hoveredCriticalPoint2d?.itemId === item.id &&
-              hoveredCriticalPoint2d?.cpId === cp.id;
-            const fill: [number, number, number, number] =
-              cp.kind === "max"
-                ? [0.06, 0.72, 0.45, 1]
-                : cp.kind === "min"
-                  ? [0.15, 0.52, 0.95, 1]
-                  : cp.kind === "saddle"
-                    ? [0.95, 0.62, 0.12, 1]
-                    : [0.6, 0.6, 0.65, 1];
-            if (isHovered) {
-              markers.push({
-                cx: sc.x,
-                cy: sc.y,
-                radius: 10.5,
-                fill: [1, 0.9, 0.25, 0.28],
-                stroke: [1, 0.88, 0.2, 0.98],
-                strokeWidth: 2.2,
-                shape: 0,
-              });
-            }
-            markers.push({
-              cx: sc.x,
-              cy: sc.y,
-              radius: isHovered ? 7.2 : 5.5,
-              fill,
-              stroke: isHovered ? [1, 0.94, 0.35, 1] : [1, 1, 1, 0.95],
-              strokeWidth: isHovered ? 2.2 : 1.5,
-              shape: cp.kind === "max" ? 2 : cp.kind === "min" ? 3 : 1,
-            });
-            if (isHovered) {
-              const suffix =
-                cp.reason === "undefined-gradient" ? " (∇f undef)" : "";
-              const lpos = clampCalloutPos(
-                sc.x,
-                sc.y,
-                width,
-                height,
-                true,
-                165,
-              );
-              labels.push({
-                text: `${cp.kind}${suffix} (${cp.x.toFixed(2)}, ${cp.y.toFixed(2)}, ${cp.z.toFixed(2)})`,
-                x: lpos.x,
-                y: lpos.y,
-                alignX: lpos.alignX,
-                alignY: lpos.alignY,
-                color: palette.labelText,
-                bg: palette.labelBg,
-                fontSizePx: 10.5,
-              });
-            }
-          }
-        }
-
-        // 5e-iii. Bivariate f(x,y) integration overlays (line, double, surface)
-        for (const ov of bivariateIntegrationOverlays) {
-          const pushRegion = (
-            reg: NonNullable<BivariateIntegrationOverlay2D["double"]>,
-            fillRgba: [number, number, number, number],
-            strokeRgba: [number, number, number, number],
-            kindPrefix: "double" | "surface",
-          ) => {
-            for (const poly of reg.fillPolygons) {
-              const tris = triangulatePolygon2D(poly);
-              for (const [a, b, c] of tris) {
-                const sa = worldToScreen(a.x, a.y, transform);
-                const sb = worldToScreen(b.x, b.y, transform);
-                const sc = worldToScreen(c.x, c.y, transform);
-                integralTriangles.push(
-                  { x: sa.x, y: sa.y, sign: 1, color: fillRgba },
-                  { x: sb.x, y: sb.y, sign: 1, color: fillRgba },
-                  { x: sc.x, y: sc.y, sign: 1, color: fillRgba },
-                );
-              }
-            }
-            const n = reg.outline.length;
-            const segTotal = reg.closed ? n : Math.max(0, n - 1);
-            for (let i = 0; i < segTotal; i++) {
-              const p0 = worldToScreen(
-                reg.outline[i].x,
-                reg.outline[i].y,
-                transform,
-              );
-              const p1 = worldToScreen(
-                reg.outline[(i + 1) % n].x,
-                reg.outline[(i + 1) % n].y,
-                transform,
-              );
-              strokes.push({
-                x1: p0.x,
-                y1: p0.y,
-                x2: p1.x,
-                y2: p1.y,
-                halfWidth: 1.35,
-                color: strokeRgba,
-              });
-            }
-            reg.vertices.forEach((v, idx) => {
-              const sp = worldToScreen(v.x, v.y, transform);
-              const h: BivariateIntegrationHandle =
-                kindPrefix === "double"
-                  ? { kind: "doublePolyVertex", itemId: ov.itemId, index: idx }
-                  : {
-                      kind: "surfacePolyVertex",
-                      itemId: ov.itemId,
-                      index: idx,
-                    };
-              const isSel = isSameBivariateIntegrationHandle(
-                selectedBivariateIntHandle,
-                h,
-              );
-              markers.push({
-                cx: sp.x,
-                cy: sp.y,
-                radius: isSel ? 7 : 5,
-                fill: [strokeRgba[0], strokeRgba[1], strokeRgba[2], 0.95],
-                stroke: [1, 1, 1, 0.96],
-                strokeWidth: isSel ? 2.2 : 1.5,
-                shape: 0,
-              });
-            });
-            for (const rc of reg.rectCorners) {
-              const sp = worldToScreen(rc.x, rc.y, transform);
-              const h: BivariateIntegrationHandle =
-                kindPrefix === "double"
-                  ? {
-                      kind: "doubleRectCorner",
-                      itemId: ov.itemId,
-                      corner: rc.corner,
-                    }
-                  : {
-                      kind: "surfaceRectCorner",
-                      itemId: ov.itemId,
-                      corner: rc.corner,
-                    };
-              const isSel = isSameBivariateIntegrationHandle(
-                selectedBivariateIntHandle,
-                h,
-              );
-              markers.push({
-                cx: sp.x,
-                cy: sp.y,
-                radius: isSel ? 6.5 : 4.5,
-                fill: [strokeRgba[0], strokeRgba[1], strokeRgba[2], 0.95],
-                stroke: [1, 1, 1, 0.96],
-                strokeWidth: isSel ? 2.0 : 1.4,
-                shape: 1,
-              });
-            }
-          };
-
-          if (ov.double) {
-            pushRegion(
-              ov.double,
-              [0.024, 0.714, 0.831, 0.16],
-              hexToRgba(BIVARIATE_INTEGRATION_COLORS.doubleStroke, 0.95),
-              "double",
-            );
-          }
-          if (ov.surface) {
-            pushRegion(
-              ov.surface,
-              [0.545, 0.361, 0.965, 0.16],
-              hexToRgba(BIVARIATE_INTEGRATION_COLORS.surfaceStroke, 0.95),
-              "surface",
-            );
-          }
-          if (ov.line) {
-            const baseCol = hexToRgba(
-              BIVARIATE_INTEGRATION_COLORS.lineBase,
-              0.45,
-            );
-            const activeCol = hexToRgba(
-              BIVARIATE_INTEGRATION_COLORS.lineActive,
-              0.98,
-            );
-            for (let i = 0; i < ov.line.basePath.length - 1; i++) {
-              const p0 = worldToScreen(
-                ov.line.basePath[i].x,
-                ov.line.basePath[i].y,
-                transform,
-              );
-              const p1 = worldToScreen(
-                ov.line.basePath[i + 1].x,
-                ov.line.basePath[i + 1].y,
-                transform,
-              );
-              strokes.push({
-                x1: p0.x,
-                y1: p0.y,
-                x2: p1.x,
-                y2: p1.y,
-                halfWidth: 1.0,
-                color: baseCol,
-              });
-            }
-            for (let i = 0; i < ov.line.activePath.length - 1; i++) {
-              const p0 = worldToScreen(
-                ov.line.activePath[i].x,
-                ov.line.activePath[i].y,
-                transform,
-              );
-              const p1 = worldToScreen(
-                ov.line.activePath[i + 1].x,
-                ov.line.activePath[i + 1].y,
-                transform,
-              );
-              strokes.push({
-                x1: p0.x,
-                y1: p0.y,
-                x2: p1.x,
-                y2: p1.y,
-                halfWidth: 2.0,
-                color: activeCol,
-              });
-            }
-            ov.line.vertices.forEach((v, idx) => {
-              const sp = worldToScreen(v.x, v.y, transform);
-              const isSel = isSameBivariateIntegrationHandle(
-                selectedBivariateIntHandle,
-                {
-                  kind: "lineVertex",
-                  itemId: ov.itemId,
-                  index: idx,
-                },
-              );
-              markers.push({
-                cx: sp.x,
-                cy: sp.y,
-                radius: isSel ? 7 : 5,
-                fill: hexToRgba(BIVARIATE_INTEGRATION_COLORS.lineBase, 0.95),
-                stroke: [1, 1, 1, 0.96],
-                strokeWidth: isSel ? 2.2 : 1.5,
-                shape: 0,
-              });
-            });
-            for (const bound of ["a", "b"] as const) {
-              const bp = bound === "a" ? ov.line.boundA : ov.line.boundB;
-              if (!bp) continue;
-              const sp = worldToScreen(bp.x, bp.y, transform);
-              const isSel = isSameBivariateIntegrationHandle(
-                selectedBivariateIntHandle,
-                {
-                  kind: "lineBound",
-                  itemId: ov.itemId,
-                  bound,
-                },
-              );
-              markers.push({
-                cx: sp.x,
-                cy: sp.y,
-                radius: isSel ? 7.5 : 6,
-                fill: hexToRgba(
-                  bound === "a"
-                    ? BIVARIATE_INTEGRATION_COLORS.boundA
-                    : BIVARIATE_INTEGRATION_COLORS.boundB,
-                  1,
-                ),
-                stroke: [1, 1, 1, 1],
-                strokeWidth: isSel ? 2.2 : 1.5,
-                shape: 1,
-              });
-              labels.push({
-                text: bound === "a" ? "A" : "B",
-                x: sp.x,
-                y: sp.y - 12,
-                alignX: "center",
-                alignY: "bottom",
-                color: palette.labelText,
-                bg: palette.labelBg,
-                fontSizePx: 10,
-              });
-            }
-          }
-        }
-
-        // 5f. 2D vector field inspection points (marker, local vector arrow, compact readout)
-        for (const item of visualizations) {
-          if (!item.visible || item.kind !== "quiver") continue;
-          const pts = item.inspectionPoints;
-          if (!pts || pts.length === 0) continue;
-          for (const pt of pts) {
-            if (!pt.visible) continue;
-            const sc = worldToScreen(pt.x, pt.y, transform);
-            if (
-              sc.x < -36 ||
-              sc.x > width + 36 ||
-              sc.y < -36 ||
-              sc.y > height + 36
-            )
-              continue;
-            const isSel =
-              selectedInspectionPoint?.functionId === item.id &&
-              selectedInspectionPoint?.pointId === pt.id;
-            const ptColor = hexToRgba(pt.color, 1);
-            const res = vectorFieldInspectionResults.get(`${item.id}:${pt.id}`);
-
-            if (res && res.valid && res.p !== null && res.q !== null) {
-              const arrow = computeInspectArrowScreen(
-                sc.x,
-                sc.y,
-                res.p,
-                res.q,
-                transform.scaleX,
-                transform.scaleY,
-              );
-              if (arrow) {
-                const haloCol: [number, number, number, number] =
-                  themeMode === "dark"
-                    ? [0.06, 0.06, 0.08, 0.72]
-                    : [1, 1, 1, 0.85];
-                strokes.push({
-                  x1: arrow.x1,
-                  y1: arrow.y1,
-                  x2: arrow.x2,
-                  y2: arrow.y2,
-                  halfWidth: 2.6,
-                  color: haloCol,
-                });
-                strokes.push({
-                  x1: arrow.x2,
-                  y1: arrow.y2,
-                  x2: arrow.wing1X,
-                  y2: arrow.wing1Y,
-                  halfWidth: 2.3,
-                  color: haloCol,
-                });
-                strokes.push({
-                  x1: arrow.x2,
-                  y1: arrow.y2,
-                  x2: arrow.wing2X,
-                  y2: arrow.wing2Y,
-                  halfWidth: 2.3,
-                  color: haloCol,
-                });
-                strokes.push({
-                  x1: arrow.x1,
-                  y1: arrow.y1,
-                  x2: arrow.x2,
-                  y2: arrow.y2,
-                  halfWidth: 1.5,
-                  color: ptColor,
-                });
-                strokes.push({
-                  x1: arrow.x2,
-                  y1: arrow.y2,
-                  x2: arrow.wing1X,
-                  y2: arrow.wing1Y,
-                  halfWidth: 1.35,
-                  color: ptColor,
-                });
-                strokes.push({
-                  x1: arrow.x2,
-                  y1: arrow.y2,
-                  x2: arrow.wing2X,
-                  y2: arrow.wing2Y,
-                  halfWidth: 1.35,
-                  color: ptColor,
-                });
-              }
-            }
-
-            if (isSel) {
-              markers.push({
-                cx: sc.x,
-                cy: sc.y,
-                radius: 9.2,
-                fill: [ptColor[0], ptColor[1], ptColor[2], 0.2],
-                stroke: ptColor,
-                strokeWidth: 1.8,
-              });
-            }
-            markers.push({
-              cx: sc.x,
-              cy: sc.y,
-              radius: 5.8,
-              fill: ptColor,
-              stroke: bgContrastRing,
-              strokeWidth: 2.0,
-            });
-
-            const readout = res
-              ? formatVectorFieldCompactReadout(pt.label, res)
-              : `${pt.label}: undef`;
-            const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 230);
-            labels.push({
-              text: readout,
-              x: pos.x,
-              y: pos.y,
-              alignX: pos.alignX,
-              alignY: pos.alignY,
-              color: palette.labelText,
-              bg: palette.labelBg,
-              fontSizePx: 11,
-            });
-          }
-        }
-
         // 5g. ODE equilibrium stability-coded shapes (label shown on hover or selection)
         for (const item of visualizations) {
           const dynSys =
@@ -7469,6 +6934,568 @@ export default function Gpu2dPlotApp() {
             color: palette.labelText,
             bg: tk.clamped ? palette.labelBg : [0, 0, 0, 0],
             fontSizePx: 11,
+          });
+        }
+      }
+
+      // 6b. Bivariate f(x,y) & vector-field overlays (shared across Cartesian and Polar)
+      // 5e. Bivariate f(x,y) inspection points (gradient arrow + compact diff readout)
+      for (const item of activeVisualizations) {
+        if (
+          !item.visible ||
+          item.kind !== "contour" ||
+          !isBivariateDiffEnabled(item)
+        ) {
+          continue;
+        }
+        const pts = item.inspectionPoints;
+        if (!pts || pts.length === 0) continue;
+        for (const pt of pts) {
+          if (!pt.visible) continue;
+          const sc = worldToScreen(pt.x, pt.y, transform);
+          if (
+            sc.x < -36 ||
+            sc.x > width + 36 ||
+            sc.y < -36 ||
+            sc.y > height + 36
+          ) {
+            continue;
+          }
+          const isSel =
+            selectedInspectionPoint?.functionId === item.id &&
+            selectedInspectionPoint?.pointId === pt.id;
+          const ptCol = hexToRgba(pt.color, 1);
+          const res = bivariateInspectionResults.get(`${item.id}:${pt.id}`);
+
+          if (
+            res &&
+            res.valid &&
+            res.fx !== null &&
+            res.fy !== null &&
+            res.gradNorm !== null &&
+            res.gradNorm > 1e-6
+          ) {
+            const arrow = computeInspectArrowScreen(
+              sc.x,
+              sc.y,
+              res.fx,
+              res.fy,
+              transform.scaleX,
+              transform.scaleY,
+            );
+            if (arrow) {
+              const haloCol: [number, number, number, number] = [
+                bgContrastRing[0],
+                bgContrastRing[1],
+                bgContrastRing[2],
+                0.88,
+              ];
+              strokes.push({
+                x1: arrow.x1,
+                y1: arrow.y1,
+                x2: arrow.x2,
+                y2: arrow.y2,
+                halfWidth: 2.3,
+                color: haloCol,
+              });
+              strokes.push({
+                x1: arrow.wing1X,
+                y1: arrow.wing1Y,
+                x2: arrow.x2,
+                y2: arrow.y2,
+                halfWidth: 2.3,
+                color: haloCol,
+              });
+              strokes.push({
+                x1: arrow.wing2X,
+                y1: arrow.wing2Y,
+                x2: arrow.x2,
+                y2: arrow.y2,
+                halfWidth: 2.3,
+                color: haloCol,
+              });
+              strokes.push({
+                x1: arrow.x1,
+                y1: arrow.y1,
+                x2: arrow.x2,
+                y2: arrow.y2,
+                halfWidth: 1.2,
+                color: ptCol,
+              });
+              strokes.push({
+                x1: arrow.wing1X,
+                y1: arrow.wing1Y,
+                x2: arrow.x2,
+                y2: arrow.y2,
+                halfWidth: 1.2,
+                color: ptCol,
+              });
+              strokes.push({
+                x1: arrow.wing2X,
+                y1: arrow.wing2Y,
+                x2: arrow.x2,
+                y2: arrow.y2,
+                halfWidth: 1.2,
+                color: ptCol,
+              });
+            }
+          }
+
+          if (isSel) {
+            markers.push({
+              cx: sc.x,
+              cy: sc.y,
+              radius: 9.5,
+              fill: [ptCol[0], ptCol[1], ptCol[2], 0.18],
+              stroke: ptCol,
+              strokeWidth: 1.6,
+              shape: 0,
+            });
+          }
+          markers.push({
+            cx: sc.x,
+            cy: sc.y,
+            radius: 5.8,
+            fill: ptCol,
+            stroke: bgContrastRing,
+            strokeWidth: 2.0,
+            shape: 0,
+          });
+          const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 175);
+          labels.push({
+            text: res ? formatDiffCompactReadout(pt.label, res) : pt.label,
+            x: pos.x,
+            y: pos.y,
+            alignX: pos.alignX,
+            alignY: pos.alignY,
+            color: palette.labelText,
+            bg: palette.labelBg,
+            fontSizePx: 10.5,
+          });
+        }
+      }
+
+      // 5e-ii. 2D scalar f(x,y) critical points (hover callout)
+      for (const item of activeVisualizations) {
+        if (
+          !item.visible ||
+          item.kind !== "contour" ||
+          !isBivariateDiffEnabled(item) ||
+          !item.detectCriticalPoints
+        ) {
+          continue;
+        }
+        const cps = criticalPoints2d.get(item.id);
+        if (!cps || cps.length === 0) continue;
+        for (const cp of cps) {
+          const sc = worldToScreen(cp.x, cp.y, transform);
+          if (
+            sc.x < -20 ||
+            sc.x > width + 20 ||
+            sc.y < -20 ||
+            sc.y > height + 20
+          ) {
+            continue;
+          }
+          const isHov =
+            hoveredCriticalPoint2d?.itemId === item.id &&
+            hoveredCriticalPoint2d?.cpId === cp.id;
+          const cpCol: [number, number, number, number] =
+            cp.kind === "max"
+              ? [0.06, 0.72, 0.45, 1]
+              : cp.kind === "min"
+                ? [0.15, 0.52, 0.95, 1]
+                : cp.kind === "saddle"
+                  ? [0.95, 0.62, 0.12, 1]
+                  : [0.6, 0.6, 0.64, 1];
+          const shape: 1 | 2 | 3 =
+            cp.kind === "max" ? 2 : cp.kind === "min" ? 3 : 1;
+          if (isHov) {
+            markers.push({
+              cx: sc.x,
+              cy: sc.y,
+              radius: 10.5,
+              fill: [1.0, 0.9, 0.25, 0.24],
+              stroke: [1.0, 0.88, 0.2, 1],
+              strokeWidth: 1.8,
+              shape: 0,
+            });
+          }
+          markers.push({
+            cx: sc.x,
+            cy: sc.y,
+            radius: isHov ? 7.2 : 5.8,
+            fill: cpCol,
+            stroke: isHov ? [1.0, 0.92, 0.35, 1] : bgContrastRing,
+            strokeWidth: 1.8,
+            shape,
+          });
+          if (isHov) {
+            const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 210);
+            const suffix =
+              cp.reason === "undefined-gradient" ? " (∇f undef)" : "";
+            labels.push({
+              text: `${cp.kind}${suffix} (${formatValue(cp.x, 2)}, ${formatValue(cp.y, 2)}, ${formatValue(cp.z, 2)})`,
+              x: pos.x,
+              y: pos.y,
+              alignX: pos.alignX,
+              alignY: pos.alignY,
+              color: palette.labelText,
+              bg: palette.labelBg,
+              fontSizePx: 11,
+            });
+          }
+        }
+      }
+
+      // 5e-iii. Bivariate f(x,y) integration overlays (line, double, surface)
+      if (bivariateIntegrationOverlays.length > 0) {
+        const pushBivPolyStrokes = (
+          pts: { x: number; y: number }[],
+          closed: boolean,
+          halfWidth: number,
+          color: [number, number, number, number],
+        ) => {
+          if (pts.length < 2) return;
+          for (let i = 1; i < pts.length; i++) {
+            const a = worldToScreen(pts[i - 1].x, pts[i - 1].y, transform);
+            const b = worldToScreen(pts[i].x, pts[i].y, transform);
+            strokes.push({
+              x1: a.x,
+              y1: a.y,
+              x2: b.x,
+              y2: b.y,
+              halfWidth,
+              color,
+            });
+          }
+          if (closed && pts.length >= 3) {
+            const a = worldToScreen(
+              pts[pts.length - 1].x,
+              pts[pts.length - 1].y,
+              transform,
+            );
+            const b = worldToScreen(pts[0].x, pts[0].y, transform);
+            strokes.push({
+              x1: a.x,
+              y1: a.y,
+              x2: b.x,
+              y2: b.y,
+              halfWidth,
+              color,
+            });
+          }
+        };
+
+        const pushBivRegion = (
+          ovItemId: string,
+          reg: NonNullable<BivariateIntegrationOverlay2D["double"]>,
+          fillCol: [number, number, number, number],
+          strokeCol: [number, number, number, number],
+          kindPrefix: "double" | "surface",
+        ) => {
+          for (const poly of reg.fillPolygons) {
+            if (poly.length < 3) continue;
+            const tris = triangulatePolygon2D(poly);
+            for (const [ta, tb, tc] of tris) {
+              const sa = worldToScreen(ta.x, ta.y, transform);
+              const sb = worldToScreen(tb.x, tb.y, transform);
+              const scPt = worldToScreen(tc.x, tc.y, transform);
+              integralTriangles.push(
+                { x: sa.x, y: sa.y, sign: 1, color: fillCol },
+                { x: sb.x, y: sb.y, sign: 1, color: fillCol },
+                { x: scPt.x, y: scPt.y, sign: 1, color: fillCol },
+              );
+            }
+          }
+          pushBivPolyStrokes(reg.outline, reg.closed, 1.1, strokeCol);
+          reg.vertices.forEach((v, idx) => {
+            const s = worldToScreen(v.x, v.y, transform);
+            const h: BivariateIntegrationHandle =
+              kindPrefix === "double"
+                ? { kind: "doublePolyVertex", itemId: ovItemId, index: idx }
+                : { kind: "surfacePolyVertex", itemId: ovItemId, index: idx };
+            const isSel = isSameBivariateIntegrationHandle(
+              selectedBivariateIntHandle,
+              h,
+            );
+            markers.push({
+              cx: s.x,
+              cy: s.y,
+              radius: isSel ? 7 : 5.2,
+              fill: strokeCol,
+              stroke: bgContrastRing,
+              strokeWidth: isSel ? 2.2 : 1.5,
+              shape: 0,
+            });
+          });
+          for (const rc of reg.rectCorners) {
+            const s = worldToScreen(rc.x, rc.y, transform);
+            const h: BivariateIntegrationHandle =
+              kindPrefix === "double"
+                ? {
+                    kind: "doubleRectCorner",
+                    itemId: ovItemId,
+                    corner: rc.corner,
+                  }
+                : {
+                    kind: "surfaceRectCorner",
+                    itemId: ovItemId,
+                    corner: rc.corner,
+                  };
+            const isSel = isSameBivariateIntegrationHandle(
+              selectedBivariateIntHandle,
+              h,
+            );
+            markers.push({
+              cx: s.x,
+              cy: s.y,
+              radius: isSel ? 5.8 : 4.2,
+              fill: strokeCol,
+              stroke: bgContrastRing,
+              strokeWidth: isSel ? 2.0 : 1.4,
+              shape: 1,
+            });
+          }
+        };
+
+        const doubleFill = hexToRgba(
+          BIVARIATE_INTEGRATION_COLORS.doubleStroke,
+          0.16,
+        );
+        const doubleStroke = hexToRgba(
+          BIVARIATE_INTEGRATION_COLORS.doubleStroke,
+          0.96,
+        );
+        const surfaceFill = hexToRgba(
+          BIVARIATE_INTEGRATION_COLORS.surfaceStroke,
+          0.16,
+        );
+        const surfaceStroke = hexToRgba(
+          BIVARIATE_INTEGRATION_COLORS.surfaceStroke,
+          0.96,
+        );
+        const lineBaseCol = hexToRgba(
+          BIVARIATE_INTEGRATION_COLORS.lineBase,
+          0.45,
+        );
+        const lineVertCol = hexToRgba(
+          BIVARIATE_INTEGRATION_COLORS.lineBase,
+          0.98,
+        );
+        const lineActiveCol = hexToRgba(
+          BIVARIATE_INTEGRATION_COLORS.lineActive,
+          0.98,
+        );
+
+        for (const ov of bivariateIntegrationOverlays) {
+          if (ov.double) {
+            pushBivRegion(
+              ov.itemId,
+              ov.double,
+              doubleFill,
+              doubleStroke,
+              "double",
+            );
+          }
+          if (ov.surface) {
+            pushBivRegion(
+              ov.itemId,
+              ov.surface,
+              surfaceFill,
+              surfaceStroke,
+              "surface",
+            );
+          }
+          if (ov.line) {
+            pushBivPolyStrokes(ov.line.basePath, false, 0.9, lineBaseCol);
+            pushBivPolyStrokes(ov.line.activePath, false, 1.6, lineActiveCol);
+            ov.line.vertices.forEach((v, idx) => {
+              const s = worldToScreen(v.x, v.y, transform);
+              const h: BivariateIntegrationHandle = {
+                kind: "lineVertex",
+                itemId: ov.itemId,
+                index: idx,
+              };
+              const isSel = isSameBivariateIntegrationHandle(
+                selectedBivariateIntHandle,
+                h,
+              );
+              markers.push({
+                cx: s.x,
+                cy: s.y,
+                radius: isSel ? 7 : 5.2,
+                fill: lineVertCol,
+                stroke: bgContrastRing,
+                strokeWidth: isSel ? 2.2 : 1.5,
+                shape: 0,
+              });
+            });
+            for (const bound of ["a", "b"] as const) {
+              const bp = bound === "a" ? ov.line.boundA : ov.line.boundB;
+              if (!bp) continue;
+              const s = worldToScreen(bp.x, bp.y, transform);
+              const h: BivariateIntegrationHandle = {
+                kind: "lineBound",
+                itemId: ov.itemId,
+                bound,
+              };
+              const isSel = isSameBivariateIntegrationHandle(
+                selectedBivariateIntHandle,
+                h,
+              );
+              const bCol = hexToRgba(
+                bound === "a"
+                  ? BIVARIATE_INTEGRATION_COLORS.boundA
+                  : BIVARIATE_INTEGRATION_COLORS.boundB,
+                1,
+              );
+              markers.push({
+                cx: s.x,
+                cy: s.y,
+                radius: isSel ? 7.2 : 5.8,
+                fill: bCol,
+                stroke: bgContrastRing,
+                strokeWidth: isSel ? 2.2 : 1.6,
+                shape: 1,
+              });
+              const pos = clampCalloutPos(s.x, s.y, width, height, true, 48);
+              labels.push({
+                text: bound === "a" ? "A" : "B",
+                x: pos.x,
+                y: pos.y,
+                alignX: pos.alignX,
+                alignY: pos.alignY,
+                color: palette.labelText,
+                bg: palette.labelBg,
+                fontSizePx: 10,
+              });
+            }
+          }
+        }
+      }
+
+      // 5f. Vector field F=(P,Q) inspection points
+      for (const item of activeVisualizations) {
+        if (!item.visible || item.kind !== "quiver") continue;
+        const pts = item.inspectionPoints;
+        if (!pts || pts.length === 0) continue;
+        for (const pt of pts) {
+          if (!pt.visible) continue;
+          const sc = worldToScreen(pt.x, pt.y, transform);
+          if (
+            sc.x < -36 ||
+            sc.x > width + 36 ||
+            sc.y < -36 ||
+            sc.y > height + 36
+          ) {
+            continue;
+          }
+          const isSel =
+            selectedInspectionPoint?.functionId === item.id &&
+            selectedInspectionPoint?.pointId === pt.id;
+          const ptCol = hexToRgba(pt.color, 1);
+          const res = vectorFieldInspectionResults.get(`${item.id}:${pt.id}`);
+
+          if (res && res.valid && res.p !== null && res.q !== null) {
+            const arrow = computeInspectArrowScreen(
+              sc.x,
+              sc.y,
+              res.p,
+              res.q,
+              transform.scaleX,
+              transform.scaleY,
+            );
+            if (arrow) {
+              const haloCol: [number, number, number, number] = [
+                bgContrastRing[0],
+                bgContrastRing[1],
+                bgContrastRing[2],
+                0.88,
+              ];
+              strokes.push({
+                x1: arrow.x1,
+                y1: arrow.y1,
+                x2: arrow.x2,
+                y2: arrow.y2,
+                halfWidth: 2.3,
+                color: haloCol,
+              });
+              strokes.push({
+                x1: arrow.wing1X,
+                y1: arrow.wing1Y,
+                x2: arrow.x2,
+                y2: arrow.y2,
+                halfWidth: 2.3,
+                color: haloCol,
+              });
+              strokes.push({
+                x1: arrow.wing2X,
+                y1: arrow.wing2Y,
+                x2: arrow.x2,
+                y2: arrow.y2,
+                halfWidth: 2.3,
+                color: haloCol,
+              });
+              strokes.push({
+                x1: arrow.x1,
+                y1: arrow.y1,
+                x2: arrow.x2,
+                y2: arrow.y2,
+                halfWidth: 1.2,
+                color: ptCol,
+              });
+              strokes.push({
+                x1: arrow.wing1X,
+                y1: arrow.wing1Y,
+                x2: arrow.x2,
+                y2: arrow.y2,
+                halfWidth: 1.2,
+                color: ptCol,
+              });
+              strokes.push({
+                x1: arrow.wing2X,
+                y1: arrow.wing2Y,
+                x2: arrow.x2,
+                y2: arrow.y2,
+                halfWidth: 1.2,
+                color: ptCol,
+              });
+            }
+          }
+
+          if (isSel) {
+            markers.push({
+              cx: sc.x,
+              cy: sc.y,
+              radius: 9.5,
+              fill: [ptCol[0], ptCol[1], ptCol[2], 0.18],
+              stroke: ptCol,
+              strokeWidth: 1.6,
+              shape: 0,
+            });
+          }
+          markers.push({
+            cx: sc.x,
+            cy: sc.y,
+            radius: 5.8,
+            fill: ptCol,
+            stroke: bgContrastRing,
+            strokeWidth: 2.0,
+            shape: 0,
+          });
+          const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 230);
+          labels.push({
+            text: res
+              ? formatVectorFieldCompactReadout(pt.label, res)
+              : pt.label,
+            x: pos.x,
+            y: pos.y,
+            alignX: pos.alignX,
+            alignY: pos.alignY,
+            color: palette.labelText,
+            bg: palette.labelBg,
+            fontSizePx: 10.5,
           });
         }
       }
@@ -10584,7 +10611,8 @@ export default function Gpu2dPlotApp() {
       for (const item of activeVisualizations) {
         if (
           !item.visible ||
-          (item.kind !== "contour" && item.kind !== "quiver")
+          (item.kind !== "contour" && item.kind !== "quiver") ||
+          (item.kind === "contour" && !isBivariateDiffEnabled(item))
         )
           continue;
         const pts = item.inspectionPoints;
@@ -12206,12 +12234,14 @@ export default function Gpu2dPlotApp() {
       } else if (!dragRef.current && criticalPoints2d.size > 0) {
         // Yield priority to bivariate inspection points if pointer is directly over one
         let overInspectPt = false;
-        for (const item of visualizations) {
+        for (const item of activeVisualizations) {
           if (
             !item.visible ||
-            (item.kind !== "contour" && item.kind !== "quiver")
-          )
+            (item.kind !== "contour" && item.kind !== "quiver") ||
+            (item.kind === "contour" && !isBivariateDiffEnabled(item))
+          ) {
             continue;
+          }
           const pts = item.inspectionPoints;
           if (!pts) continue;
           for (const pt of pts) {
@@ -12891,6 +12921,47 @@ export default function Gpu2dPlotApp() {
       return;
     }
 
+    // Short click in Inspect mode works across both Cartesian and Polar modes
+    if (mode === "inspect") {
+      const isInspectable = (
+        v: VisualizationItem | PolarVisualizationItem,
+      ): v is ContourPlotItem | QuiverFieldItem =>
+        v.kind === "contour" || v.kind === "quiver";
+      const target =
+        (selectedInspectionPoint &&
+          activeVisualizations.find(
+            (v): v is ContourPlotItem | QuiverFieldItem =>
+              isInspectable(v) &&
+              v.visible &&
+              v.id === selectedInspectionPoint.functionId,
+          )) ??
+        activeVisualizations.find(
+          (v): v is ContourPlotItem | QuiverFieldItem =>
+            isInspectable(v) && v.visible && expandedIds.has(v.id),
+        ) ??
+        activeVisualizations.find(
+          (v): v is ContourPlotItem | QuiverFieldItem =>
+            isInspectable(v) && v.visible,
+        );
+      if (!target) return;
+      const w = screenToWorld(pos.x, pos.y, transform);
+      const nx = Number(w.x.toFixed(3));
+      const ny = Number(w.y.toFixed(3));
+      if (
+        e.shiftKey &&
+        selectedInspectionPoint &&
+        selectedInspectionPoint.functionId === target.id
+      ) {
+        updateInspectionPoint(target.id, selectedInspectionPoint.pointId, {
+          x: nx,
+          y: ny,
+        });
+        return;
+      }
+      addInspectionPoint(target.id, nx, ny);
+      return;
+    }
+
     // Short click in Polar mode
     if (coordSystem === "polar") {
       if (mode === "tangent") {
@@ -13139,43 +13210,6 @@ export default function Gpu2dPlotApp() {
         });
         setPendingIntersectFnId(null);
       }
-    } else if (mode === "inspect") {
-      const isInspectable = (
-        v: VisualizationItem,
-      ): v is ContourPlotItem | QuiverFieldItem =>
-        v.kind === "contour" || v.kind === "quiver";
-      const target =
-        (selectedInspectionPoint &&
-          visualizations.find(
-            (v): v is ContourPlotItem | QuiverFieldItem =>
-              isInspectable(v) &&
-              v.visible &&
-              v.id === selectedInspectionPoint.functionId,
-          )) ??
-        visualizations.find(
-          (v): v is ContourPlotItem | QuiverFieldItem =>
-            isInspectable(v) && v.visible && expandedIds.has(v.id),
-        ) ??
-        visualizations.find(
-          (v): v is ContourPlotItem | QuiverFieldItem =>
-            isInspectable(v) && v.visible,
-        );
-      if (!target) return;
-      const w = screenToWorld(pos.x, pos.y, transform);
-      const nx = Number(w.x.toFixed(3));
-      const ny = Number(w.y.toFixed(3));
-      if (
-        e.shiftKey &&
-        selectedInspectionPoint &&
-        selectedInspectionPoint.functionId === target.id
-      ) {
-        updateInspectionPoint(target.id, selectedInspectionPoint.pointId, {
-          x: nx,
-          y: ny,
-        });
-        return;
-      }
-      addInspectionPoint(target.id, nx, ny);
     } else if (mode === "ic") {
       const isOde = (
         v: VisualizationItem,
@@ -13856,7 +13890,7 @@ export default function Gpu2dPlotApp() {
     const pointId = nextId("bpt", idCounterRef);
     const nx = Number(center.x.toFixed(3));
     const ny = Number(center.y.toFixed(3));
-    setVisualizations((prev) =>
+    const updater = (prev: VisualizationItem[]) =>
       prev.map((item) => {
         if (
           item.id !== functionId ||
@@ -13880,9 +13914,20 @@ export default function Gpu2dPlotApp() {
           color,
           visible: true,
         };
-        return { ...item, inspectionPoints: [...existing, nextPt] };
-      }),
-    );
+        return {
+          ...item,
+          ...(item.kind === "contour" ? { diffEnabled: true } : {}),
+          inspectionPoints: [...existing, nextPt],
+        };
+      });
+    if (coordSystem === "polar") {
+      setPolarVisualizations(
+        (prev) =>
+          updater(prev as VisualizationItem[]) as PolarVisualizationItem[],
+      );
+    } else {
+      setVisualizations(updater);
+    }
     setSelectedInspectionPoint({ functionId, pointId });
   };
 
@@ -13891,7 +13936,7 @@ export default function Gpu2dPlotApp() {
     pointId: string,
     patch: Partial<BivariateInspectionPoint>,
   ) => {
-    setVisualizations((prev) =>
+    const updater = (prev: VisualizationItem[]) =>
       prev.map((item) => {
         if (
           item.id !== functionId ||
@@ -13912,12 +13957,19 @@ export default function Gpu2dPlotApp() {
         const nextPts = pts.slice();
         nextPts[idx] = { ...pt, ...patch };
         return { ...item, inspectionPoints: nextPts };
-      }),
-    );
+      });
+    if (coordSystem === "polar") {
+      setPolarVisualizations(
+        (prev) =>
+          updater(prev as VisualizationItem[]) as PolarVisualizationItem[],
+      );
+    } else {
+      setVisualizations(updater);
+    }
   };
 
   const removeInspectionPoint = (functionId: string, pointId: string) => {
-    setVisualizations((prev) =>
+    const updater = (prev: VisualizationItem[]) =>
       prev.map((item) => {
         if (
           item.id !== functionId ||
@@ -13930,8 +13982,15 @@ export default function Gpu2dPlotApp() {
             (pt) => pt.id !== pointId,
           ),
         };
-      }),
-    );
+      });
+    if (coordSystem === "polar") {
+      setPolarVisualizations(
+        (prev) =>
+          updater(prev as VisualizationItem[]) as PolarVisualizationItem[],
+      );
+    } else {
+      setVisualizations(updater);
+    }
     if (
       selectedInspectionPoint?.functionId === functionId &&
       selectedInspectionPoint?.pointId === pointId
@@ -15159,6 +15218,20 @@ export default function Gpu2dPlotApp() {
                 }
                 legendById={legendById}
                 params={params}
+                inspectionResults={bivariateInspectionResults}
+                vectorFieldInspectionResults={vectorFieldInspectionResults}
+                selectedInspectionPoint={selectedInspectionPoint}
+                onSelectInspectionPoint={setSelectedInspectionPoint}
+                onAddInspectionPoint={(fnId) => addInspectionPoint(fnId)}
+                onUpdateInspectionPoint={updateInspectionPoint}
+                onRemoveInspectionPoint={removeInspectionPoint}
+                criticalPoints={criticalPoints2d}
+                hoveredCriticalPoint={hoveredCriticalPoint2d}
+                onHoverCriticalPoint={setHoveredCriticalPoint2d}
+                integrationResults={bivariateIntegrationResults}
+                selectedIntegrationHandle={selectedBivariateIntHandle}
+                onSelectIntegrationHandle={setSelectedBivariateIntHandle}
+                getDefaultIntegrationBounds={() => odeViewBounds}
               />
             </>
           ) : (
@@ -15369,6 +15442,7 @@ export default function Gpu2dPlotApp() {
                 hoveredCriticalPoint={hoveredCriticalPoint2d}
                 onHoverCriticalPoint={setHoveredCriticalPoint2d}
                 integrationResults={bivariateIntegrationResults}
+                selectedIntegrationHandle={selectedBivariateIntHandle}
                 onSelectIntegrationHandle={setSelectedBivariateIntHandle}
                 getDefaultIntegrationBounds={() => odeViewBounds}
                 odeResults={odeResults}

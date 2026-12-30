@@ -44,10 +44,14 @@ import {
   DEFAULT_VECTOR_FIELD_DIVERGENCE,
   evaluateBivariateDiff,
   evaluateVectorFieldInspect,
+  isBivariateDiffEnabled,
   nextBivariatePointLabel,
   type BivariateDiffResult,
   type VectorFieldInspectResult,
 } from "lib/graphing/bivariateCalculus";
+import { detectCriticalPoints3D } from "lib/graphing/plot3dCalculus";
+import type { CriticalPoint3D } from "lib/graphing/plot3dTypes";
+import type { HoveredCriticalPoint } from "lib/components/plot/CriticalPointsPanel";
 import {
   applyBivariateIntegrationHandleDrag,
   computeBivariateIntegrals,
@@ -282,6 +286,11 @@ export default function InteractiveSvgPlotApp() {
   } | null>(null);
   const [selectedIntegrationHandle, setSelectedIntegrationHandle] =
     useState<BivariateIntegrationHandle | null>(null);
+  const [hoveredCriticalPoint2d, setHoveredCriticalPoint2d] =
+    useState<HoveredCriticalPoint | null>(null);
+  const [criticalPoints2d, setCriticalPoints2d] = useState<
+    Map<string, CriticalPoint3D[]>
+  >(() => new Map());
   const [selectedOdeIC, setSelectedOdeIC] = useState<{
     itemId: string;
     icId: string;
@@ -428,6 +437,8 @@ export default function InteractiveSvgPlotApp() {
       drawOrder: itemOrder,
       selectedInspectionPoint,
       selectedIntegrationHandle,
+      criticalPoints2d,
+      hoveredCriticalPoint2d,
       selectedOdeIC,
       selectedEquilibrium,
       selectedPeriodicOrbit,
@@ -460,6 +471,8 @@ export default function InteractiveSvgPlotApp() {
       itemOrder,
       selectedInspectionPoint,
       selectedIntegrationHandle,
+      criticalPoints2d,
+      hoveredCriticalPoint2d,
       selectedOdeIC,
       selectedEquilibrium,
       selectedPeriodicOrbit,
@@ -517,7 +530,7 @@ export default function InteractiveSvgPlotApp() {
   const inspectionResults = useMemo(() => {
     const map = new Map<string, BivariateDiffResult>();
     for (const entry of compiled.contours) {
-      if (!entry.fn) continue;
+      if (!entry.fn || !isBivariateDiffEnabled(entry.item)) continue;
       const pts = entry.item.inspectionPoints;
       if (!pts || pts.length === 0) continue;
       for (const pt of pts) {
@@ -794,7 +807,13 @@ export default function InteractiveSvgPlotApp() {
         });
         return changed ? next : prev;
       };
-      setContourPlots(appendPt);
+      setContourPlots((prev) => {
+        const next = appendPt(prev);
+        if (next === prev) return prev;
+        return next.map((c) =>
+          c.id === functionId ? { ...c, diffEnabled: true } : c,
+        );
+      });
       setQuiverFields(appendPt);
       setSelectedInspectionPoint({ functionId, pointId });
     },
@@ -1474,6 +1493,11 @@ export default function InteractiveSvgPlotApp() {
     onSelectIntegrationHandle: (handle: BivariateIntegrationHandle | null) => {
       setSelectedIntegrationHandle(handle);
     },
+    onHoverCriticalPoint: (cp: HoveredCriticalPoint | null) => {
+      setHoveredCriticalPoint2d((prev) =>
+        prev?.itemId === cp?.itemId && prev?.cpId === cp?.cpId ? prev : cp,
+      );
+    },
     onDragIntegrationHandle: (
       handle: BivariateIntegrationHandle,
       x: number,
@@ -1520,6 +1544,8 @@ export default function InteractiveSvgPlotApp() {
         callbacksRef.current.onSelectInspectionPoint?.(target),
       onUpdateInspectionPoint: (fid, pid, x, y) =>
         callbacksRef.current.onUpdateInspectionPoint?.(fid, pid, x, y),
+      onHoverCriticalPoint: (cp) =>
+        callbacksRef.current.onHoverCriticalPoint?.(cp),
       onAddOdeIC: (itemId, x, y) =>
         callbacksRef.current.onAddOdeIC?.(itemId, x, y),
       onSelectOdeIC: (target) => callbacksRef.current.onSelectOdeIC?.(target),
@@ -1545,6 +1571,114 @@ export default function InteractiveSvgPlotApp() {
   useEffect(() => {
     controllerRef.current?.setState(sceneState);
   }, [sceneState]);
+
+  const criticalConfigKey2d = useMemo(() => {
+    const active = contourPlots.filter(
+      (c) => c.visible && isBivariateDiffEnabled(c) && c.detectCriticalPoints,
+    );
+    if (active.length === 0) return "";
+    return active.map((c) => `${c.id}:${c.expression}`).join("|");
+  }, [contourPlots]);
+
+  const criticalParamsKey2d = useMemo(
+    () => JSON.stringify(params.values),
+    [params.values],
+  );
+
+  const prevCriticalMeta2dRef = useRef<{
+    configKey: string;
+    paramsKey: string;
+    domainTick: number;
+    hasRun: boolean;
+  }>({
+    configKey: "",
+    paramsKey: "",
+    domainTick: -1,
+    hasRun: false,
+  });
+
+  useEffect(() => {
+    const prev = prevCriticalMeta2dRef.current;
+    if (!criticalConfigKey2d) {
+      if (prev.configKey !== "off" || !prev.hasRun) {
+        prevCriticalMeta2dRef.current = {
+          configKey: "off",
+          paramsKey: criticalParamsKey2d,
+          domainTick: viewTick,
+          hasRun: true,
+        };
+        setCriticalPoints2d((m) => (m.size === 0 ? m : new Map()));
+        setHoveredCriticalPoint2d(null);
+      }
+      return;
+    }
+
+    if (
+      prev.hasRun &&
+      prev.configKey === criticalConfigKey2d &&
+      prev.paramsKey === criticalParamsKey2d &&
+      prev.domainTick === viewTick
+    ) {
+      return;
+    }
+
+    const domainOnlyChange =
+      prev.hasRun &&
+      prev.configKey === criticalConfigKey2d &&
+      prev.paramsKey === criticalParamsKey2d &&
+      prev.domainTick !== viewTick;
+
+    const runDetection = () => {
+      const ctrl = controllerRef.current;
+      const bounds = ctrl
+        ? getWorldBounds(
+            ctrl.getTransform(),
+            ctrl.getViewportSize().width,
+            ctrl.getViewportSize().height,
+          )
+        : { xMin: -8, xMax: 8, yMin: -6, yMax: 6 };
+      const next = new Map<string, CriticalPoint3D[]>();
+      for (const entry of compiled.contours) {
+        if (
+          !entry.item.visible ||
+          !isBivariateDiffEnabled(entry.item) ||
+          !entry.item.detectCriticalPoints ||
+          !entry.fn
+        ) {
+          continue;
+        }
+        next.set(
+          entry.item.id,
+          detectCriticalPoints3D(
+            entry.fn,
+            bounds.xMin,
+            bounds.xMax,
+            bounds.yMin,
+            bounds.yMax,
+            18,
+          ),
+        );
+      }
+      prevCriticalMeta2dRef.current = {
+        configKey: criticalConfigKey2d,
+        paramsKey: criticalParamsKey2d,
+        domainTick: viewTick,
+        hasRun: true,
+      };
+      setCriticalPoints2d(next);
+      setHoveredCriticalPoint2d((cur) => {
+        if (!cur) return null;
+        const list = next.get(cur.itemId);
+        return list?.some((p) => p.id === cur.cpId) ? cur : null;
+      });
+    };
+
+    if (domainOnlyChange) {
+      const timer = window.setTimeout(runDetection, 180);
+      return () => window.clearTimeout(timer);
+    }
+    runDetection();
+  }, [criticalConfigKey2d, criticalParamsKey2d, viewTick, compiled.contours]);
 
   const calculusSummary = useMemo(() => {
     const ctrl = controllerRef.current;
@@ -1890,6 +2024,8 @@ export default function InteractiveSvgPlotApp() {
     });
     setItemOrder((prev) => prev.filter((itemId) => itemId !== id));
     setSelectedInspectionPoint((sel) => (sel?.functionId === id ? null : sel));
+    setSelectedIntegrationHandle((cur) => (cur?.itemId === id ? null : cur));
+    setHoveredCriticalPoint2d((cur) => (cur?.itemId === id ? null : cur));
     setSelectedOdeIC((sel) => (sel?.itemId === id ? null : sel));
     setSelectedEquilibrium((sel) => (sel?.itemId === id ? null : sel));
     setSelectedPeriodicOrbit((sel) => (sel?.itemId === id ? null : sel));
@@ -2283,7 +2419,11 @@ export default function InteractiveSvgPlotApp() {
               onAddInspectionPoint={(fnId) => addInspectionPoint(fnId)}
               onUpdateInspectionPoint={updateInspectionPoint}
               onRemoveInspectionPoint={removeInspectionPoint}
+              criticalPoints={criticalPoints2d}
+              hoveredCriticalPoint={hoveredCriticalPoint2d}
+              onHoverCriticalPoint={setHoveredCriticalPoint2d}
               integrationResults={bivariateIntegrationResults}
+              selectedIntegrationHandle={selectedIntegrationHandle}
               onSelectIntegrationHandle={setSelectedIntegrationHandle}
               getDefaultIntegrationBounds={() => {
                 const ctrl = controllerRef.current;

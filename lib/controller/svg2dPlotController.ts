@@ -51,6 +51,7 @@ import {
   evaluateVectorFieldInspect,
   formatDiffCompactReadout,
   formatVectorFieldCompactReadout,
+  isBivariateDiffEnabled,
   resolveScalarDisplayRange,
 } from "lib/graphing/bivariateCalculus";
 import {
@@ -142,6 +143,7 @@ import {
   type ThemePalette,
   type ViewTransform,
 } from "lib/graphing/types";
+import type { CriticalPoint3D } from "lib/graphing/plot3dTypes";
 import {
   downloadBlob,
   rasterizeSvgToBlob,
@@ -210,6 +212,8 @@ export interface SvgSceneState {
   drawOrder?: string[];
   selectedInspectionPoint?: { functionId: string; pointId: string } | null;
   selectedIntegrationHandle?: BivariateIntegrationHandle | null;
+  criticalPoints2d?: Map<string, CriticalPoint3D[]>;
+  hoveredCriticalPoint2d?: { itemId: string; cpId: string } | null;
   selectedOdeIC?: { itemId: string; icId: string } | null;
   selectedEquilibrium?: { itemId: string; eqIndex: number } | null;
   selectedPeriodicOrbit?: { itemId: string; orbitId: string } | null;
@@ -238,6 +242,7 @@ export interface SvgPlotCallbacks {
     x: number,
     y: number,
   ) => void;
+  onHoverCriticalPoint?: (cp: { itemId: string; cpId: string } | null) => void;
   onAddOdeIC?: (itemId: string, x: number, y: number) => void;
   onSelectOdeIC?: (target: { itemId: string; icId: string } | null) => void;
   onUpdateOdeIC?: (itemId: string, icId: string, x: number, y: number) => void;
@@ -1533,7 +1538,7 @@ export function computeSvgColormapLegends(
       }
     }
     const gf = entry.item.gradientField;
-    if (gf?.enabled) {
+    if (isBivariateDiffEnabled(entry.item) && gf?.enabled) {
       const { pFn, qFn } = createGradientFieldEvaluators(entry.fn);
       const gfRampId = gf.rampId ?? "plasma";
       if (gf.mode === "streamlines") {
@@ -2174,6 +2179,12 @@ export class Svg2dPlot {
     radius: number;
   }> = [];
   #hoveredPeriodicOrbit: { itemId: string; orbitId: string } | null = null;
+  #criticalPointTargets: Array<{
+    itemId: string;
+    cpId: string;
+    sx: number;
+    sy: number;
+  }> = [];
 
   constructor(container: HTMLDivElement, callbacks: SvgPlotCallbacks = {}) {
     this.#container = container;
@@ -3198,9 +3209,12 @@ export class Svg2dPlot {
         }
       }
 
-      // Hover cursor feedback over draggable handles and equilibrium points
+      // Hover cursor feedback over draggable handles, equilibrium points, and scalar critical points
       if (!this.#activeDrag) {
         if (this.#ctrlHeld) {
+          if (this.#state.hoveredCriticalPoint2d) {
+            this.#callbacks.onHoverCriticalPoint?.(null);
+          }
           this.#updateCursor();
         } else {
           const handle = this.#hitTestHandle(pos.x, pos.y);
@@ -3215,6 +3229,29 @@ export class Svg2dPlot {
                   (t) => Math.hypot(pos.x - t.sx, pos.y - t.sy) <= t.radius,
                 ) ?? null)
               : null;
+          let cpHit: { itemId: string; cpId: string } | null = null;
+          if (
+            !handle &&
+            !eqHit &&
+            !poHit &&
+            this.#criticalPointTargets.length > 0
+          ) {
+            let bestDist = 14;
+            for (const t of this.#criticalPointTargets) {
+              const d = Math.hypot(pos.x - t.sx, pos.y - t.sy);
+              if (d < bestDist) {
+                bestDist = d;
+                cpHit = { itemId: t.itemId, cpId: t.cpId };
+              }
+            }
+          }
+          const prevCp = this.#state.hoveredCriticalPoint2d ?? null;
+          if (
+            (prevCp?.itemId ?? null) !== (cpHit?.itemId ?? null) ||
+            (prevCp?.cpId ?? null) !== (cpHit?.cpId ?? null)
+          ) {
+            this.#callbacks.onHoverCriticalPoint?.(cpHit);
+          }
           const prevEq = this.#hoveredEquilibrium;
           const changedEq =
             (prevEq?.itemId ?? null) !== (eqHit?.itemId ?? null) ||
@@ -3239,7 +3276,7 @@ export class Svg2dPlot {
               handle.kind === "odeIC"
                 ? "move"
                 : "ew-resize";
-          } else if (eqHit || poHit) {
+          } else if (eqHit || poHit || cpHit) {
             this.#svg.style.cursor = "pointer";
           } else {
             this.#updateCursor();
@@ -3301,6 +3338,9 @@ export class Svg2dPlot {
       if (this.#activeDrag) return;
       this.#pointerScreen = null;
       this.#lastSnap = null;
+      if (this.#state?.hoveredCriticalPoint2d) {
+        this.#callbacks.onHoverCriticalPoint?.(null);
+      }
       clearGroup(this.#crosshairGroup);
       clearGroup(this.#axisScaleGroup);
     };
@@ -3437,6 +3477,7 @@ export class Svg2dPlot {
     this.#handleTargets = [];
     this.#eqTargets = [];
     this.#discretePeriodicTargets = [];
+    this.#criticalPointTargets = [];
 
     clearGroup(this.#gridGroup);
     clearGroup(this.#axisGroup);
@@ -3926,7 +3967,7 @@ export class Svg2dPlot {
       }
     }
     const gf = entry.item.gradientField;
-    if (gf?.enabled) {
+    if (isBivariateDiffEnabled(entry.item) && gf?.enabled) {
       const { pFn, qFn } = createGradientFieldEvaluators(entry.fn);
       const merged = { ...DEFAULT_BIVARIATE_GRADIENT_FIELD, ...gf };
       const synthItem: SvgQuiverFieldItem = {
@@ -5273,7 +5314,13 @@ export class Svg2dPlot {
     const sel = this.#state.selectedInspectionPoint;
 
     for (const entry of this.#compiled.contours) {
-      if (!entry.item.visible || !entry.fn) continue;
+      if (
+        !entry.item.visible ||
+        !entry.fn ||
+        !isBivariateDiffEnabled(entry.item)
+      ) {
+        continue;
+      }
       const pts = entry.item.inspectionPoints;
       if (!pts || pts.length === 0) continue;
 
@@ -6119,50 +6166,131 @@ export class Svg2dPlot {
           }
         }
       }
-      return;
+    } else {
+      const fnMap = new Map(this.#compiled.polar.map((e) => [e.item.id, e]));
+      for (const ex of this.#state.polarExtrema) {
+        if (!ex.enabled) continue;
+        const entry = fnMap.get(ex.functionId);
+        if (!entry?.fn || !entry.item.visible) continue;
+        const t0 = toRadians(entry.item.thetaMin, this.#state.angleUnit);
+        const t1 = toRadians(entry.item.thetaMax, this.#state.angleUnit);
+        const pts = findPolarExtrema(entry.fn, t0, t1, this.#state.angleUnit);
+        for (const pt of pts) {
+          const s = worldToScreen(pt.x, pt.y, this.#transform);
+          if (
+            s.x < -12 ||
+            s.x > this.#width + 12 ||
+            s.y < -12 ||
+            s.y > this.#height + 12
+          ) {
+            continue;
+          }
+          const color = pt.kind === "max" ? "#d97706" : "#059669";
+          drawMarkerShape(
+            this.#criticalGroup,
+            pt.kind === "max" ? "up" : "down",
+            s.x,
+            s.y,
+            6.5,
+            color,
+            "#ffffff",
+            1.6,
+          );
+          if (ex.showCoords) {
+            drawCallout(
+              this.#criticalGroup,
+              `${pt.kind === "max" ? "▲" : "▼"} r=${formatValue(pt.r, 2)} θ=${formatAngle(pt.theta, this.#state.angleUnit)}`,
+              s.x,
+              s.y - 10,
+              "center",
+              "bottom",
+              labelColor,
+              labelBg,
+              10,
+              color,
+            );
+          }
+        }
+      }
     }
 
-    const fnMap = new Map(this.#compiled.polar.map((e) => [e.item.id, e]));
-    for (const ex of this.#state.polarExtrema) {
-      if (!ex.enabled) continue;
-      const entry = fnMap.get(ex.functionId);
-      if (!entry?.fn || !entry.item.visible) continue;
-      const t0 = toRadians(entry.item.thetaMin, this.#state.angleUnit);
-      const t1 = toRadians(entry.item.thetaMax, this.#state.angleUnit);
-      const pts = findPolarExtrema(entry.fn, t0, t1, this.#state.angleUnit);
-      for (const pt of pts) {
-        const s = worldToScreen(pt.x, pt.y, this.#transform);
+    // 2D scalar f(x,y) critical points (shared across Cartesian and Polar)
+    const ringStroke2d = rgbaCss(this.#palette.background);
+    const hovCp = this.#state.hoveredCriticalPoint2d ?? null;
+    for (const entry of this.#compiled.contours) {
+      if (
+        !entry.item.visible ||
+        !isBivariateDiffEnabled(entry.item) ||
+        !entry.item.detectCriticalPoints
+      ) {
+        continue;
+      }
+      const cps = this.#state.criticalPoints2d?.get(entry.item.id);
+      if (!cps || cps.length === 0) continue;
+      for (const cp of cps) {
+        const s = worldToScreen(cp.x, cp.y, this.#transform);
         if (
-          s.x < -12 ||
-          s.x > this.#width + 12 ||
-          s.y < -12 ||
-          s.y > this.#height + 12
+          s.x < -20 ||
+          s.x > this.#width + 20 ||
+          s.y < -20 ||
+          s.y > this.#height + 20
         ) {
           continue;
         }
-        const color = pt.kind === "max" ? "#d97706" : "#059669";
+        this.#criticalPointTargets.push({
+          itemId: entry.item.id,
+          cpId: cp.id,
+          sx: s.x,
+          sy: s.y,
+        });
+        const isHov = hovCp?.itemId === entry.item.id && hovCp?.cpId === cp.id;
+        const fill =
+          cp.kind === "max"
+            ? "#10b973"
+            : cp.kind === "min"
+              ? "#2685f2"
+              : cp.kind === "saddle"
+                ? "#f29e1f"
+                : "#9999a3";
+        const shape =
+          cp.kind === "max" ? "up" : cp.kind === "min" ? "down" : "diamond";
+        if (isHov) {
+          addChildElement(this.#criticalGroup, "circle", {
+            cx: s.x.toFixed(2),
+            cy: s.y.toFixed(2),
+            r: "10.5",
+            fill: "#ffe640",
+            "fill-opacity": "0.24",
+            stroke: "#ffe033",
+            "stroke-width": "1.8",
+          });
+        }
         drawMarkerShape(
           this.#criticalGroup,
-          pt.kind === "max" ? "up" : "down",
+          shape,
           s.x,
           s.y,
-          6.5,
-          color,
-          "#ffffff",
-          1.6,
+          isHov ? 7.2 : 5.8,
+          fill,
+          isHov ? "#ffeb59" : ringStroke2d,
+          1.8,
         );
-        if (ex.showCoords) {
+        if (isHov) {
+          const ly = s.y < 32 ? s.y + 14 : s.y - 14;
+          const lx = Math.max(82, Math.min(this.#width - 82, s.x));
+          const suffix =
+            cp.reason === "undefined-gradient" ? " (∇f undef)" : "";
           drawCallout(
             this.#criticalGroup,
-            `${pt.kind === "max" ? "▲" : "▼"} r=${formatValue(pt.r, 2)} θ=${formatAngle(pt.theta, this.#state.angleUnit)}`,
-            s.x,
-            s.y - 10,
+            `${cp.kind}${suffix} (${formatValue(cp.x, 2)}, ${formatValue(cp.y, 2)}, ${formatValue(cp.z, 2)})`,
+            lx,
+            ly,
             "center",
-            "bottom",
+            ly < s.y ? "bottom" : "top",
             labelColor,
             labelBg,
-            10,
-            color,
+            10.5,
+            fill,
           );
         }
       }

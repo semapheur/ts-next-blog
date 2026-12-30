@@ -21,16 +21,22 @@ import {
   DEFAULT_VECTOR_FIELD_CURL,
   DEFAULT_VECTOR_FIELD_DIVERGENCE,
   formatDiffNum,
+  isBivariateDiffEnabled,
   type BivariateDiffResult,
   type VectorFieldInspectResult,
 } from "lib/graphing/bivariateCalculus";
-import ScalarInspectionInfo, {
-  fromBivariateDiffResult,
-} from "./ScalarInspectionInfo";
-import CriticalPointsPanel, {
-  type HoveredCriticalPoint,
-} from "./CriticalPointsPanel";
+import { fromBivariateDiffResult } from "./ScalarInspectionInfo";
+import type { HoveredCriticalPoint } from "./CriticalPointsPanel";
 import type { CriticalPoint3D } from "lib/graphing/plot3dTypes";
+import type {
+  BivariateIntegrationBounds,
+  BivariateIntegrationHandle,
+  BivariateIntegrationResult,
+} from "lib/graphing/bivariateIntegration";
+import {
+  ScalarDifferentiationPanel,
+  ScalarIntegrationPanel,
+} from "./ScalarCalculusPanels";
 import {
   DEFAULT_DYNAMIC_SYSTEM_SETTINGS,
   DEFAULT_ODE_SOLVER_SCALAR,
@@ -246,6 +252,12 @@ interface PlotExpressionsSectionProps {
     patch: Partial<HigherOrderOdeInitialCondition>,
   ) => void;
   onRemoveHigherOrderOdeIC?: (itemId: string, icId: string) => void;
+  integrationResults?: Map<string, BivariateIntegrationResult>;
+  selectedIntegrationHandle?: BivariateIntegrationHandle | null;
+  onSelectIntegrationHandle?: (
+    handle: BivariateIntegrationHandle | null,
+  ) => void;
+  getDefaultIntegrationBounds?: () => BivariateIntegrationBounds;
 }
 
 export interface RealFunctionCalculusProps {
@@ -1984,6 +1996,10 @@ function BivariateFunctionRow({
   criticalPoints,
   hoveredCriticalPoint,
   onHoverCriticalPoint,
+  integrationResult,
+  selectedIntegrationHandle,
+  onSelectIntegrationHandle,
+  defaultIntegrationBounds,
 }: {
   item: Extract<Plot2dExprItem, { kind: "contour" }>;
   compiled?: CompiledExprEntry;
@@ -2006,6 +2022,12 @@ function BivariateFunctionRow({
   criticalPoints?: Map<string, CriticalPoint3D[]>;
   hoveredCriticalPoint?: HoveredCriticalPoint | null;
   onHoverCriticalPoint?: (cp: HoveredCriticalPoint | null) => void;
+  integrationResult?: BivariateIntegrationResult;
+  selectedIntegrationHandle?: BivariateIntegrationHandle | null;
+  onSelectIntegrationHandle?: (
+    handle: BivariateIntegrationHandle | null,
+  ) => void;
+  defaultIntegrationBounds?: BivariateIntegrationBounds;
 }) {
   const showContours = item.showContours !== false;
   const showHeatmap = supportsHeatmap && Boolean(item.showHeatmap);
@@ -2181,196 +2203,154 @@ function BivariateFunctionRow({
             )}
           </div>
 
-          {/* Gradient Field Overlay */}
-          <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
-            <CheckboxControl
-              label="Gradient field ∇f(x,y)"
-              checked={gf.enabled}
-              onChange={(enabled) =>
-                actions.onUpdate({ gradientField: { ...gf, enabled } })
+          {/* Unified Differentiation Panel */}
+          <ScalarDifferentiationPanel
+            itemId={item.id}
+            enabled={isBivariateDiffEnabled(item)}
+            onToggleEnabled={(next) => {
+              if (
+                next &&
+                !gf.enabled &&
+                !item.detectCriticalPoints &&
+                inspectionPoints.length === 0
+              ) {
+                actions.onUpdate({
+                  diffEnabled: true,
+                  detectCriticalPoints: true,
+                });
+              } else {
+                actions.onUpdate({ diffEnabled: next });
               }
-            />
-            {gf.enabled && (
-              <div className="pl-2 border-l border-text/12 dark:border-white/12">
-                <VectorFieldControls
-                  name={`∇${item.name}`}
-                  mode={gf.mode}
-                  density={gf.density}
-                  scale={gf.scale}
-                  normalize={gf.normalize}
-                  headSize={gf.headSize}
-                  colorByMagnitude={gf.colorByMagnitude}
-                  rampId={gf.rampId}
-                  color={gf.color}
-                  showUniformColorPicker={true}
-                  streamDensity={gf.streamDensity}
-                  streamMaxLength={gf.streamMaxLength}
-                  streamStepSize={gf.streamStepSize}
-                  streamDirection={gf.streamDirection}
-                  streamShowArrows={gf.streamShowArrows}
-                  streamArrowSize={gf.streamArrowSize}
-                  streamArrowSpacing={gf.streamArrowSpacing}
-                  streamLineWidth={gf.streamLineWidth}
-                  streamColorByMagnitude={gf.streamColorByMagnitude}
-                  supportsColormapRamps={supportsColormapRamps}
-                  onChange={(patch) =>
-                    actions.onUpdate({ gradientField: { ...gf, ...patch } })
-                  }
-                />
-              </div>
-            )}
-          </div>
+            }}
+            gradientFieldEnabled={gf.enabled}
+            onToggleGradientField={(enabled) =>
+              actions.onUpdate({
+                ...(enabled ? { diffEnabled: true } : {}),
+                gradientField: { ...gf, enabled },
+              })
+            }
+            gradientFieldControls={
+              <VectorFieldControls
+                name={`∇${item.name}`}
+                mode={gf.mode}
+                density={gf.density}
+                scale={gf.scale}
+                normalize={gf.normalize}
+                headSize={gf.headSize}
+                colorByMagnitude={gf.colorByMagnitude}
+                rampId={gf.rampId}
+                color={gf.color}
+                showUniformColorPicker={true}
+                streamDensity={gf.streamDensity}
+                streamMaxLength={gf.streamMaxLength}
+                streamStepSize={gf.streamStepSize}
+                streamDirection={gf.streamDirection}
+                streamShowArrows={gf.streamShowArrows}
+                streamArrowSize={gf.streamArrowSize}
+                streamArrowSpacing={gf.streamArrowSpacing}
+                streamLineWidth={gf.streamLineWidth}
+                streamColorByMagnitude={gf.streamColorByMagnitude}
+                supportsColormapRamps={supportsColormapRamps}
+                onChange={(patch) =>
+                  actions.onUpdate({
+                    diffEnabled: true,
+                    gradientField: { ...gf, ...patch },
+                  })
+                }
+              />
+            }
+            detectCriticalPoints={Boolean(item.detectCriticalPoints)}
+            onToggleCriticalPoints={(detectCriticalPoints) =>
+              actions.onUpdate({
+                ...(detectCriticalPoints ? { diffEnabled: true } : {}),
+                detectCriticalPoints,
+              })
+            }
+            criticalPoints={criticalPoints?.get(item.id) ?? []}
+            hoveredCriticalPoint={hoveredCriticalPoint}
+            onHoverCriticalPoint={onHoverCriticalPoint}
+            inspectionPoints={inspectionPoints.map((pt) => {
+              const isSel =
+                selectedInspectionPoint?.functionId === item.id &&
+                selectedInspectionPoint?.pointId === pt.id;
+              const res = inspectionResults?.get(`${item.id}:${pt.id}`);
+              return {
+                id: pt.id,
+                label: pt.label,
+                x: pt.x,
+                y: pt.y,
+                color: pt.color,
+                visible: pt.visible,
+                selected: isSel,
+                info: res ? fromBivariateDiffResult(res) : null,
+              };
+            })}
+            onAddInspectionPoint={
+              onAddInspectionPoint
+                ? () => onAddInspectionPoint(item.id)
+                : undefined
+            }
+            onSelectInspectionPoint={(pointId, currentlySelected) =>
+              onSelectInspectionPoint?.(
+                currentlySelected ? null : { functionId: item.id, pointId },
+              )
+            }
+            onChangeInspectionCoords={(pointId, patch) =>
+              onUpdateInspectionPoint?.(item.id, pointId, patch)
+            }
+            onChangeInspectionColor={(pointId, color) =>
+              onUpdateInspectionPoint?.(item.id, pointId, { color })
+            }
+            onToggleInspectionVisible={(pointId, visible) =>
+              onUpdateInspectionPoint?.(item.id, pointId, { visible })
+            }
+            onRemoveInspectionPoint={(pointId) =>
+              onRemoveInspectionPoint?.(item.id, pointId)
+            }
+            collapseUnselectedInspectionPoints={true}
+            emptyInspectionHint="Use Inspect mode on the canvas or + Add point to evaluate f, ∇f, Hessian, and ∇²f."
+          />
 
-          {/* Critical Points Analysis */}
-          <div className="flex flex-col gap-1 pt-1.5 border-t border-text/10 dark:border-white/10">
-            <CriticalPointsPanel
-              itemId={item.id}
-              enabled={Boolean(item.detectCriticalPoints)}
-              onToggleEnabled={(detectCriticalPoints) =>
-                actions.onUpdate({ detectCriticalPoints })
-              }
-              points={criticalPoints?.get(item.id) ?? []}
-              hoveredCriticalPoint={hoveredCriticalPoint}
-              onHoverCriticalPoint={onHoverCriticalPoint}
-            />
-          </div>
-
-          {/* Differential Calculus Inspection */}
-          <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] uppercase tracking-wider text-text/55">
-                Inspection points ({inspectionPoints.length})
-              </span>
-              {onAddInspectionPoint && (
-                <button
-                  type="button"
-                  onClick={() => onAddInspectionPoint(item.id)}
-                  className="rounded-sm border border-text/20 dark:border-white/20 px-1.5 py-0.5 text-[10.5px] font-medium text-text/85 hover:bg-text/5 dark:hover:bg-white/10 cursor-pointer"
-                >
-                  + Add point
-                </button>
-              )}
-            </div>
-
-            {inspectionPoints.length === 0 ? (
-              <p className="text-[10.5px] text-text/55 leading-snug">
-                Use Inspect mode on the canvas or + Add point to evaluate f, ∇f,
-                Hessian, and ∇²f.
-              </p>
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                {inspectionPoints.map((pt) => {
-                  const isSel =
-                    selectedInspectionPoint?.functionId === item.id &&
-                    selectedInspectionPoint?.pointId === pt.id;
-                  const res = inspectionResults?.get(`${item.id}:${pt.id}`);
-
-                  return (
-                    <div
-                      key={pt.id}
-                      className={`rounded-sm border px-2 py-1.5 transition-colors ${
-                        isSel
-                          ? "border-secondary/60 bg-secondary/4 dark:border-indigo-400/50 dark:bg-indigo-500/10"
-                          : "border-text/12 dark:border-white/12"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <PlotColorSwatch
-                            color={pt.color}
-                            label={`Color for ${pt.label}`}
-                            onChange={(color) =>
-                              onUpdateInspectionPoint?.(item.id, pt.id, {
-                                color,
-                              })
-                            }
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onSelectInspectionPoint?.(
-                                isSel
-                                  ? null
-                                  : { functionId: item.id, pointId: pt.id },
-                              )
-                            }
-                            className="flex min-w-0 items-center gap-1.5 text-left cursor-pointer"
-                          >
-                            <span className="text-[11.5px] font-semibold text-text/90">
-                              {pt.label}
-                            </span>
-                            <span className="truncate font-mono text-[10px] tabular-nums text-text/55">
-                              ({pt.x.toFixed(2)}, {pt.y.toFixed(2)})
-                            </span>
-                          </button>
-                        </div>
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          <PlotExpandButton
-                            expanded={isSel}
-                            onToggle={() =>
-                              onSelectInspectionPoint?.(
-                                isSel
-                                  ? null
-                                  : { functionId: item.id, pointId: pt.id },
-                              )
-                            }
-                          />
-                          <PlotVisibilityButton
-                            visible={pt.visible}
-                            label={`Toggle ${pt.label} visibility`}
-                            onToggle={() =>
-                              onUpdateInspectionPoint?.(item.id, pt.id, {
-                                visible: !pt.visible,
-                              })
-                            }
-                          />
-                          <PlotRemoveButton
-                            onClick={() =>
-                              onRemoveInspectionPoint?.(item.id, pt.id)
-                            }
-                            label={`Remove ${pt.label}`}
-                          />
-                        </div>
-                      </div>
-
-                      {isSel && (
-                        <div className="mt-2 pt-2 border-t border-text/10 dark:border-white/10 flex flex-col gap-2">
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <PlotNumField
-                              label="x"
-                              value={Number(pt.x.toFixed(4))}
-                              step={0.1}
-                              onChange={(x) =>
-                                onUpdateInspectionPoint?.(item.id, pt.id, { x })
-                              }
-                            />
-                            <PlotNumField
-                              label="y"
-                              value={Number(pt.y.toFixed(4))}
-                              step={0.1}
-                              onChange={(y) =>
-                                onUpdateInspectionPoint?.(item.id, pt.id, { y })
-                              }
-                            />
-                          </div>
-
-                          {res ? (
-                            <ScalarInspectionInfo
-                              data={fromBivariateDiffResult(res)}
-                            />
-                          ) : (
-                            <p className="text-[10.5px] text-amber-700 dark:text-amber-300">
-                              Undefined at this point
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          {/* Unified Integration Panel (Line, Double, Surface) */}
+          <ScalarIntegrationPanel
+            integration={item.integration}
+            defaultBounds={defaultIntegrationBounds}
+            lineResult={integrationResult?.line}
+            doubleResult={integrationResult?.double}
+            surfaceResult={integrationResult?.surface}
+            onChange={(integration) => actions.onUpdate({ integration })}
+            selectedLineVertexIndex={
+              selectedIntegrationHandle?.kind === "lineVertex" &&
+              selectedIntegrationHandle.itemId === item.id
+                ? selectedIntegrationHandle.index
+                : null
+            }
+            selectedDoubleVertexIndex={
+              selectedIntegrationHandle?.kind === "doublePolyVertex" &&
+              selectedIntegrationHandle.itemId === item.id
+                ? selectedIntegrationHandle.index
+                : null
+            }
+            selectedSurfaceVertexIndex={
+              selectedIntegrationHandle?.kind === "surfacePolyVertex" &&
+              selectedIntegrationHandle.itemId === item.id
+                ? selectedIntegrationHandle.index
+                : null
+            }
+            onSelectVertex={(kind, index) =>
+              onSelectIntegrationHandle?.({
+                kind:
+                  kind === "line"
+                    ? "lineVertex"
+                    : kind === "double"
+                      ? "doublePolyVertex"
+                      : "surfacePolyVertex",
+                itemId: item.id,
+                index,
+              })
+            }
+            show3dSurfaceOptions={false}
+          />
         </div>
       )}
     </ExpressionRowShell>
@@ -4067,6 +4047,10 @@ export default function PlotExpressionsSection({
   onAddHigherOrderOdeIC,
   onUpdateHigherOrderOdeIC,
   onRemoveHigherOrderOdeIC,
+  integrationResults,
+  selectedIntegrationHandle,
+  onSelectIntegrationHandle,
+  getDefaultIntegrationBounds,
 }: PlotExpressionsSectionProps) {
   const [inputMode, setInputMode] = useState<ExprInputMode>("canvas");
   const angleStep = angleUnit === "deg" ? 15 : 0.25;
@@ -4222,6 +4206,10 @@ export default function PlotExpressionsSection({
                 criticalPoints={criticalPoints}
                 hoveredCriticalPoint={hoveredCriticalPoint}
                 onHoverCriticalPoint={onHoverCriticalPoint}
+                integrationResult={integrationResults?.get(item.id)}
+                selectedIntegrationHandle={selectedIntegrationHandle}
+                onSelectIntegrationHandle={onSelectIntegrationHandle}
+                defaultIntegrationBounds={getDefaultIntegrationBounds?.()}
               />
             );
           case "quiver":

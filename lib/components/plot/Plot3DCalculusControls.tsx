@@ -1,33 +1,39 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import type {
+  Bounds3D,
+  CriticalPoint3D,
+  CurveDiffPointResult3D,
+  CurveIntegralsResult3D,
+  DiffPointResult3D,
+  ExplicitSurface3DItem,
+  IntegralResult3D,
+  ParametricCurve3DItem,
+  ParametricSurface3DItem,
+  Plot3DItem,
+  SelectedHandle3D,
+  VectorField3DItem,
+  VectorFieldDiffPointResult3D,
+  VectorVolumeQuantity,
+  VolumeDomainMode,
+} from "../../graphing/plot3dTypes";
 import {
   CALC_POINT_COLORS_3D,
   ensureItemCalculusDefaults3D,
-  type Bounds3D,
-  type CriticalPoint3D,
-  type CurveDiffPointResult3D,
-  type CurveIntegralsResult3D,
-  type DiffPointResult3D,
-  type ExplicitSurface3DItem,
-  type IntegralResult3D,
-  type ParametricCurve3DItem,
-  type ParametricSurface3DItem,
-  type PlanarDomainMode,
-  type Plot3DItem,
-  type Point2D,
-  type QuadratureTolerancePreset,
-  type SelectedHandle3D,
-  type VectorField3DItem,
-  type VectorFieldDiffPointResult3D,
-  type VectorVolumeQuantity,
-  type VolumeDomainMode,
 } from "../../graphing/plot3dTypes";
 import { PlotNumField, PlotSegmented } from "./PlotUiPrimitives";
-import ScalarInspectionInfo, {
-  fromSurfaceDiffPointResult,
-} from "./ScalarInspectionInfo";
-import CriticalPointsPanel from "./CriticalPointsPanel";
+import {
+  ScalarCheckRow as CheckRow,
+  ScalarDifferentiationPanel,
+  ScalarIntegralReadout as IntegralReadout,
+  ScalarIntegrationPanel,
+  ScalarRangeRow as RangeRow,
+  ScalarRawExprRow as RawExprRow,
+  ScalarSubAccordion as SubAccordion,
+  ScalarToleranceSelect as ToleranceSelect,
+} from "./ScalarCalculusPanels";
+import { fromSurfaceDiffPointResult } from "./ScalarInspectionInfo";
 
 export interface PerItemCalculusResults3D {
   diffPoints: Map<string, DiffPointResult3D>;
@@ -45,206 +51,6 @@ export interface PerItemCalculusResults3D {
   vfVolumeInt: Map<string, IntegralResult3D>;
   vfDivMaxAbs: Map<string, number>;
   vfCurlMax: Map<string, number>;
-}
-
-function SubAccordion({
-  title,
-  summary,
-  enabled,
-  onToggleEnabled,
-  children,
-  defaultOpen = false,
-}: {
-  title: string;
-  summary?: string;
-  enabled: boolean;
-  onToggleEnabled: (next: boolean) => void;
-  children: ReactNode;
-  defaultOpen?: boolean;
-}) {
-  const [open, setOpen] = useState(defaultOpen || enabled);
-  return (
-    <div className="border-t border-text/10 dark:border-white/10 pt-1.5">
-      <div className="flex items-center justify-between gap-1.5">
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          className="flex min-w-0 items-center gap-1 text-[11px] font-medium text-text/85 hover:text-text cursor-pointer"
-        >
-          <span className="inline-block w-3 text-left text-[9px] text-text/50">
-            {open ? "▾" : "▸"}
-          </span>
-          <span className="truncate">{title}</span>
-          {summary && (
-            <span className="text-[10px] font-mono text-text/50 whitespace-nowrap">
-              · {summary}
-            </span>
-          )}
-        </button>
-        <input
-          type="checkbox"
-          aria-label={`Enable ${title}`}
-          checked={enabled}
-          onChange={(e) => {
-            onToggleEnabled(e.target.checked);
-            if (e.target.checked) setOpen(true);
-          }}
-          className="h-3.5 w-3.5 accent-secondary cursor-pointer shrink-0"
-        />
-      </div>
-      {open && (
-        <div className="mt-1.5 flex flex-col gap-2 pl-2">{children}</div>
-      )}
-    </div>
-  );
-}
-
-function CheckRow({
-  label,
-  checked,
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (next: boolean) => void;
-}) {
-  return (
-    <label className="flex items-center gap-1.5 text-[11px] text-text/80 cursor-pointer select-none">
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="h-3 w-3 accent-secondary cursor-pointer shrink-0"
-      />
-      <span className="truncate">{label}</span>
-    </label>
-  );
-}
-
-function RangeRow({
-  label,
-  value,
-  min,
-  max,
-  step,
-  format,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  format?: (v: number) => string;
-  onChange: (v: number) => void;
-}) {
-  const fmt = format ?? ((v: number) => v.toFixed(2));
-  return (
-    <label className="flex flex-col gap-0.5 text-[10.5px] text-text/75">
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate">{label}</span>
-        <span className="font-mono tabular-nums text-text/85">
-          {fmt(value)}
-        </span>
-      </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="w-full h-1 accent-secondary cursor-pointer"
-      />
-    </label>
-  );
-}
-
-function ToleranceSelect({
-  value,
-  onChange,
-}: {
-  value: QuadratureTolerancePreset;
-  onChange: (v: QuadratureTolerancePreset) => void;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-2">
-      <span className="text-[10.5px] text-text/60">Accuracy</span>
-      <PlotSegmented<QuadratureTolerancePreset>
-        ariaLabel="Numerical integration accuracy"
-        value={value}
-        onChange={onChange}
-        size="xs"
-        fullWidth={false}
-        options={[
-          { value: "fast", label: "Fast" },
-          { value: "balanced", label: "Bal." },
-          { value: "high", label: "High" },
-        ]}
-      />
-    </div>
-  );
-}
-
-function IntegralReadout({
-  label,
-  result,
-}: {
-  label: string;
-  result?: IntegralResult3D;
-}) {
-  if (!result) return null;
-  if (!result.valid || result.value === null) {
-    return (
-      <div className="text-[10.5px] text-amber-700 dark:text-amber-300 font-mono">
-        {label}: {result.warning ?? "Undefined"}
-      </div>
-    );
-  }
-  return (
-    <div className="flex flex-col gap-0.5 border-t border-text/10 dark:border-white/10 pt-1">
-      <div className="flex items-baseline justify-between gap-2 text-[11px] font-mono tabular-nums">
-        <span className="text-text/65">{label}</span>
-        <span className="text-text font-medium">
-          {result.value.toFixed(5)}
-          {result.errorEstimate !== null && (
-            <span className="ml-1 text-[10px] text-text/50">
-              ±{result.errorEstimate.toExponential(1)}
-            </span>
-          )}
-        </span>
-      </div>
-      {result.warning && (
-        <p className="text-[10px] text-amber-700 dark:text-amber-300">
-          {result.warning}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function RawExprRow({
-  label,
-  value,
-  onChange,
-}: {
-  label: string;
-  value: string;
-  onChange: (next: string) => void;
-}) {
-  return (
-    <label className="flex items-center gap-1.5 text-[10.5px]">
-      <span className="shrink-0 font-mono text-text/60 min-w-[2.2rem]">
-        {label}
-      </span>
-      <input
-        type="text"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-full min-w-0 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 font-mono text-[11px] text-text focus:outline-none focus:border-secondary"
-      />
-    </label>
-  );
 }
 
 function isHandleSelected(
@@ -267,72 +73,6 @@ function isHandleSelected(
   if ("corner" in selected && "corner" in target)
     return selected.corner === target.corner;
   return false;
-}
-
-function PolygonVerticesEditor({
-  vertices,
-  onChange,
-  onSelectIndex,
-  labels = ["x", "y"],
-}: {
-  vertices: Point2D[];
-  onChange: (next: Point2D[]) => void;
-  onSelectIndex?: (index: number) => void;
-  labels?: [string, string];
-}) {
-  return (
-    <div className="flex flex-col gap-1">
-      {vertices.map((v, idx) => (
-        <div
-          key={idx}
-          className="grid grid-cols-[auto_1fr_1fr_auto] gap-1 items-end"
-        >
-          <button
-            type="button"
-            onClick={() => onSelectIndex?.(idx)}
-            title={`Select vertex ${idx + 1} gizmo`}
-            className="pb-1 text-[10px] font-mono text-secondary dark:text-indigo-300 hover:underline cursor-pointer"
-          >
-            V{idx + 1}
-          </button>
-          <PlotNumField
-            label={labels[0]}
-            value={v.x}
-            step={0.2}
-            onChange={(x) =>
-              onChange(vertices.map((p, i) => (i === idx ? { ...p, x } : p)))
-            }
-          />
-          <PlotNumField
-            label={labels[1]}
-            value={v.y}
-            step={0.2}
-            onChange={(y) =>
-              onChange(vertices.map((p, i) => (i === idx ? { ...p, y } : p)))
-            }
-          />
-          <button
-            type="button"
-            disabled={vertices.length <= 2}
-            onClick={() => onChange(vertices.filter((_, i) => i !== idx))}
-            className="pb-1 text-xs text-text/45 hover:text-red-500 disabled:opacity-30 cursor-pointer"
-          >
-            ×
-          </button>
-        </div>
-      ))}
-      <button
-        type="button"
-        onClick={() => {
-          const last = vertices[vertices.length - 1] ?? { x: 0, y: 0 };
-          onChange([...vertices, { x: last.x + 0.5, y: last.y + 0.5 }]);
-        }}
-        className="self-start text-[10.5px] font-medium text-secondary dark:text-indigo-300 hover:underline cursor-pointer"
-      >
-        + Add vertex
-      </button>
-    </div>
-  );
 }
 
 // ============================================================================
@@ -366,27 +106,28 @@ export function SurfaceCalculusSections3D({
   const updateInt = (patch: Partial<typeof integ>) =>
     onUpdateItem(item.id, { integration: { ...integ, ...patch } });
 
+  const patchPoint = (
+    pointId: string,
+    patch: Partial<(typeof diff.points)[number]>,
+  ) =>
+    updateDiff({
+      points: diff.points.map((p) =>
+        p.id === pointId ? { ...p, ...patch } : p,
+      ),
+    });
+
   return (
     <div className="flex flex-col gap-1.5 pt-1">
-      <SubAccordion
-        title="Differentiation"
-        summary={
-          diff.enabled
-            ? `${diff.points.length} pt${diff.points.length === 1 ? "" : "s"}`
-            : "Off"
-        }
+      <ScalarDifferentiationPanel
+        itemId={item.id}
         enabled={diff.enabled}
         onToggleEnabled={(enabled) => updateDiff({ enabled })}
-      >
-        <CheckRow
-          label="Gradient field"
-          checked={diff.gradientField.enabled}
-          onChange={(enabled) =>
-            updateDiff({ gradientField: { ...diff.gradientField, enabled } })
-          }
-        />
-        {diff.gradientField.enabled && (
-          <div className="grid grid-cols-2 gap-2 pl-2 border-l border-text/10 dark:border-white/10">
+        gradientFieldEnabled={diff.gradientField.enabled}
+        onToggleGradientField={(enabled) =>
+          updateDiff({ gradientField: { ...diff.gradientField, enabled } })
+        }
+        gradientFieldControls={
+          <div className="grid grid-cols-2 gap-2">
             <RangeRow
               label="Density"
               value={diff.gradientField.density}
@@ -414,734 +155,134 @@ export function SurfaceCalculusSections3D({
               }
             />
           </div>
-        )}
-
-        <CriticalPointsPanel
-          itemId={item.id}
-          enabled={diff.detectCriticalPoints}
-          onToggleEnabled={(detectCriticalPoints) =>
-            updateDiff({ detectCriticalPoints })
-          }
-          points={cps}
-          hoveredCriticalPoint={hoveredCriticalPoint}
-          onHoverCriticalPoint={onHoverCriticalPoint}
-        />
-
-        <div className="flex items-center justify-between pt-1 border-t border-text/10 dark:border-white/10">
-          <span className="text-[10.5px] text-text/60">Inspection points</span>
-          <button
-            type="button"
-            onClick={() => {
-              const idx = diff.points.length + 1;
-              const id = `${item.id}-dp-${Date.now()}`;
-              const color =
-                CALC_POINT_COLORS_3D[(idx - 1) % CALC_POINT_COLORS_3D.length];
-              updateDiff({
-                enabled: true,
-                points: [
-                  ...diff.points,
-                  {
-                    id,
-                    label: `P${idx}`,
-                    color,
-                    visible: true,
-                    surfaceId: item.id,
-                    u: 0.5 * (item.uMin + item.uMax),
-                    v: 0.5 * (item.vMin + item.vMax),
-                    showTangentPlane: true,
-                    showNormal: true,
-                    showGradient: true,
-                    showDirectional: true,
-                    dirAngleDeg: 0,
-                    planeSize: 0.9,
-                    vectorScale: 1.0,
-                  },
-                ],
-              });
-              onSelectHandle({
-                kind: "surfaceDiffPoint",
-                itemId: item.id,
-                pointId: id,
-              });
-            }}
-            className="text-[10.5px] font-medium text-secondary dark:text-indigo-300 hover:underline cursor-pointer"
-          >
-            + Add point
-          </button>
-        </div>
-
-        {diff.points.map((pt) => {
+        }
+        detectCriticalPoints={diff.detectCriticalPoints}
+        onToggleCriticalPoints={(detectCriticalPoints) =>
+          updateDiff({ detectCriticalPoints })
+        }
+        criticalPoints={cps}
+        hoveredCriticalPoint={hoveredCriticalPoint}
+        onHoverCriticalPoint={onHoverCriticalPoint}
+        selectedBadgeLabel="gizmo"
+        inspectionPoints={diff.points.map((pt) => {
           const isSel = isHandleSelected(selectedHandle, {
             kind: "surfaceDiffPoint",
             itemId: item.id,
             pointId: pt.id,
           });
           const res = results.diffPoints.get(`${item.id}:${pt.id}`);
-          const patchPt = (patch: Partial<typeof pt>) =>
-            updateDiff({
-              points: diff.points.map((p) =>
-                p.id === pt.id ? { ...p, ...patch } : p,
-              ),
-            });
-          return (
-            <div
-              key={pt.id}
-              className={`flex flex-col gap-1.5 rounded-sm border p-1.5 ${
-                isSel
-                  ? "border-secondary/60 bg-secondary/5"
-                  : "border-text/10 dark:border-white/10"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onSelectHandle({
-                      kind: "surfaceDiffPoint",
-                      itemId: item.id,
-                      pointId: pt.id,
-                    })
-                  }
-                  className="flex items-center gap-1.5 text-[11px] font-medium text-text cursor-pointer"
-                >
-                  <span
-                    className="inline-block h-2 w-2 rounded-full"
-                    style={{ backgroundColor: pt.color }}
-                  />
-                  <span>{pt.label}</span>
-                  {isSel && (
-                    <span className="text-[9.5px] font-mono text-secondary dark:text-indigo-300">
-                      gizmo
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateDiff({
-                      points: diff.points.filter((p) => p.id !== pt.id),
-                    })
-                  }
-                  className="text-xs text-text/45 hover:text-red-500 cursor-pointer"
-                >
-                  ×
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <PlotNumField
-                  label="x"
-                  value={pt.u}
-                  step={0.1}
-                  onChange={(u) => patchPt({ u })}
-                />
-                <PlotNumField
-                  label="y"
-                  value={pt.v}
-                  step={0.1}
-                  onChange={(v) => patchPt({ v })}
-                />
-              </div>
-              <RangeRow
-                label="Direction angle"
-                value={pt.dirAngleDeg}
-                min={0}
-                max={360}
-                step={5}
-                format={(v) => `${Math.round(v)}°`}
-                onChange={(dirAngleDeg) => patchPt({ dirAngleDeg })}
-              />
-              <div className="grid grid-cols-2 gap-1">
-                <CheckRow
-                  label="Gradient"
-                  checked={pt.showGradient}
-                  onChange={(showGradient) => patchPt({ showGradient })}
-                />
-                <CheckRow
-                  label="Directional"
-                  checked={pt.showDirectional}
-                  onChange={(showDirectional) => patchPt({ showDirectional })}
-                />
-                <CheckRow
-                  label="Tangent plane"
-                  checked={pt.showTangentPlane}
-                  onChange={(showTangentPlane) => patchPt({ showTangentPlane })}
-                />
-                <CheckRow
-                  label="Normal"
-                  checked={pt.showNormal}
-                  onChange={(showNormal) => patchPt({ showNormal })}
-                />
-              </div>
-              {res &&
-                (!res.valid || res.gradient2d ? (
-                  <ScalarInspectionInfo
-                    data={fromSurfaceDiffPointResult(res, pt.dirAngleDeg)}
-                  />
-                ) : (
-                  <div className="font-mono tabular-nums text-[10px] text-text/75 flex flex-col gap-0.5 pt-0.5 border-t border-text/10 dark:border-white/10">
-                    {res.directionalDerivative !== null && (
-                      <div>Dᵤf = {res.directionalDerivative.toFixed(4)}</div>
-                    )}
-                  </div>
-                ))}
-            </div>
-          );
+          const info =
+            res && (!res.valid || res.gradient2d)
+              ? fromSurfaceDiffPointResult(res, pt.dirAngleDeg)
+              : null;
+          return {
+            id: pt.id,
+            label: pt.label,
+            x: pt.u,
+            y: pt.v,
+            color: pt.color,
+            selected: isSel,
+            info,
+            directionalFallback: res?.directionalDerivative ?? null,
+            directional: {
+              dirAngleDeg: pt.dirAngleDeg,
+              showGradient: pt.showGradient,
+              showDirectional: pt.showDirectional,
+              showTangentPlane: pt.showTangentPlane,
+              showNormal: pt.showNormal,
+              onChange: (patch) => patchPoint(pt.id, patch),
+            },
+          };
         })}
-      </SubAccordion>
-
-      <SubAccordion
-        title="Integration"
-        summary={
-          integ.lineIntegral.enabled ||
-          integ.doubleIntegral.enabled ||
-          integ.surfaceIntegral.enabled
-            ? "On"
-            : "Off"
+        onAddInspectionPoint={() => {
+          const idx = diff.points.length + 1;
+          const id = `${item.id}-dp-${Date.now()}`;
+          const color =
+            CALC_POINT_COLORS_3D[(idx - 1) % CALC_POINT_COLORS_3D.length];
+          updateDiff({
+            enabled: true,
+            points: [
+              ...diff.points,
+              {
+                id,
+                label: `P${idx}`,
+                color,
+                visible: true,
+                surfaceId: item.id,
+                u: 0.5 * (item.uMin + item.uMax),
+                v: 0.5 * (item.vMin + item.vMax),
+                showTangentPlane: true,
+                showNormal: true,
+                showGradient: true,
+                showDirectional: true,
+                dirAngleDeg: 0,
+                planeSize: 0.9,
+                vectorScale: 1.0,
+              },
+            ],
+          });
+          onSelectHandle({
+            kind: "surfaceDiffPoint",
+            itemId: item.id,
+            pointId: id,
+          });
+        }}
+        onSelectInspectionPoint={(pointId, currentlySelected) =>
+          onSelectHandle(
+            currentlySelected
+              ? null
+              : { kind: "surfaceDiffPoint", itemId: item.id, pointId },
+          )
         }
-        enabled={
-          integ.lineIntegral.enabled ||
-          integ.doubleIntegral.enabled ||
-          integ.surfaceIntegral.enabled
-        }
-        onToggleEnabled={(on) =>
-          updateInt({
-            doubleIntegral: { ...integ.doubleIntegral, enabled: on },
+        onChangeInspectionCoords={(pointId, patch) =>
+          patchPoint(pointId, {
+            ...(patch.x !== undefined ? { u: patch.x } : {}),
+            ...(patch.y !== undefined ? { v: patch.y } : {}),
           })
         }
-      >
-        {/* Line Integral */}
-        <div className="flex flex-col gap-1.5">
-          <CheckRow
-            label="Line integral ∫ f ds"
-            checked={integ.lineIntegral.enabled}
-            onChange={(enabled) =>
-              updateInt({ lineIntegral: { ...integ.lineIntegral, enabled } })
-            }
-          />
-          {integ.lineIntegral.enabled && (
-            <div className="flex flex-col gap-1.5 pl-2 border-l border-text/10 dark:border-white/10">
-              <PlotSegmented<"polyline" | "parametric">
-                ariaLabel="Surface line integral path mode"
-                value={integ.lineIntegral.mode}
-                onChange={(mode) =>
-                  updateInt({ lineIntegral: { ...integ.lineIntegral, mode } })
-                }
-                size="xs"
-                options={[
-                  { value: "polyline", label: "Polyline" },
-                  { value: "parametric", label: "Parametric" },
-                ]}
-              />
-              <RawExprRow
-                label="f="
-                value={integ.lineIntegral.integrandExpr}
-                onChange={(integrandExpr) =>
-                  updateInt({
-                    lineIntegral: { ...integ.lineIntegral, integrandExpr },
-                  })
-                }
-              />
-              {integ.lineIntegral.mode === "polyline" ? (
-                <PolygonVerticesEditor
-                  vertices={integ.lineIntegral.vertices}
-                  onChange={(vertices) =>
-                    updateInt({
-                      lineIntegral: { ...integ.lineIntegral, vertices },
-                    })
-                  }
-                  onSelectIndex={(index) =>
-                    onSelectHandle({
-                      kind: "surfaceLineVertex",
-                      itemId: item.id,
-                      index,
-                    })
-                  }
-                />
-              ) : (
-                <div className="flex flex-col gap-1">
-                  <RawExprRow
-                    label="x(t)"
-                    value={integ.lineIntegral.xExpr}
-                    onChange={(xExpr) =>
-                      updateInt({
-                        lineIntegral: { ...integ.lineIntegral, xExpr },
-                      })
-                    }
-                  />
-                  <RawExprRow
-                    label="y(t)"
-                    value={integ.lineIntegral.yExpr}
-                    onChange={(yExpr) =>
-                      updateInt({
-                        lineIntegral: { ...integ.lineIntegral, yExpr },
-                      })
-                    }
-                  />
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <PlotNumField
-                      label="t min"
-                      value={integ.lineIntegral.tMin}
-                      step={0.5}
-                      onChange={(tMin) =>
-                        updateInt({
-                          lineIntegral: { ...integ.lineIntegral, tMin },
-                        })
-                      }
-                    />
-                    <PlotNumField
-                      label="t max"
-                      value={integ.lineIntegral.tMax}
-                      step={0.5}
-                      onChange={(tMax) =>
-                        updateInt({
-                          lineIntegral: { ...integ.lineIntegral, tMax },
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-              )}
-              <div className="grid grid-cols-2 gap-2">
-                <RangeRow
-                  label="Start A"
-                  value={integ.lineIntegral.boundA}
-                  min={0}
-                  max={1}
-                  step={0.02}
-                  onChange={(boundA) =>
-                    updateInt({
-                      lineIntegral: { ...integ.lineIntegral, boundA },
-                    })
-                  }
-                />
-                <RangeRow
-                  label="End B"
-                  value={integ.lineIntegral.boundB}
-                  min={0}
-                  max={1}
-                  step={0.02}
-                  onChange={(boundB) =>
-                    updateInt({
-                      lineIntegral: { ...integ.lineIntegral, boundB },
-                    })
-                  }
-                />
-              </div>
-              <div className="flex gap-3">
-                <CheckRow
-                  label="XY path"
-                  checked={integ.lineIntegral.showPath}
-                  onChange={(showPath) =>
-                    updateInt({
-                      lineIntegral: { ...integ.lineIntegral, showPath },
-                    })
-                  }
-                />
-                <CheckRow
-                  label="Projection"
-                  checked={integ.lineIntegral.showProjection}
-                  onChange={(showProjection) =>
-                    updateInt({
-                      lineIntegral: { ...integ.lineIntegral, showProjection },
-                    })
-                  }
-                />
-              </div>
-              <ToleranceSelect
-                value={integ.lineIntegral.tolerance}
-                onChange={(tolerance) =>
-                  updateInt({
-                    lineIntegral: { ...integ.lineIntegral, tolerance },
-                  })
-                }
-              />
-              <IntegralReadout
-                label="∫ f ds ≈"
-                result={results.surfaceLineInt.get(item.id)}
-              />
-            </div>
-          )}
-        </div>
+        onRemoveInspectionPoint={(pointId) =>
+          updateDiff({ points: diff.points.filter((p) => p.id !== pointId) })
+        }
+      />
 
-        {/* Double Integral */}
-        <div className="flex flex-col gap-1.5 border-t border-text/10 dark:border-white/10 pt-1.5">
-          <CheckRow
-            label="Double integral ∬ f dA"
-            checked={integ.doubleIntegral.enabled}
-            onChange={(enabled) =>
-              updateInt({
-                doubleIntegral: { ...integ.doubleIntegral, enabled },
-              })
-            }
-          />
-          {integ.doubleIntegral.enabled && (
-            <div className="flex flex-col gap-1.5 pl-2 border-l border-text/10 dark:border-white/10">
-              <RawExprRow
-                label="f="
-                value={integ.doubleIntegral.integrandExpr}
-                onChange={(integrandExpr) =>
-                  updateInt({
-                    doubleIntegral: { ...integ.doubleIntegral, integrandExpr },
-                  })
-                }
-              />
-              <PlotSegmented<PlanarDomainMode>
-                ariaLabel="Double integral domain mode"
-                value={integ.doubleIntegral.domainMode}
-                onChange={(domainMode) =>
-                  updateInt({
-                    doubleIntegral: { ...integ.doubleIntegral, domainMode },
-                  })
-                }
-                size="xs"
-                options={[
-                  { value: "rectangle", label: "Rect" },
-                  { value: "polygon", label: "Polygon" },
-                  { value: "parametric", label: "Param." },
-                ]}
-              />
-              {integ.doubleIntegral.domainMode === "rectangle" && (
-                <div className="grid grid-cols-2 gap-1.5">
-                  <PlotNumField
-                    label="x min"
-                    value={integ.doubleIntegral.xMin}
-                    step={0.25}
-                    onChange={(xMin) =>
-                      updateInt({
-                        doubleIntegral: { ...integ.doubleIntegral, xMin },
-                      })
-                    }
-                  />
-                  <PlotNumField
-                    label="x max"
-                    value={integ.doubleIntegral.xMax}
-                    step={0.25}
-                    onChange={(xMax) =>
-                      updateInt({
-                        doubleIntegral: { ...integ.doubleIntegral, xMax },
-                      })
-                    }
-                  />
-                  <PlotNumField
-                    label="y min"
-                    value={integ.doubleIntegral.yMin}
-                    step={0.25}
-                    onChange={(yMin) =>
-                      updateInt({
-                        doubleIntegral: { ...integ.doubleIntegral, yMin },
-                      })
-                    }
-                  />
-                  <PlotNumField
-                    label="y max"
-                    value={integ.doubleIntegral.yMax}
-                    step={0.25}
-                    onChange={(yMax) =>
-                      updateInt({
-                        doubleIntegral: { ...integ.doubleIntegral, yMax },
-                      })
-                    }
-                  />
-                </div>
-              )}
-              {integ.doubleIntegral.domainMode === "polygon" && (
-                <PolygonVerticesEditor
-                  vertices={integ.doubleIntegral.polygon}
-                  onChange={(polygon) =>
-                    updateInt({
-                      doubleIntegral: { ...integ.doubleIntegral, polygon },
-                    })
-                  }
-                  onSelectIndex={(index) =>
-                    onSelectHandle({
-                      kind: "surfaceDoublePolyVertex",
-                      itemId: item.id,
-                      index,
-                    })
-                  }
-                />
-              )}
-              {integ.doubleIntegral.domainMode === "parametric" && (
-                <div className="flex flex-col gap-1">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <PlotNumField
-                      label="u min"
-                      value={integ.doubleIntegral.paramUMin}
-                      step={0.25}
-                      onChange={(paramUMin) =>
-                        updateInt({
-                          doubleIntegral: {
-                            ...integ.doubleIntegral,
-                            paramUMin,
-                          },
-                        })
-                      }
-                    />
-                    <PlotNumField
-                      label="u max"
-                      value={integ.doubleIntegral.paramUMax}
-                      step={0.25}
-                      onChange={(paramUMax) =>
-                        updateInt({
-                          doubleIntegral: {
-                            ...integ.doubleIntegral,
-                            paramUMax,
-                          },
-                        })
-                      }
-                    />
-                  </div>
-                  <RawExprRow
-                    label="y₁(u)"
-                    value={integ.doubleIntegral.paramYMinExpr}
-                    onChange={(paramYMinExpr) =>
-                      updateInt({
-                        doubleIntegral: {
-                          ...integ.doubleIntegral,
-                          paramYMinExpr,
-                        },
-                      })
-                    }
-                  />
-                  <RawExprRow
-                    label="y₂(u)"
-                    value={integ.doubleIntegral.paramYMaxExpr}
-                    onChange={(paramYMaxExpr) =>
-                      updateInt({
-                        doubleIntegral: {
-                          ...integ.doubleIntegral,
-                          paramYMaxExpr,
-                        },
-                      })
-                    }
-                  />
-                </div>
-              )}
-              <div className="flex gap-3">
-                <CheckRow
-                  label="Domain"
-                  checked={integ.doubleIntegral.showDomain}
-                  onChange={(showDomain) =>
-                    updateInt({
-                      doubleIntegral: { ...integ.doubleIntegral, showDomain },
-                    })
-                  }
-                />
-                <CheckRow
-                  label="Surface region"
-                  checked={integ.doubleIntegral.showVolumeUnderSurface}
-                  onChange={(showVolumeUnderSurface) =>
-                    updateInt({
-                      doubleIntegral: {
-                        ...integ.doubleIntegral,
-                        showVolumeUnderSurface,
-                      },
-                    })
-                  }
-                />
-              </div>
-              <ToleranceSelect
-                value={integ.doubleIntegral.tolerance}
-                onChange={(tolerance) =>
-                  updateInt({
-                    doubleIntegral: { ...integ.doubleIntegral, tolerance },
-                  })
-                }
-              />
-              <IntegralReadout
-                label="∬ f dA ≈"
-                result={results.surfaceDoubleInt.get(item.id)}
-              />
-            </div>
-          )}
-        </div>
-
-        {/* Scalar Surface Integral */}
-        <div className="flex flex-col gap-1.5 border-t border-text/10 dark:border-white/10 pt-1.5">
-          <CheckRow
-            label="Surface integral ∬ f dS"
-            checked={integ.surfaceIntegral.enabled}
-            onChange={(enabled) =>
-              updateInt({
-                surfaceIntegral: { ...integ.surfaceIntegral, enabled },
-              })
-            }
-          />
-          {integ.surfaceIntegral.enabled && (
-            <div className="flex flex-col gap-1.5 pl-2 border-l border-text/10 dark:border-white/10">
-              <RawExprRow
-                label="f="
-                value={integ.surfaceIntegral.integrandExpr}
-                onChange={(integrandExpr) =>
-                  updateInt({
-                    surfaceIntegral: {
-                      ...integ.surfaceIntegral,
-                      integrandExpr,
-                    },
-                  })
-                }
-              />
-              <PlotSegmented<PlanarDomainMode>
-                ariaLabel="Surface integral domain mode"
-                value={integ.surfaceIntegral.domainMode}
-                onChange={(domainMode) =>
-                  updateInt({
-                    surfaceIntegral: { ...integ.surfaceIntegral, domainMode },
-                  })
-                }
-                size="xs"
-                options={[
-                  { value: "rectangle", label: "Rect" },
-                  { value: "polygon", label: "Polygon" },
-                  { value: "parametric", label: "Param." },
-                ]}
-              />
-              {integ.surfaceIntegral.domainMode === "rectangle" && (
-                <div className="grid grid-cols-2 gap-1.5">
-                  <PlotNumField
-                    label="u min"
-                    value={integ.surfaceIntegral.uMin}
-                    step={0.25}
-                    onChange={(uMin) =>
-                      updateInt({
-                        surfaceIntegral: { ...integ.surfaceIntegral, uMin },
-                      })
-                    }
-                  />
-                  <PlotNumField
-                    label="u max"
-                    value={integ.surfaceIntegral.uMax}
-                    step={0.25}
-                    onChange={(uMax) =>
-                      updateInt({
-                        surfaceIntegral: { ...integ.surfaceIntegral, uMax },
-                      })
-                    }
-                  />
-                  <PlotNumField
-                    label="v min"
-                    value={integ.surfaceIntegral.vMin}
-                    step={0.25}
-                    onChange={(vMin) =>
-                      updateInt({
-                        surfaceIntegral: { ...integ.surfaceIntegral, vMin },
-                      })
-                    }
-                  />
-                  <PlotNumField
-                    label="v max"
-                    value={integ.surfaceIntegral.vMax}
-                    step={0.25}
-                    onChange={(vMax) =>
-                      updateInt({
-                        surfaceIntegral: { ...integ.surfaceIntegral, vMax },
-                      })
-                    }
-                  />
-                </div>
-              )}
-              {integ.surfaceIntegral.domainMode === "polygon" && (
-                <PolygonVerticesEditor
-                  vertices={integ.surfaceIntegral.polygon}
-                  labels={["u", "v"]}
-                  onChange={(polygon) =>
-                    updateInt({
-                      surfaceIntegral: { ...integ.surfaceIntegral, polygon },
-                    })
-                  }
-                  onSelectIndex={(index) =>
-                    onSelectHandle({
-                      kind: "surfaceScalarPolyVertex",
-                      itemId: item.id,
-                      index,
-                    })
-                  }
-                />
-              )}
-              {integ.surfaceIntegral.domainMode === "parametric" && (
-                <div className="flex flex-col gap-1">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <PlotNumField
-                      label="u min"
-                      value={integ.surfaceIntegral.paramUMin}
-                      step={0.25}
-                      onChange={(paramUMin) =>
-                        updateInt({
-                          surfaceIntegral: {
-                            ...integ.surfaceIntegral,
-                            paramUMin,
-                          },
-                        })
-                      }
-                    />
-                    <PlotNumField
-                      label="u max"
-                      value={integ.surfaceIntegral.paramUMax}
-                      step={0.25}
-                      onChange={(paramUMax) =>
-                        updateInt({
-                          surfaceIntegral: {
-                            ...integ.surfaceIntegral,
-                            paramUMax,
-                          },
-                        })
-                      }
-                    />
-                  </div>
-                  <RawExprRow
-                    label="v₁(u)"
-                    value={integ.surfaceIntegral.paramVMinExpr}
-                    onChange={(paramVMinExpr) =>
-                      updateInt({
-                        surfaceIntegral: {
-                          ...integ.surfaceIntegral,
-                          paramVMinExpr,
-                        },
-                      })
-                    }
-                  />
-                  <RawExprRow
-                    label="v₂(u)"
-                    value={integ.surfaceIntegral.paramVMaxExpr}
-                    onChange={(paramVMaxExpr) =>
-                      updateInt({
-                        surfaceIntegral: {
-                          ...integ.surfaceIntegral,
-                          paramVMaxExpr,
-                        },
-                      })
-                    }
-                  />
-                </div>
-              )}
-              <CheckRow
-                label="Highlight region"
-                checked={integ.surfaceIntegral.showRegionOverlay}
-                onChange={(showRegionOverlay) =>
-                  updateInt({
-                    surfaceIntegral: {
-                      ...integ.surfaceIntegral,
-                      showRegionOverlay,
-                    },
-                  })
-                }
-              />
-              <ToleranceSelect
-                value={integ.surfaceIntegral.tolerance}
-                onChange={(tolerance) =>
-                  updateInt({
-                    surfaceIntegral: { ...integ.surfaceIntegral, tolerance },
-                  })
-                }
-              />
-              <IntegralReadout
-                label="∬ f dS ≈"
-                result={results.surfaceScalarInt.get(item.id)}
-              />
-            </div>
-          )}
-        </div>
-      </SubAccordion>
+      <ScalarIntegrationPanel
+        integration={integ}
+        lineResult={results.surfaceLineInt.get(item.id)}
+        doubleResult={results.surfaceDoubleInt.get(item.id)}
+        surfaceResult={results.surfaceScalarInt.get(item.id)}
+        onChange={(nextIntegration) => updateInt(nextIntegration)}
+        selectedLineVertexIndex={
+          selectedHandle?.kind === "surfaceLineVertex" &&
+          selectedHandle.itemId === item.id
+            ? selectedHandle.index
+            : null
+        }
+        selectedDoubleVertexIndex={
+          selectedHandle?.kind === "surfaceDoublePolyVertex" &&
+          selectedHandle.itemId === item.id
+            ? selectedHandle.index
+            : null
+        }
+        selectedSurfaceVertexIndex={
+          selectedHandle?.kind === "surfaceScalarPolyVertex" &&
+          selectedHandle.itemId === item.id
+            ? selectedHandle.index
+            : null
+        }
+        onSelectVertex={(kind, index) =>
+          onSelectHandle({
+            kind:
+              kind === "line"
+                ? "surfaceLineVertex"
+                : kind === "double"
+                  ? "surfaceDoublePolyVertex"
+                  : "surfaceScalarPolyVertex",
+            itemId: item.id,
+            index,
+          })
+        }
+        show3dSurfaceOptions={true}
+      />
     </div>
   );
 }

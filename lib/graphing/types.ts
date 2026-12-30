@@ -1,4 +1,5 @@
 import type { ComplexDomainScenePayload } from "./complexTypes";
+import type { ExplicitSurfaceIntegrationConfig3D } from "./plot3dTypes";
 import type { RampId } from "./ramp";
 export type { RampId };
 
@@ -198,12 +199,16 @@ export interface ContourPlotItem {
   showHeatmap?: boolean;
   heatmapColormap?: HeatmapColormap;
   heatmapOpacity?: number;
+  /** Master toggle for differentiation overlays (gradient field, critical points, inspection points). */
+  diffEnabled?: boolean;
   /** Optional per-function gradient field overlay (quiver or RK4 streamlines). */
   gradientField?: BivariateGradientFieldConfig;
   /** Optional dynamic critical-point detection over the visible xy-domain. */
   detectCriticalPoints?: boolean;
   /** Per-function differential calculus inspection points. */
   inspectionPoints?: BivariateInspectionPoint[];
+  /** Optional per-function integration tools (line, double, and surface integrals). */
+  integration?: ExplicitSurfaceIntegrationConfig3D;
   visible: boolean;
 }
 

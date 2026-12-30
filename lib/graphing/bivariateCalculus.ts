@@ -109,6 +109,25 @@ export const DEFAULT_VECTOR_FIELD_CURL: VectorFieldCurlConfig = {
   symmetricRange: true,
 };
 
+/**
+ * Resolves whether differentiation overlays (gradient field, critical points,
+ * inspection points) are enabled for a 2D scalar function f(x, y).
+ * Preserves backward compatibility when `diffEnabled` is omitted.
+ */
+export function isBivariateDiffEnabled(item: {
+  diffEnabled?: boolean;
+  gradientField?: { enabled: boolean };
+  detectCriticalPoints?: boolean;
+  inspectionPoints?: unknown[];
+}): boolean {
+  if (item.diffEnabled !== undefined) return item.diffEnabled;
+  return Boolean(
+    item.gradientField?.enabled ||
+    item.detectCriticalPoints ||
+    (item.inspectionPoints?.length ?? 0) > 0,
+  );
+}
+
 function makeSubscript(num: number): string {
   const digits: Record<string, string> = {
     "0": "₀",

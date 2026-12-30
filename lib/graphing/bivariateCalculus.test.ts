@@ -387,3 +387,45 @@ describe("formatVectorFieldCompactReadout", () => {
     assert.equal(formatVectorFieldCompactReadout("P₃", invalid), "P₃: undef");
   });
 });
+
+describe("isBivariateDiffEnabled", () => {
+  it("honors explicit diffEnabled flag when present", async () => {
+    const { isBivariateDiffEnabled } = await import("./bivariateCalculus");
+    assert.equal(
+      isBivariateDiffEnabled({
+        diffEnabled: false,
+        detectCriticalPoints: true,
+        gradientField: { enabled: true } as never,
+        inspectionPoints: [
+          { id: "p1", label: "P₁", x: 0, y: 0, color: "#000", visible: true },
+        ],
+      }),
+      false,
+    );
+    assert.equal(
+      isBivariateDiffEnabled({
+        diffEnabled: true,
+        detectCriticalPoints: false,
+      }),
+      true,
+    );
+  });
+
+  it("infers enabled state from sub-features when diffEnabled is omitted", async () => {
+    const { isBivariateDiffEnabled } = await import("./bivariateCalculus");
+    assert.equal(isBivariateDiffEnabled({}), false);
+    assert.equal(isBivariateDiffEnabled({ detectCriticalPoints: true }), true);
+    assert.equal(
+      isBivariateDiffEnabled({ gradientField: { enabled: true } as never }),
+      true,
+    );
+    assert.equal(
+      isBivariateDiffEnabled({
+        inspectionPoints: [
+          { id: "p1", label: "P₁", x: 0, y: 0, color: "#000", visible: true },
+        ],
+      }),
+      true,
+    );
+  });
+});
