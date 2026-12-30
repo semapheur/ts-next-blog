@@ -35,6 +35,7 @@ import {
   DEFAULT_DYNAMIC_SYSTEM_SETTINGS,
   DEFAULT_ODE_SOLVER_SCALAR,
   ODE_IC_COLORS,
+  resolveRealFunctionOde,
   resolveVectorFieldDynamicalSystem,
   DEFAULT_SCALAR_ODE_SETTINGS,
   type EquilibriumAnalysis,
@@ -56,6 +57,13 @@ import {
   OdeSolverSection,
 } from "./PlotOdeControls";
 import {
+  clampOdeOrder,
+  formatDerivativeLabel,
+  type HigherOrderOdeIntegrationResult,
+  type ParsedHigherOrderOde,
+} from "lib/graphing/higherOrderOdeEngine";
+import { HigherOrderOdeControlsBody } from "./PlotHigherOrderOdeControls";
+import {
   DiscreteMapAnimationBar,
   DiscreteMapBasinLegend,
   DiscreteMapInitialConditionsSection,
@@ -70,6 +78,8 @@ import type {
   DiscreteMapItem,
   ExtremumItem,
   ExtremumPoint,
+  HigherOrderOdeInitialCondition,
+  HigherOrderOdeItem,
   InflectionItem,
   InflectionPoint,
   IntegralItem,
@@ -80,6 +90,7 @@ import type {
   OdeSolverConfig,
   PolarVisualizationItem,
   RealFunctionItem,
+  RealFunctionOdeConfig,
   RootItem,
   RootPoint,
   StreamlineDirection,
@@ -123,8 +134,13 @@ export type Plot2dAddKind =
   | "contour"
   | "quiver"
   | "heatmap"
-  | "scalarOde"
-  | "discreteMap";
+  | "discreteMap"
+  | "higherOrderOde";
+
+export interface Plot2dAddOptions {
+  /** When adding a function y(x), interpret the expression as a differential equation y'(x) = f(x, y). */
+  isOde?: boolean;
+}
 
 export interface CompiledExprEntry {
   tex?: string;
@@ -165,7 +181,7 @@ interface PlotExpressionsSectionProps {
   quiverCompiledMap: Map<string, CompiledQuiverEntry>;
   expandedIds: Set<string>;
   onToggleExpanded: (id: string) => void;
-  onAddItem: (kind: Plot2dAddKind) => void;
+  onAddItem: (kind: Plot2dAddKind, options?: Plot2dAddOptions) => void;
   onUpdateItem: (id: string, patch: Record<string, unknown>) => void;
   onRemoveItem: (id: string) => void;
   onMoveItem?: (id: string, direction: "up" | "down") => void;
@@ -221,6 +237,15 @@ interface PlotExpressionsSectionProps {
   onSelectPeriodicOrbit?: (
     target: { itemId: string; orbitId: string } | null,
   ) => void;
+  higherOrderOdeParsed?: Map<string, ParsedHigherOrderOde>;
+  higherOrderOdeResults?: Map<string, HigherOrderOdeIntegrationResult>;
+  onAddHigherOrderOdeIC?: (itemId: string) => void;
+  onUpdateHigherOrderOdeIC?: (
+    itemId: string,
+    icId: string,
+    patch: Partial<HigherOrderOdeInitialCondition>,
+  ) => void;
+  onRemoveHigherOrderOdeIC?: (itemId: string, icId: string) => void;
 }
 
 export interface RealFunctionCalculusProps {
@@ -1216,35 +1241,59 @@ function RealFunctionCalculusControls({
 function SingleCurveRow({
   item,
   compiled,
+  scalarCompiled,
   angleUnit,
   angleStep,
   actions,
   onAddTangent,
   onAddIntegral,
   realCalculus,
+  odeResults,
+  selectedOdeIC,
+  onSelectOdeIC,
+  onAddOdeIC,
+  onUpdateOdeIC,
+  onRemoveOdeIC,
 }: {
   item: Extract<Plot2dExprItem, { kind: "function" | "polar" }>;
   compiled?: CompiledExprEntry;
+  scalarCompiled?: CompiledExprEntry;
   angleUnit: AngleUnit;
   angleStep: number;
   actions: SharedRowActions;
   onAddTangent?: (functionId: string) => void;
   onAddIntegral?: (functionId: string) => void;
   realCalculus?: RealFunctionCalculusProps;
+  odeResults?: Map<string, OdeIntegrationResult>;
+  selectedOdeIC?: { itemId: string; icId: string } | null;
+  onSelectOdeIC?: (target: { itemId: string; icId: string } | null) => void;
+  onAddOdeIC?: (itemId: string) => void;
+  onUpdateOdeIC?: (
+    itemId: string,
+    icId: string,
+    patch: Partial<OdeInitialCondition>,
+  ) => void;
+  onRemoveOdeIC?: (itemId: string, icId: string) => void;
 }) {
   const isPolar = item.kind === "polar";
+  const isOde = !isPolar && Boolean(item.ode?.enabled);
+  const effectiveCompiled = isOde ? scalarCompiled : compiled;
+  const odeConfig: RealFunctionOdeConfig | null = !isPolar
+    ? resolveRealFunctionOde(item.ode)
+    : null;
   const argLabel = isPolar ? "θ" : "x";
   const rowParams = actions.params
     ? extractParametersFromExpression(
         item.expression,
-        isPolar ? "polar2d" : "real2d",
+        isPolar ? "polar2d" : isOde ? "scalar2d" : "real2d",
       )
     : [];
-  const showTex = actions.inputMode === "raw" && Boolean(compiled?.tex);
-  const showQuickActions = Boolean(onAddTangent || onAddIntegral);
+  const showTex =
+    actions.inputMode === "raw" && Boolean(effectiveCompiled?.tex);
+  const showQuickActions = !isOde && Boolean(onAddTangent || onAddIntegral);
 
   let calcBadgeCount = 0;
-  if (!isPolar && realCalculus) {
+  if (!isPolar && !isOde && realCalculus) {
     calcBadgeCount += realCalculus.tangents.filter(
       (t) => t.functionId === item.id,
     ).length;
@@ -1266,48 +1315,129 @@ function SingleCurveRow({
     ).length;
   }
 
+  const updateOde = (patch: Partial<RealFunctionOdeConfig>) => {
+    if (!odeConfig) return;
+    actions.onUpdate({ ode: { ...odeConfig, ...patch } });
+  };
+
+  const handleModeChange = (nextMode: "explicit" | "ode") => {
+    if (!odeConfig) return;
+    const enableOde = nextMode === "ode";
+    if (enableOde === isOde) return;
+    if (enableOde) {
+      const hasIcs = odeConfig.initialConditions.length > 0;
+      const defaultIcId = `ic-${item.id}-1`;
+      const initialConditions = hasIcs
+        ? odeConfig.initialConditions
+        : [
+            {
+              id: defaultIcId,
+              label: "C₁",
+              x: 0,
+              y: 1,
+              color: ODE_IC_COLORS[0],
+              visible: true,
+            },
+          ];
+      actions.onUpdate({
+        ode: { ...odeConfig, enabled: true, initialConditions },
+      });
+      if (!hasIcs) {
+        onSelectOdeIC?.({ itemId: item.id, icId: defaultIcId });
+      }
+      if (!actions.open) {
+        actions.onToggleExpanded();
+      }
+    } else {
+      actions.onUpdate({ ode: { ...odeConfig, enabled: false } });
+    }
+  };
+
   return (
     <ExpressionRowShell
       name={item.name}
       color={item.color}
       visible={item.visible}
-      title={`${item.name}(${argLabel})`}
+      title={isOde ? `${item.name}′(x)` : `${item.name}(${argLabel})`}
+      titleSuffix={
+        isOde ? (
+          <span className="text-[10.5px] text-text/50">ODE</span>
+        ) : undefined
+      }
       monoTitle={true}
       expand={
         isPolar
           ? { closedLabel: "Range", openLabel: "Done" }
-          : realCalculus
+          : isOde
             ? {
                 closedLabel:
-                  calcBadgeCount > 0
-                    ? `Calculus (${calcBadgeCount})`
-                    : "Calculus",
+                  odeConfig && odeConfig.initialConditions.length > 0
+                    ? `ODE (${odeConfig.initialConditions.length})`
+                    : "ODE",
                 openLabel: "Done",
               }
-            : undefined
+            : realCalculus
+              ? {
+                  closedLabel:
+                    calcBadgeCount > 0
+                      ? `Calculus (${calcBadgeCount})`
+                      : "Calculus",
+                  openLabel: "Done",
+                }
+              : { closedLabel: "Options", openLabel: "Done" }
       }
       actions={actions}
-      error={compiled?.error}
+      error={effectiveCompiled?.error}
       rowParams={rowParams}
     >
       <LabeledExpressionRow
-        prefix="="
-        prefixClassName="shrink-0 font-mono text-[11px] text-text/60"
+        prefix={isOde ? "y'=" : "="}
+        prefixClassName={
+          isOde
+            ? "w-6 shrink-0 font-mono text-[10.5px] text-text/70"
+            : "shrink-0 font-mono text-[11px] text-text/60"
+        }
         indented={true}
         mode={actions.inputMode}
-        ariaLabel={`${item.name}(${argLabel}) expression`}
-        keyboardLabel={`${item.name}(${argLabel})`}
+        ariaLabel={
+          isOde
+            ? `Differential equation dy/dx = f(x,y) for ${item.name}`
+            : `${item.name}(${argLabel}) expression`
+        }
+        keyboardLabel={
+          isOde ? `${item.name} dy/dx` : `${item.name}(${argLabel})`
+        }
         value={item.expression}
         onChange={(expression) => actions.onUpdate({ expression })}
-        placeholder={isPolar ? "e.g. a*cos(3*theta)" : "e.g. a*sin(x)"}
-        hasError={Boolean(compiled?.error)}
+        placeholder={
+          isPolar
+            ? "e.g. a*cos(3*theta)"
+            : isOde
+              ? "e.g. x - y"
+              : "e.g. a*sin(x)"
+        }
+        hasError={Boolean(effectiveCompiled?.error)}
       />
 
-      {!compiled?.error && (showTex || showQuickActions) && (
+      {!effectiveCompiled?.error &&
+        isOde &&
+        effectiveCompiled?.tex &&
+        !actions.open && (
+          <TexPreview math={`\\frac{dy}{dx} = ${effectiveCompiled.tex}`} />
+        )}
+
+      {!effectiveCompiled?.error && (showTex || showQuickActions) && (
         <div className="flex items-center justify-between gap-2 pl-6 text-xs text-text/80">
-          {showTex && compiled?.tex ? (
+          {showTex && effectiveCompiled?.tex ? (
             <div className="min-w-0 overflow-x-auto text-[11px] text-text/75">
-              <Tex math={compiled.tex} errorColor="#dc2626" />
+              <Tex
+                math={
+                  isOde
+                    ? `\\frac{dy}{dx} = ${effectiveCompiled.tex}`
+                    : effectiveCompiled.tex
+                }
+                errorColor="#dc2626"
+              />
             </div>
           ) : (
             <span />
@@ -1364,14 +1494,151 @@ function SingleCurveRow({
         </div>
       )}
 
-      {!isPolar && item.kind === "function" && realCalculus && actions.open && (
-        <RealFunctionCalculusControls
-          item={item}
-          calc={realCalculus}
-          onAddTangent={onAddTangent}
-          onAddIntegral={onAddIntegral}
-        />
+      {!isPolar && item.kind === "function" && odeConfig && actions.open && (
+        <div className="flex items-center justify-between gap-2 pl-6 pt-0.5">
+          <span className="text-[10.5px] font-medium text-text/55">Mode</span>
+          <PlotSegmented<"explicit" | "ode">
+            size="xs"
+            fullWidth={false}
+            ariaLabel={`Function mode for ${item.name}`}
+            value={isOde ? "ode" : "explicit"}
+            onChange={handleModeChange}
+            options={[
+              {
+                value: "explicit",
+                label: "y(x)",
+                title: "Explicit function y = f(x)",
+              },
+              {
+                value: "ode",
+                label: "y′(x) ODE",
+                title: "First-order differential equation y′(x) = f(x, y)",
+              },
+            ]}
+          />
+        </div>
       )}
+
+      {!isPolar &&
+        item.kind === "function" &&
+        isOde &&
+        odeConfig &&
+        actions.open && (
+          <div className="flex flex-col gap-2 pl-6">
+            <div className="flex flex-col gap-1.5 pt-1 border-t border-text/10 dark:border-white/10">
+              <div className="flex items-center justify-between gap-2">
+                <CheckboxControl
+                  label="Slope field"
+                  checked={odeConfig.showSlopeField}
+                  onChange={(showSlopeField) => updateOde({ showSlopeField })}
+                />
+                {odeConfig.showSlopeField && (
+                  <PlotColorSwatch
+                    color={odeConfig.slopeColor}
+                    label={`Slope field color for ${item.name}`}
+                    onChange={(slopeColor) => updateOde({ slopeColor })}
+                  />
+                )}
+              </div>
+              {odeConfig.showSlopeField && (
+                <div className="flex flex-col gap-1.5 pl-5">
+                  <SliderControl
+                    label="Density"
+                    valueText={`${Math.round(odeConfig.slopeDensity)}`}
+                    min={8}
+                    max={34}
+                    step={1}
+                    value={odeConfig.slopeDensity}
+                    defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeDensity}
+                    onChange={(slopeDensity) => updateOde({ slopeDensity })}
+                  />
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <SliderControl
+                      label="Length"
+                      valueText={`${Math.round(odeConfig.slopeLength * 100)}%`}
+                      min={0.3}
+                      max={1}
+                      step={0.05}
+                      value={odeConfig.slopeLength}
+                      defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeLength}
+                      onChange={(slopeLength) => updateOde({ slopeLength })}
+                    />
+                    <SliderControl
+                      label="Width"
+                      valueText={`${odeConfig.slopeLineWidth.toFixed(1)}px`}
+                      min={0.6}
+                      max={3}
+                      step={0.1}
+                      value={odeConfig.slopeLineWidth}
+                      defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeLineWidth}
+                      onChange={(slopeLineWidth) =>
+                        updateOde({ slopeLineWidth })
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <CheckboxControl
+                label="Solution curves"
+                checked={odeConfig.showSolutions}
+                onChange={(showSolutions) => updateOde({ showSolutions })}
+              />
+              {odeConfig.showSolutions && (
+                <div className="pl-5">
+                  <SliderControl
+                    label="Curve width"
+                    valueText={`${odeConfig.solutionLineWidth.toFixed(1)}px`}
+                    min={1}
+                    max={4.5}
+                    step={0.1}
+                    value={odeConfig.solutionLineWidth}
+                    defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.solutionLineWidth}
+                    onChange={(solutionLineWidth) =>
+                      updateOde({ solutionLineWidth })
+                    }
+                  />
+                </div>
+              )}
+            </div>
+
+            <OdeInitialConditionsSection
+              itemId={item.id}
+              initialConditions={odeConfig.initialConditions}
+              defaultDirection={odeConfig.solver.direction}
+              coordLabels={["x₀", "y₀"]}
+              results={odeResults}
+              selectedIC={selectedOdeIC}
+              onSelectIC={onSelectOdeIC}
+              onAddIC={onAddOdeIC}
+              onUpdateIC={onUpdateOdeIC}
+              onRemoveIC={onRemoveOdeIC}
+            />
+
+            <OdeSolverSection
+              solver={odeConfig.solver}
+              isScalar={true}
+              onChange={(patch) =>
+                updateOde({ solver: { ...odeConfig.solver, ...patch } })
+              }
+            />
+          </div>
+        )}
+
+      {!isPolar &&
+        !isOde &&
+        item.kind === "function" &&
+        realCalculus &&
+        actions.open && (
+          <RealFunctionCalculusControls
+            item={item}
+            calc={realCalculus}
+            onAddTangent={onAddTangent}
+            onAddIntegral={onAddIntegral}
+          />
+        )}
     </ExpressionRowShell>
   );
 }
@@ -3061,173 +3328,98 @@ function VectorFieldRow({
   );
 }
 
-function ScalarOdeRow({
+function HigherOrderOdeRow({
   item,
-  compiled,
+  parsed,
   actions,
-  odeResults,
-  selectedOdeIC,
-  onSelectOdeIC,
-  onAddOdeIC,
-  onUpdateOdeIC,
-  onRemoveOdeIC,
+  results,
+  selectedIC,
+  onSelectIC,
+  onAddIC,
+  onUpdateIC,
+  onRemoveIC,
 }: {
-  item: Extract<Plot2dExprItem, { kind: "scalarOde" }>;
-  compiled?: CompiledExprEntry;
+  item: HigherOrderOdeItem;
+  parsed?: ParsedHigherOrderOde;
   actions: SharedRowActions;
-  odeResults?: Map<string, OdeIntegrationResult>;
-  selectedOdeIC?: { itemId: string; icId: string } | null;
-  onSelectOdeIC?: (target: { itemId: string; icId: string } | null) => void;
-  onAddOdeIC?: (itemId: string) => void;
-  onUpdateOdeIC?: (
+  results?: Map<string, HigherOrderOdeIntegrationResult>;
+  selectedIC?: { itemId: string; icId: string } | null;
+  onSelectIC?: (target: { itemId: string; icId: string } | null) => void;
+  onAddIC?: (itemId: string) => void;
+  onUpdateIC?: (
     itemId: string,
     icId: string,
-    patch: Partial<OdeInitialCondition>,
+    patch: Partial<HigherOrderOdeInitialCondition>,
   ) => void;
-  onRemoveOdeIC?: (itemId: string, icId: string) => void;
+  onRemoveIC?: (itemId: string, icId: string) => void;
 }) {
-  const rowParams = actions.params
-    ? extractParametersFromExpression(item.expression, "scalar2d")
-    : [];
-  const solver: OdeSolverConfig = {
-    ...DEFAULT_ODE_SOLVER_SCALAR,
-    ...item.solver,
-  };
+  const effectiveOrder = parsed?.hasExplicitLhs
+    ? parsed.order
+    : clampOdeOrder(item.order);
+  const lhsLabel = formatDerivativeLabel(effectiveOrder);
+  const rowParams = parsed?.parameters ?? [];
+  const modeLabel =
+    item.viewMode === "phase"
+      ? "Phase"
+      : item.viewMode === "both"
+        ? "Both"
+        : `Order ${effectiveOrder}`;
 
   return (
     <ExpressionRowShell
       name={item.name}
       color={item.color}
       visible={item.visible}
-      title={`Scalar ODE ${item.name}`}
-      expand={{}}
+      title={`${lhsLabel} = F(x, …)`}
+      titleSuffix={
+        <span className="rounded-sm bg-text/8 dark:bg-white/10 px-1 py-px text-[9.5px] font-mono text-text/65">
+          {modeLabel}
+        </span>
+      }
+      expand={{
+        closedLabel:
+          item.initialConditions.length > 0
+            ? `ODE (${item.initialConditions.length})`
+            : "ODE",
+        openLabel: "Done",
+      }}
       actions={actions}
-      error={compiled?.error}
+      error={parsed?.error}
       rowParams={rowParams}
     >
-      {!compiled?.error && !actions.open && compiled?.tex && (
-        <TexPreview math={`\\frac{dy}{dx} = ${compiled.tex}`} />
-      )}
+      <LabeledExpressionRow
+        prefix={parsed?.hasExplicitLhs ? "" : `${lhsLabel}=`}
+        prefixClassName={
+          parsed?.hasExplicitLhs
+            ? "hidden"
+            : "min-w-8 shrink-0 font-mono text-[10.5px] text-text/70"
+        }
+        indented={true}
+        mode="raw"
+        ariaLabel={`Higher-order ODE expression for ${item.name}`}
+        keyboardLabel={`${item.name} ODE`}
+        value={item.rhsExpr}
+        onChange={(rhsExpr) => actions.onUpdate({ rhsExpr })}
+        placeholder="e.g. -0.15*y' - sin(y) or y'' = -y"
+        hasError={Boolean(parsed?.error)}
+      />
+
+      {!parsed?.error && parsed?.tex && <TexPreview math={parsed.tex} />}
 
       {actions.open && (
-        <div className="flex flex-col gap-2 pl-6">
-          <LabeledExpressionRow
-            prefix="y'="
-            prefixClassName="w-6 shrink-0 font-mono text-[10.5px] text-text/70"
-            mode={actions.inputMode}
-            ariaLabel={`Scalar ODE dy/dx = f(x,y) for ${item.name}`}
-            keyboardLabel={`${item.name} dy/dx`}
-            value={item.expression}
-            onChange={(expression) => actions.onUpdate({ expression })}
-            hasError={Boolean(compiled?.error)}
-          />
-
-          <div className="flex flex-col gap-1.5 pt-1 border-t border-text/10 dark:border-white/10">
-            <div className="flex items-center justify-between gap-2">
-              <CheckboxControl
-                label="Slope field"
-                checked={item.showSlopeField}
-                onChange={(showSlopeField) =>
-                  actions.onUpdate({ showSlopeField })
-                }
-              />
-              {item.showSlopeField && (
-                <PlotColorSwatch
-                  color={item.slopeColor}
-                  label={`Slope field color for ${item.name}`}
-                  onChange={(slopeColor) => actions.onUpdate({ slopeColor })}
-                />
-              )}
-            </div>
-            {item.showSlopeField && (
-              <div className="flex flex-col gap-1.5 pl-5">
-                <SliderControl
-                  label="Density"
-                  valueText={`${Math.round(item.slopeDensity)}`}
-                  min={8}
-                  max={34}
-                  step={1}
-                  value={item.slopeDensity}
-                  defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeDensity}
-                  onChange={(slopeDensity) =>
-                    actions.onUpdate({ slopeDensity })
-                  }
-                />
-                <div className="grid grid-cols-2 gap-1.5">
-                  <SliderControl
-                    label="Length"
-                    valueText={`${Math.round(item.slopeLength * 100)}%`}
-                    min={0.3}
-                    max={1}
-                    step={0.05}
-                    value={item.slopeLength}
-                    defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeLength}
-                    onChange={(slopeLength) =>
-                      actions.onUpdate({ slopeLength })
-                    }
-                  />
-                  <SliderControl
-                    label="Width"
-                    valueText={`${item.slopeLineWidth.toFixed(1)}px`}
-                    min={0.6}
-                    max={3}
-                    step={0.1}
-                    value={item.slopeLineWidth}
-                    defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeLineWidth}
-                    onChange={(slopeLineWidth) =>
-                      actions.onUpdate({ slopeLineWidth })
-                    }
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <CheckboxControl
-              label="Solution curves"
-              checked={item.showSolutions}
-              onChange={(showSolutions) => actions.onUpdate({ showSolutions })}
-            />
-            {item.showSolutions && (
-              <div className="pl-5">
-                <SliderControl
-                  label="Curve width"
-                  valueText={`${item.solutionLineWidth.toFixed(1)}px`}
-                  min={1}
-                  max={4.5}
-                  step={0.1}
-                  value={item.solutionLineWidth}
-                  defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.solutionLineWidth}
-                  onChange={(solutionLineWidth) =>
-                    actions.onUpdate({ solutionLineWidth })
-                  }
-                />
-              </div>
-            )}
-          </div>
-
-          <OdeInitialConditionsSection
-            itemId={item.id}
-            initialConditions={item.initialConditions}
-            defaultDirection={solver.direction}
-            coordLabels={["x₀", "y₀"]}
-            results={odeResults}
-            selectedIC={selectedOdeIC}
-            onSelectIC={onSelectOdeIC}
-            onAddIC={onAddOdeIC}
-            onUpdateIC={onUpdateOdeIC}
-            onRemoveIC={onRemoveOdeIC}
-          />
-
-          <OdeSolverSection
-            solver={solver}
-            isScalar={true}
-            onChange={(patch) =>
-              actions.onUpdate({ solver: { ...solver, ...patch } })
-            }
-          />
-        </div>
+        <HigherOrderOdeControlsBody
+          item={item}
+          parsed={parsed}
+          results={results}
+          selectedIC={selectedIC}
+          onSelectIC={onSelectIC}
+          onAddIC={onAddIC}
+          onUpdateIC={onUpdateIC}
+          onRemoveIC={onRemoveIC}
+          onUpdateItem={(patch) =>
+            actions.onUpdate(patch as Record<string, unknown>)
+          }
+        />
       )}
     </ExpressionRowShell>
   );
@@ -3870,6 +4062,11 @@ export default function PlotExpressionsSection({
   onScrubDiscreteAnimation,
   selectedPeriodicOrbit,
   onSelectPeriodicOrbit,
+  higherOrderOdeParsed,
+  higherOrderOdeResults,
+  onAddHigherOrderOdeIC,
+  onUpdateHigherOrderOdeIC,
+  onRemoveHigherOrderOdeIC,
 }: PlotExpressionsSectionProps) {
   const [inputMode, setInputMode] = useState<ExprInputMode>("canvas");
   const angleStep = angleUnit === "deg" ? 15 : 0.25;
@@ -3883,7 +4080,10 @@ export default function PlotExpressionsSection({
     { kind: "quiver", label: "Vector field (P, Q)" },
     ...(coordMode === "cartesian"
       ? [
-          { kind: "scalarOde" as Plot2dAddKind, label: "Scalar ODE" },
+          {
+            kind: "higherOrderOde" as Plot2dAddKind,
+            label: "Higher-Order ODE",
+          },
           { kind: "discreteMap" as Plot2dAddKind, label: "Discrete Map" },
         ]
       : []),
@@ -3894,7 +4094,24 @@ export default function PlotExpressionsSection({
       title={title}
       defaultOpen={true}
       summary={items.length}
-      right={<PlotAddMenu options={addOptions} onSelect={onAddItem} />}
+      right={
+        <PlotAddMenu
+          options={addOptions}
+          onSelect={(kind) => onAddItem(kind)}
+          optionToggle={
+            coordMode === "cartesian"
+              ? {
+                  targetKind: "function",
+                  label: "y′(x) ODE",
+                  title:
+                    "Interpret the new function expression as a differential equation y′(x) = f(x, y)",
+                  onSelectWithToggle: (checked) =>
+                    onAddItem("function", { isOde: checked }),
+                }
+              : undefined
+          }
+        />
+      }
     >
       <div className="flex items-center justify-between gap-2 pb-0.5">
         <span className="text-[10.5px] font-medium text-text/55">
@@ -3949,12 +4166,19 @@ export default function PlotExpressionsSection({
                 key={item.id}
                 item={item}
                 compiled={realCompiledMap.get(item.id)}
+                scalarCompiled={scalarCompiledMap.get(item.id)}
                 angleUnit={angleUnit}
                 angleStep={angleStep}
                 actions={actions}
                 onAddTangent={onAddTangent}
                 onAddIntegral={onAddIntegral}
                 realCalculus={realCalculus}
+                odeResults={odeResults}
+                selectedOdeIC={selectedOdeIC}
+                onSelectOdeIC={onSelectOdeIC}
+                onAddOdeIC={onAddOdeIC}
+                onUpdateOdeIC={onUpdateOdeIC}
+                onRemoveOdeIC={onRemoveOdeIC}
               />
             );
           case "polar":
@@ -4062,19 +4286,19 @@ export default function PlotExpressionsSection({
                 actions={actions}
               />
             );
-          case "scalarOde":
+          case "higherOrderOde":
             return (
-              <ScalarOdeRow
+              <HigherOrderOdeRow
                 key={item.id}
                 item={item}
-                compiled={scalarCompiledMap.get(item.id)}
+                parsed={higherOrderOdeParsed?.get(item.id)}
                 actions={actions}
-                odeResults={odeResults}
-                selectedOdeIC={selectedOdeIC}
-                onSelectOdeIC={onSelectOdeIC}
-                onAddOdeIC={onAddOdeIC}
-                onUpdateOdeIC={onUpdateOdeIC}
-                onRemoveOdeIC={onRemoveOdeIC}
+                results={higherOrderOdeResults}
+                selectedIC={selectedOdeIC}
+                onSelectIC={onSelectOdeIC}
+                onAddIC={onAddHigherOrderOdeIC}
+                onUpdateIC={onUpdateHigherOrderOdeIC}
+                onRemoveIC={onRemoveHigherOrderOdeIC}
               />
             );
           case "discreteMap": {

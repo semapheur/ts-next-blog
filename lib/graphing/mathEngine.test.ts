@@ -772,7 +772,6 @@ test("buildColoredContourBatches and colormap legend preserve range and continuo
       },
     ],
     quiverFields: [],
-    scalarOdes: [],
     tangents: [],
     polarTangents: [],
     integrals: [],
@@ -1019,7 +1018,6 @@ test("getAxisScreenPositions2D, detectNearestAxis2D, and scaleTransformAxisAtPoi
       parametricCurves: [],
       contourPlots: [],
       quiverFields: [],
-      scalarOdes: [],
       tangents: [],
       polarTangents: [],
       integrals: [],
@@ -1071,7 +1069,6 @@ test("getAxisScreenPositions2D, detectNearestAxis2D, and scaleTransformAxisAtPoi
       parametricCurves: [],
       contourPlots: [],
       quiverFields: [],
-      scalarOdes: [],
       tangents: [],
       polarTangents: [],
       integrals: [],
@@ -1187,4 +1184,105 @@ test("findExtrema distinguishes degenerate stationary points and findInflections
 
   const stepFn = (x: number) => (x < 0 ? -1 : x > 0 ? 1 : 0);
   assert.equal(findInflections(stepFn, -2, 2).length, 0);
+});
+
+test("compileSvgSceneItems routes ODE-mode RealFunctionItems into scalarOdes and separates explicit y(x)", () => {
+  const baseState: SvgSceneState = {
+    coordMode: "cartesian",
+    axisLayout: "cross",
+    angleUnit: "rad",
+    showMinorGrid: true,
+    mode: "pan",
+    snapping: { enabled: true, thresholdPx: 18, showCoords: true },
+    realFunctions: [
+      {
+        id: "fn-explicit",
+        kind: "function",
+        name: "f",
+        expression: "sin(x)",
+        color: "#2563eb",
+        visible: true,
+      },
+      {
+        id: "fn-ode",
+        kind: "function",
+        name: "g",
+        expression: "x - y",
+        ode: {
+          enabled: true,
+          showSlopeField: true,
+          slopeDensity: 18,
+          slopeLength: 0.72,
+          slopeLineWidth: 1.25,
+          slopeColor: "#64748b",
+          showSolutions: true,
+          solutionLineWidth: 2,
+          solver: {
+            method: "rk45",
+            rtol: 1e-5,
+            atol: 1e-7,
+            maxStep: 0.25,
+            minStep: 1e-6,
+            fixedStep: 0.04,
+            maxSteps: 1000,
+            tMax: 10,
+            direction: "both",
+          },
+          initialConditions: [
+            {
+              id: "ic-1",
+              label: "C₁",
+              x: 0,
+              y: 1,
+              color: "#d97706",
+              visible: true,
+            },
+          ],
+        },
+        color: "#d97706",
+        visible: true,
+      },
+    ],
+    polarFunctions: [],
+    parametricCurves: [],
+    contourPlots: [],
+    quiverFields: [],
+    tangents: [],
+    polarTangents: [],
+    integrals: [],
+    polarIntegrals: [],
+    extrema: [],
+    inflections: [],
+    roots: [],
+    intersections: [],
+    polarExtrema: [],
+  };
+
+  const compiled = compileSvgSceneItems(baseState);
+  assert.deepEqual(
+    compiled.real.map((e) => e.item.id),
+    ["fn-explicit"],
+  );
+  assert.deepEqual(
+    compiled.scalarOdes.map((e) => e.item.id),
+    ["fn-ode"],
+  );
+  assert.equal(compiled.scalarOdes[0].error, null);
+  assert.ok(compiled.scalarOdes[0].fn);
+  assert.equal(compiled.scalarOdes[0].fn!(3, 1), 2);
+
+  // Toggling ode.enabled off moves the function back into explicit real functions
+  const toggled = compileSvgSceneItems({
+    ...baseState,
+    realFunctions: [
+      {
+        ...baseState.realFunctions[1],
+        expression: "x^2",
+        ode: { ...baseState.realFunctions[1].ode!, enabled: false },
+      },
+    ],
+  });
+  assert.equal(toggled.real.length, 1);
+  assert.equal(toggled.scalarOdes.length, 0);
+  assert.equal(toggled.real[0].fn!(3), 9);
 });

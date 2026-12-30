@@ -381,12 +381,20 @@ export function PlotAddMenu<T extends string>({
   options,
   onSelect,
   buttonLabel = "+ Add",
+  optionToggle,
 }: {
   options: Array<{ kind: T; label: string }>;
   onSelect: (kind: T) => void;
   buttonLabel?: string;
+  optionToggle?: {
+    targetKind: T;
+    label: string;
+    title?: string;
+    onSelectWithToggle: (checked: boolean) => void;
+  };
 }) {
   const [open, setOpen] = useState(false);
+  const [toggleChecked, setToggleChecked] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -421,22 +429,60 @@ export function PlotAddMenu<T extends string>({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 top-full z-40 mt-1 w-44 rounded-sm border border-text/25 dark:border-white/25 bg-primary p-1 shadow-lg"
+          className="absolute right-0 top-full z-40 mt-1 w-56 rounded-sm border border-text/25 dark:border-white/25 bg-primary p-1 shadow-lg"
         >
-          {options.map((opt) => (
-            <button
-              key={opt.kind}
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                onSelect(opt.kind);
-              }}
-              className="block w-full rounded-[0.2rem] px-2.5 py-1.5 text-left text-xs text-text/85 hover:bg-text/10 dark:hover:bg-white/10 cursor-pointer transition-colors"
-            >
-              {opt.label}
-            </button>
-          ))}
+          {options.map((opt) => {
+            const hasToggle =
+              optionToggle && optionToggle.targetKind === opt.kind;
+            if (!hasToggle) {
+              return (
+                <button
+                  key={opt.kind}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false);
+                    onSelect(opt.kind);
+                  }}
+                  className="block w-full rounded-[0.2rem] px-2.5 py-1.5 text-left text-xs text-text/85 hover:bg-text/10 dark:hover:bg-white/10 cursor-pointer transition-colors"
+                >
+                  {opt.label}
+                </button>
+              );
+            }
+            return (
+              <div
+                key={opt.kind}
+                className="flex items-center justify-between gap-1.5 rounded-[0.2rem] px-1 py-0.5 hover:bg-text/5 dark:hover:bg-white/5"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false);
+                    optionToggle.onSelectWithToggle(toggleChecked);
+                    setToggleChecked(false);
+                  }}
+                  className="min-w-0 flex-1 rounded-[0.2rem] px-1.5 py-1 text-left text-xs text-text/85 hover:bg-text/10 dark:hover:bg-white/10 cursor-pointer transition-colors"
+                >
+                  {toggleChecked ? "Function y′(x) (ODE)" : opt.label}
+                </button>
+                <label
+                  title={optionToggle.title}
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex shrink-0 items-center gap-1 rounded-[0.2rem] border border-text/15 dark:border-white/15 px-1.5 py-0.5 text-[10px] font-medium text-text/75 hover:bg-text/10 dark:hover:bg-white/10 cursor-pointer select-none"
+                >
+                  <input
+                    type="checkbox"
+                    checked={toggleChecked}
+                    onChange={(e) => setToggleChecked(e.target.checked)}
+                    className="h-3 w-3 accent-secondary cursor-pointer"
+                  />
+                  <span>{optionToggle.label}</span>
+                </label>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

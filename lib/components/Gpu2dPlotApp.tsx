@@ -22,6 +22,7 @@ import PlotDisplaySettingsSection from "lib/components/plot/PlotDisplaySettingsS
 import PlotExpressionsSection, {
   type CodomainLegendMeta,
   type Plot2dAddKind,
+  type Plot2dAddOptions,
 } from "lib/components/plot/PlotExpressionsSection";
 import PlotTopToolbar, {
   type ToolbarModeOption,
@@ -331,6 +332,7 @@ import {
   integrateDynamicSystem,
   integrateScalarOde,
   nextOdeIcLabel,
+  resolveRealFunctionOde,
   resolveVectorFieldDynamicalSystem,
   type EquilibriumAnalysis,
   type OdeIntegrationResult,
@@ -357,6 +359,18 @@ import {
   type PeriodicOrbitAnalysis,
 } from "lib/graphing/discreteMapEngine";
 import {
+  clampOdeOrder,
+  clampPhaseAxes,
+  computeHigherOrderPhaseArrows,
+  integrateHigherOrderOde,
+  makeDefaultHigherOrderOdeItem,
+  parseAndCompileHigherOrderOde,
+  resizeHigherOrderValues,
+  resizeVisibleDerivatives,
+  type HigherOrderOdeIntegrationResult,
+  type ParsedHigherOrderOde,
+} from "lib/graphing/higherOrderOdeEngine";
+import {
   DARK_THEME_PALETTE,
   DEFAULT_CURVE_COLORS,
   LIGHT_THEME_PALETTE,
@@ -374,6 +388,8 @@ import {
   type ExtremumPoint,
   type HeatmapGpuData,
   type HeatmapItem,
+  type HigherOrderOdeInitialCondition,
+  type HigherOrderOdeItem,
   type InflectionItem,
   type InflectionPoint,
   type IntegralItem,
@@ -393,7 +409,6 @@ import {
   type RealFunctionItem,
   type RootItem,
   type RootPoint,
-  type ScalarOdeItem,
   type SnappingConfig,
   type StrokeSegmentInstance,
   type TangentItem,
@@ -3047,7 +3062,7 @@ export default function Gpu2dPlotApp() {
     const quiverMap = new Map<string, CompiledQuiverCache>();
 
     for (const item of activeVisualizations) {
-      if (item.kind === "function") {
+      if (item.kind === "function" && !item.ode?.enabled) {
         const { scope, key } = scopeKey(item.expression, "real2d");
         const prev = realCacheRef.current.get(item.id);
         if (prev && prev.expr === key) {
@@ -3121,7 +3136,7 @@ export default function Gpu2dPlotApp() {
       } else if (
         item.kind === "contour" ||
         item.kind === "heatmap" ||
-        item.kind === "scalarOde"
+        (item.kind === "function" && Boolean(item.ode?.enabled))
       ) {
         const { scope, key } = scopeKey(item.expression, "scalar2d");
         const prev = scalarCacheRef.current.get(item.id);
@@ -3310,7 +3325,7 @@ export default function Gpu2dPlotApp() {
   const realFunctions = useMemo(
     () =>
       visualizations.filter(
-        (v): v is RealFunctionItem => v.kind === "function",
+        (v): v is RealFunctionItem => v.kind === "function" && !v.ode?.enabled,
       ),
     [visualizations],
   );
@@ -3405,17 +3420,18 @@ export default function Gpu2dPlotApp() {
     const map = new Map<string, OdeIntegrationResult>();
     if (coordSystem !== "cartesian") return map;
     for (const item of visualizations) {
-      if (item.kind === "scalarOde") {
+      if (item.kind === "function" && item.ode?.enabled) {
         const c = compiled.scalarMap.get(item.id);
         if (!c?.evaluator) continue;
-        for (const ic of item.initialConditions) {
+        const odeCfg = resolveRealFunctionOde(item.ode);
+        for (const ic of odeCfg.initialConditions) {
           map.set(
             `${item.id}:${ic.id}`,
             integrateScalarOde(
               c.evaluator,
               ic.x,
               ic.y,
-              item.solver,
+              odeCfg.solver,
               odeViewBounds,
               ic.direction,
             ),
@@ -3461,6 +3477,42 @@ export default function Gpu2dPlotApp() {
     }
     return map;
   }, [coordSystem, visualizations, compiled.quiverMap, odeViewBounds]);
+
+  const higherOrderOdeParsed = useMemo(() => {
+    const map = new Map<string, ParsedHigherOrderOde>();
+    if (coordSystem !== "cartesian") return map;
+    for (const item of visualizations) {
+      if (item.kind !== "higherOrderOde") continue;
+      map.set(
+        item.id,
+        parseAndCompileHigherOrderOde(item.rhsExpr, item.order, params.values),
+      );
+    }
+    return map;
+  }, [coordSystem, visualizations, params.values]);
+
+  const higherOrderOdeResults = useMemo(() => {
+    const map = new Map<string, HigherOrderOdeIntegrationResult>();
+    if (coordSystem !== "cartesian") return map;
+    for (const item of visualizations) {
+      if (item.kind !== "higherOrderOde") continue;
+      const parsed = higherOrderOdeParsed.get(item.id);
+      if (!parsed?.ok || !parsed.evaluator) continue;
+      for (const ic of item.initialConditions) {
+        map.set(
+          `${item.id}:${ic.id}`,
+          integrateHigherOrderOde(
+            parsed.evaluator,
+            parsed.order,
+            ic,
+            item.solver,
+            ic.direction,
+          ),
+        );
+      }
+    }
+    return map;
+  }, [coordSystem, visualizations, higherOrderOdeParsed]);
 
   const discreteMapOrbits = useMemo(() => {
     const map = new Map<string, DiscreteOrbitResult>();
@@ -4463,36 +4515,37 @@ export default function Gpu2dPlotApp() {
             strokesById.set(item.id, itemStrokes);
           }
         }
-      } else if (item.kind === "scalarOde") {
+      } else if (item.kind === "function" && item.ode?.enabled) {
         const c = compiled.scalarMap.get(item.id);
         if (c?.evaluator) {
+          const odeCfg = resolveRealFunctionOde(item.ode);
           const itemStrokes: StrokeSegmentInstance[] = [];
-          if (item.showSlopeField) {
+          if (odeCfg.showSlopeField) {
             const segs = buildSlopeFieldSegments(
               c.evaluator,
               transform,
               width,
               height,
-              item.slopeDensity,
-              item.slopeLength,
-              hexToRgba(item.slopeColor, 0.72),
-              item.slopeLineWidth * 0.5,
+              odeCfg.slopeDensity,
+              odeCfg.slopeLength,
+              hexToRgba(odeCfg.slopeColor, 0.72),
+              odeCfg.slopeLineWidth * 0.5,
             );
             for (const s of segs) {
               itemStrokes.push(s);
               strokes.push(s);
             }
           }
-          if (item.showSolutions) {
-            const halfW = Math.max(0.6, item.solutionLineWidth * 0.5);
-            for (const ic of item.initialConditions) {
+          if (odeCfg.showSolutions) {
+            const halfW = Math.max(0.6, odeCfg.solutionLineWidth * 0.5);
+            for (const ic of odeCfg.initialConditions) {
               if (!ic.visible) continue;
               const col = hexToRgba(ic.color, 0.96);
               const res = integrateScalarOde(
                 c.evaluator,
                 ic.x,
                 ic.y,
-                item.solver,
+                odeCfg.solver,
                 bounds,
                 ic.direction,
               );
@@ -5456,7 +5509,7 @@ export default function Gpu2dPlotApp() {
           if (
             item.kind === "quiver" ||
             item.kind === "contour" ||
-            item.kind === "scalarOde"
+            (item.kind === "function" && Boolean(item.ode?.enabled))
           ) {
             const itemStrokes = fieldSceneData.strokesById.get(item.id);
             if (itemStrokes) {
@@ -5762,11 +5815,161 @@ export default function Gpu2dPlotApp() {
           if (
             item.kind === "quiver" ||
             item.kind === "contour" ||
-            item.kind === "scalarOde"
+            (item.kind === "function" && Boolean(item.ode?.enabled))
           ) {
             const itemStrokes = fieldSceneData.strokesById.get(item.id);
             if (itemStrokes) {
               for (const s of itemStrokes) strokes.push(s);
+            }
+          } else if (item.kind === "higherOrderOde") {
+            const parsed = higherOrderOdeParsed.get(item.id);
+            if (!parsed?.ok) continue;
+            const effectiveOrder = parsed.order;
+            const visDerivs = resizeVisibleDerivatives(
+              item.visibleDerivatives,
+              effectiveOrder,
+            );
+            const [phaseX, phaseY] = clampPhaseAxes(
+              item.phaseAxes,
+              effectiveOrder,
+            );
+            const showSolution =
+              item.viewMode === "solution" || item.viewMode === "both";
+            const showPhase =
+              item.viewMode === "phase" || item.viewMode === "both";
+            const primaryHalfW = Math.max(0.5, item.lineWidth * 0.5);
+            const derivHalfW = Math.max(0.45, item.lineWidth * 0.34);
+
+            for (const ic of item.initialConditions) {
+              if (!ic.visible) continue;
+              const res = higherOrderOdeResults.get(`${item.id}:${ic.id}`);
+              if (!res) continue;
+              const primaryCol = hexToRgba(ic.color, 0.96);
+
+              for (const poly of res.polylines) {
+                if (poly.length < 2) continue;
+                if (showSolution) {
+                  for (let i = 1; i < poly.length; i++) {
+                    const p0 = poly[i - 1];
+                    const p1 = poly[i];
+                    const a = worldToScreen(p0.x, p0.state[0] ?? 0, transform);
+                    const b = worldToScreen(p1.x, p1.state[0] ?? 0, transform);
+                    if (
+                      !Number.isFinite(a.x) ||
+                      !Number.isFinite(a.y) ||
+                      !Number.isFinite(b.x) ||
+                      !Number.isFinite(b.y)
+                    ) {
+                      continue;
+                    }
+                    strokes.push({
+                      x1: a.x,
+                      y1: a.y,
+                      x2: b.x,
+                      y2: b.y,
+                      halfWidth: primaryHalfW,
+                      color: primaryCol,
+                    });
+                  }
+                  for (let k = 1; k < effectiveOrder; k++) {
+                    if (!visDerivs[k - 1]) continue;
+                    const dCol = hexToRgba(ic.color, 0.72);
+                    const dash = 8 + (k - 1) * 4;
+                    for (let i = 1; i < poly.length; i++) {
+                      const p0 = poly[i - 1];
+                      const p1 = poly[i];
+                      const a = worldToScreen(
+                        p0.x,
+                        p0.state[k] ?? 0,
+                        transform,
+                      );
+                      const b = worldToScreen(
+                        p1.x,
+                        p1.state[k] ?? 0,
+                        transform,
+                      );
+                      if (
+                        !Number.isFinite(a.x) ||
+                        !Number.isFinite(a.y) ||
+                        !Number.isFinite(b.x) ||
+                        !Number.isFinite(b.y)
+                      ) {
+                        continue;
+                      }
+                      strokes.push({
+                        x1: a.x,
+                        y1: a.y,
+                        x2: b.x,
+                        y2: b.y,
+                        halfWidth: derivHalfW,
+                        color: dCol,
+                        dashPeriod: dash,
+                      });
+                    }
+                  }
+                }
+
+                if (showPhase) {
+                  const phaseCol = hexToRgba(
+                    ic.color,
+                    item.viewMode === "both" ? 0.85 : 0.96,
+                  );
+                  const phaseScreenPts: Array<{ x: number; y: number }> = [];
+                  for (let i = 0; i < poly.length; i++) {
+                    const p = poly[i];
+                    const wx =
+                      effectiveOrder >= 2 ? (p.state[phaseX] ?? 0) : p.x;
+                    const wy =
+                      effectiveOrder >= 2
+                        ? (p.state[phaseY] ?? 0)
+                        : (p.state[0] ?? 0);
+                    const sp = worldToScreen(wx, wy, transform);
+                    if (!Number.isFinite(sp.x) || !Number.isFinite(sp.y)) {
+                      continue;
+                    }
+                    phaseScreenPts.push(sp);
+                  }
+                  for (let i = 1; i < phaseScreenPts.length; i++) {
+                    const a = phaseScreenPts[i - 1];
+                    const b = phaseScreenPts[i];
+                    strokes.push({
+                      x1: a.x,
+                      y1: a.y,
+                      x2: b.x,
+                      y2: b.y,
+                      halfWidth: primaryHalfW,
+                      color: phaseCol,
+                    });
+                  }
+                  if (item.showPhaseArrows && phaseScreenPts.length >= 3) {
+                    const arrows = computeHigherOrderPhaseArrows(
+                      phaseScreenPts,
+                      110,
+                      9.5,
+                      8,
+                    );
+                    const arrowHalfW = Math.max(0.75, primaryHalfW * 0.85);
+                    for (const ar of arrows) {
+                      strokes.push({
+                        x1: ar.wing1X,
+                        y1: ar.wing1Y,
+                        x2: ar.x,
+                        y2: ar.y,
+                        halfWidth: arrowHalfW,
+                        color: phaseCol,
+                      });
+                      strokes.push({
+                        x1: ar.wing2X,
+                        y1: ar.wing2Y,
+                        x2: ar.x,
+                        y2: ar.y,
+                        halfWidth: arrowHalfW,
+                        color: phaseCol,
+                      });
+                    }
+                  }
+                }
+              }
             }
           } else if (item.kind === "discreteMap") {
             const cloud = fieldSceneData.attractorCloudsById.get(item.id);
@@ -6826,8 +7029,10 @@ export default function Gpu2dPlotApp() {
         for (const item of visualizations) {
           if (!item.visible) continue;
           const ics =
-            item.kind === "scalarOde" && item.showSolutions
-              ? item.initialConditions
+            item.kind === "function" &&
+            item.ode?.enabled &&
+            item.ode.showSolutions
+              ? item.ode.initialConditions
               : item.kind === "quiver" &&
                   item.dynamicalSystem?.enabled &&
                   item.dynamicalSystem.showTrajectories
@@ -6872,6 +7077,70 @@ export default function Gpu2dPlotApp() {
             labels.push({
               text: isSel
                 ? `${ic.label} (${formatValue(ic.x, 2)}, ${formatValue(ic.y, 2)})`
+                : ic.label,
+              x: pos.x,
+              y: pos.y,
+              alignX: pos.alignX,
+              alignY: pos.alignY,
+              color: palette.labelText,
+              bg: palette.labelBg,
+              fontSizePx: 11,
+            });
+          }
+        }
+
+        // 5i. Higher-Order ODE draggable Initial Condition handles
+        for (const item of visualizations) {
+          if (!item.visible || item.kind !== "higherOrderOde") continue;
+          const parsed = higherOrderOdeParsed.get(item.id);
+          const effectiveOrder = parsed?.hasExplicitLhs
+            ? parsed.order
+            : clampOdeOrder(item.order);
+          const [phaseX, phaseY] = clampPhaseAxes(
+            item.phaseAxes,
+            effectiveOrder,
+          );
+          const isPhaseOnly = item.viewMode === "phase" && effectiveOrder >= 2;
+          for (const ic of item.initialConditions) {
+            if (!ic.visible) continue;
+            const vals = resizeHigherOrderValues(ic.values, effectiveOrder);
+            const wx = isPhaseOnly ? vals[phaseX] : ic.x0;
+            const wy = isPhaseOnly ? vals[phaseY] : vals[0];
+            const sc = worldToScreen(wx, wy, transform);
+            if (
+              sc.x < -28 ||
+              sc.x > width + 28 ||
+              sc.y < -28 ||
+              sc.y > height + 28
+            ) {
+              continue;
+            }
+            const isSel =
+              selectedOdeIC?.itemId === item.id &&
+              selectedOdeIC?.icId === ic.id;
+            const icCol = hexToRgba(ic.color, 1);
+            if (isSel) {
+              markers.push({
+                cx: sc.x,
+                cy: sc.y,
+                radius: 9.5,
+                fill: [icCol[0], icCol[1], icCol[2], 0.2],
+                stroke: icCol,
+                strokeWidth: 1.6,
+              });
+            }
+            markers.push({
+              cx: sc.x,
+              cy: sc.y,
+              radius: 5.2,
+              fill: icCol,
+              stroke: bgContrastRing,
+              strokeWidth: 2.0,
+            });
+            const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 130);
+            labels.push({
+              text: isSel
+                ? `${ic.label} (${formatValue(wx, 2)}, ${formatValue(wy, 2)})`
                 : ic.label,
               x: pos.x,
               y: pos.y,
@@ -7067,6 +7336,8 @@ export default function Gpu2dPlotApp() {
       criticalPoints2d,
       hoveredCriticalPoint2d,
       odeEquilibria,
+      higherOrderOdeParsed,
+      higherOrderOdeResults,
       selectedOdeIC,
       selectedEquilibrium,
       discreteMapItems,
@@ -10022,8 +10293,10 @@ export default function Gpu2dPlotApp() {
         for (const item of activeVisualizations) {
           if (!item.visible) continue;
           const ics =
-            item.kind === "scalarOde" && item.showSolutions
-              ? item.initialConditions
+            item.kind === "function" &&
+            item.ode?.enabled &&
+            item.ode.showSolutions
+              ? item.ode.initialConditions
               : item.kind === "quiver" &&
                   item.dynamicalSystem?.enabled &&
                   item.dynamicalSystem.showTrajectories
@@ -10035,6 +10308,35 @@ export default function Gpu2dPlotApp() {
           for (const ic of ics) {
             if (!ic.visible) continue;
             const p = worldToScreen(ic.x, ic.y, transform);
+            const d = Math.hypot(p.x - sx, p.y - sy);
+            if (d < bestDist) {
+              bestDist = d;
+              best = {
+                kind: "odeIC",
+                pointerId: -1,
+                itemId: item.id,
+                icId: ic.id,
+              };
+            }
+          }
+        }
+        for (const item of activeVisualizations) {
+          if (!item.visible || item.kind !== "higherOrderOde") continue;
+          const parsed = higherOrderOdeParsed.get(item.id);
+          const effectiveOrder = parsed?.hasExplicitLhs
+            ? parsed.order
+            : clampOdeOrder(item.order);
+          const [phaseX, phaseY] = clampPhaseAxes(
+            item.phaseAxes,
+            effectiveOrder,
+          );
+          const isPhaseOnly = item.viewMode === "phase" && effectiveOrder >= 2;
+          for (const ic of item.initialConditions) {
+            if (!ic.visible) continue;
+            const vals = resizeHigherOrderValues(ic.values, effectiveOrder);
+            const wx = isPhaseOnly ? vals[phaseX] : ic.x0;
+            const wy = isPhaseOnly ? vals[phaseY] : vals[0];
+            const p = worldToScreen(wx, wy, transform);
             const d = Math.hypot(p.x - sx, p.y - sy);
             if (d < bestDist) {
               bestDist = d;
@@ -10068,6 +10370,7 @@ export default function Gpu2dPlotApp() {
       complexContours,
       mode,
       contourTool,
+      higherOrderOdeParsed,
     ],
   );
 
@@ -11742,17 +12045,21 @@ export default function Gpu2dPlotApp() {
         let changed = false;
         const next = prev.map((item) => {
           if (item.id !== drag.itemId) return item;
-          if (item.kind === "scalarOde") {
-            const idx = item.initialConditions.findIndex(
+          if (item.kind === "function" && item.ode?.enabled) {
+            const odeCfg = resolveRealFunctionOde(item.ode);
+            const idx = odeCfg.initialConditions.findIndex(
               (c) => c.id === drag.icId,
             );
             if (idx === -1) return item;
-            const ic = item.initialConditions[idx];
+            const ic = odeCfg.initialConditions[idx];
             if (ic.x === nx && ic.y === ny) return item;
             changed = true;
-            const nextIcs = item.initialConditions.slice();
+            const nextIcs = odeCfg.initialConditions.slice();
             nextIcs[idx] = { ...ic, x: nx, y: ny };
-            return { ...item, initialConditions: nextIcs };
+            return {
+              ...item,
+              ode: { ...odeCfg, initialConditions: nextIcs },
+            };
           }
           if (item.kind === "quiver" && item.dynamicalSystem?.enabled) {
             const dynSys = resolveVectorFieldDynamicalSystem(
@@ -11782,6 +12089,37 @@ export default function Gpu2dPlotApp() {
             changed = true;
             const nextIcs = item.initialConditions.slice();
             nextIcs[idx] = { ...ic, x: nx, y: ny };
+            return { ...item, initialConditions: nextIcs };
+          }
+          if (item.kind === "higherOrderOde") {
+            const idx = item.initialConditions.findIndex(
+              (c) => c.id === drag.icId,
+            );
+            if (idx === -1) return item;
+            const ic = item.initialConditions[idx];
+            const parsed = higherOrderOdeParsed.get(item.id);
+            const effectiveOrder = parsed?.hasExplicitLhs
+              ? parsed.order
+              : clampOdeOrder(item.order);
+            const vals = resizeHigherOrderValues(ic.values, effectiveOrder);
+            const [phaseX, phaseY] = clampPhaseAxes(
+              item.phaseAxes,
+              effectiveOrder,
+            );
+            const isPhaseOnly =
+              item.viewMode === "phase" && effectiveOrder >= 2;
+            const nextIcs = item.initialConditions.slice();
+            if (isPhaseOnly) {
+              if (vals[phaseX] === nx && vals[phaseY] === ny) return item;
+              vals[phaseX] = nx;
+              vals[phaseY] = ny;
+              nextIcs[idx] = { ...ic, values: vals };
+            } else {
+              if (ic.x0 === nx && vals[0] === ny) return item;
+              vals[0] = ny;
+              nextIcs[idx] = { ...ic, x0: nx, values: vals };
+            }
+            changed = true;
             return { ...item, initialConditions: nextIcs };
           }
           return item;
@@ -12452,28 +12790,88 @@ export default function Gpu2dPlotApp() {
     } else if (mode === "ic") {
       const isOde = (
         v: VisualizationItem,
-      ): v is ScalarOdeItem | QuiverFieldItem | DiscreteMapItem =>
-        v.kind === "scalarOde" ||
+      ): v is
+        | RealFunctionItem
+        | QuiverFieldItem
+        | DiscreteMapItem
+        | HigherOrderOdeItem =>
+        (v.kind === "function" && Boolean(v.ode?.enabled)) ||
         v.kind === "discreteMap" ||
+        v.kind === "higherOrderOde" ||
         (v.kind === "quiver" && Boolean(v.dynamicalSystem?.enabled));
       const target =
         (selectedOdeIC &&
           visualizations.find(
-            (v): v is ScalarOdeItem | QuiverFieldItem | DiscreteMapItem =>
+            (
+              v,
+            ): v is
+              | RealFunctionItem
+              | QuiverFieldItem
+              | DiscreteMapItem
+              | HigherOrderOdeItem =>
               isOde(v) && v.visible && v.id === selectedOdeIC.itemId,
           )) ??
         visualizations.find(
-          (v): v is ScalarOdeItem | QuiverFieldItem | DiscreteMapItem =>
+          (
+            v,
+          ): v is
+            | RealFunctionItem
+            | QuiverFieldItem
+            | DiscreteMapItem
+            | HigherOrderOdeItem =>
             isOde(v) && v.visible && expandedIds.has(v.id),
         ) ??
         visualizations.find(
-          (v): v is ScalarOdeItem | QuiverFieldItem | DiscreteMapItem =>
-            isOde(v) && v.visible,
+          (
+            v,
+          ): v is
+            | RealFunctionItem
+            | QuiverFieldItem
+            | DiscreteMapItem
+            | HigherOrderOdeItem => isOde(v) && v.visible,
         );
       if (!target) return;
       const w = screenToWorld(pos.x, pos.y, transform);
       const nx = Number(w.x.toFixed(3));
       const ny = Number(w.y.toFixed(3));
+      if (target.kind === "higherOrderOde") {
+        const parsed = higherOrderOdeParsed.get(target.id);
+        const effectiveOrder = parsed?.hasExplicitLhs
+          ? parsed.order
+          : clampOdeOrder(target.order);
+        const [phaseX, phaseY] = clampPhaseAxes(
+          target.phaseAxes,
+          effectiveOrder,
+        );
+        const isPhaseOnly = target.viewMode === "phase" && effectiveOrder >= 2;
+        if (e.shiftKey && selectedOdeIC && selectedOdeIC.itemId === target.id) {
+          const existingIc = target.initialConditions.find(
+            (c) => c.id === selectedOdeIC.icId,
+          );
+          if (existingIc) {
+            const vals = resizeHigherOrderValues(
+              existingIc.values,
+              effectiveOrder,
+            );
+            if (isPhaseOnly) {
+              vals[phaseX] = nx;
+              vals[phaseY] = ny;
+              updateHigherOrderOdeIC(target.id, existingIc.id, {
+                values: vals,
+              });
+            } else {
+              vals[0] = ny;
+              updateHigherOrderOdeIC(target.id, existingIc.id, {
+                x0: nx,
+                values: vals,
+              });
+            }
+          }
+          return;
+        }
+        addHigherOrderOdeIC(target.id, nx, ny);
+        return;
+      }
       if (e.shiftKey && selectedOdeIC && selectedOdeIC.itemId === target.id) {
         updateOdeIC(target.id, selectedOdeIC.icId, { x: nx, y: ny });
         return;
@@ -12834,15 +13232,46 @@ export default function Gpu2dPlotApp() {
     });
   };
 
-  const addVisualization = (kind: Plot2dAddKind) => {
+  const addVisualization = (
+    kind: Plot2dAddKind,
+    options?: Plot2dAddOptions,
+  ) => {
     if (kind === "polar") return;
-    const id = nextId(kind.slice(0, 3), idCounterRef);
+    const isOdeFn = kind === "function" && Boolean(options?.isOde);
+    const id = nextId(isOdeFn ? "ode" : kind.slice(0, 3), idCounterRef);
     setVisualizations((prev) => {
       const color =
         DEFAULT_CURVE_COLORS[prev.length % DEFAULT_CURVE_COLORS.length];
       if (kind === "function") {
         const fnCount = prev.filter((v) => v.kind === "function").length;
         const name = FUNCTION_NAMES[fnCount % FUNCTION_NAMES.length] ?? "f";
+        if (isOdeFn) {
+          const icId = nextId("ic", idCounterRef);
+          const item: RealFunctionItem = {
+            id,
+            kind: "function",
+            name,
+            expression: DEFAULT_SCALAR_ODE_SETTINGS.expression,
+            ode: {
+              ...resolveRealFunctionOde(),
+              enabled: true,
+              initialConditions: [
+                {
+                  id: icId,
+                  label: "C₁",
+                  x: 0,
+                  y: 1,
+                  color: ODE_IC_COLORS[0],
+                  visible: true,
+                },
+              ],
+            },
+            color,
+            visible: true,
+          };
+          setSelectedOdeIC({ itemId: id, icId });
+          return [...prev, item];
+        }
         const exprs = [
           "cos(x)",
           "x^3 - 3*x",
@@ -12897,43 +13326,24 @@ export default function Gpu2dPlotApp() {
         };
         return [...prev, item];
       }
-      if (kind === "scalarOde") {
-        const icId = nextId("ic", idCounterRef);
-        const item: ScalarOdeItem = {
-          id,
-          kind: "scalarOde",
-          name: "y′",
-          expression: DEFAULT_SCALAR_ODE_SETTINGS.expression,
-          showSlopeField: DEFAULT_SCALAR_ODE_SETTINGS.showSlopeField,
-          slopeDensity: DEFAULT_SCALAR_ODE_SETTINGS.slopeDensity,
-          slopeLength: DEFAULT_SCALAR_ODE_SETTINGS.slopeLength,
-          slopeLineWidth: DEFAULT_SCALAR_ODE_SETTINGS.slopeLineWidth,
-          slopeColor: DEFAULT_SCALAR_ODE_SETTINGS.slopeColor,
-          showSolutions: DEFAULT_SCALAR_ODE_SETTINGS.showSolutions,
-          solutionLineWidth: DEFAULT_SCALAR_ODE_SETTINGS.solutionLineWidth,
-          solver: { ...DEFAULT_ODE_SOLVER_SCALAR },
-          initialConditions: [
-            {
-              id: icId,
-              label: "C₁",
-              x: 0,
-              y: 1,
-              color: ODE_IC_COLORS[0],
-              visible: true,
-            },
-          ],
-          color,
-          visible: true,
-        };
-        setSelectedOdeIC({ itemId: id, icId });
-        return [...prev, item];
-      }
       if (kind === "discreteMap") {
         const icId = nextId("ic", idCounterRef);
         const dmCount = prev.filter((v) => v.kind === "discreteMap").length;
         const item = makeDefaultDiscreteMapItem(
           id,
           dmCount === 0 ? "T" : `T${dmCount + 1}`,
+          color,
+          icId,
+        );
+        setSelectedOdeIC({ itemId: id, icId });
+        return [...prev, item];
+      }
+      if (kind === "higherOrderOde") {
+        const icId = nextId("ic", idCounterRef);
+        const hCount = prev.filter((v) => v.kind === "higherOrderOde").length;
+        const item = makeDefaultHigherOrderOdeItem(
+          id,
+          hCount === 0 ? "ODE" : `ODE${hCount + 1}`,
           color,
           icId,
         );
@@ -12972,7 +13382,7 @@ export default function Gpu2dPlotApp() {
         }
       }
     }
-    if (kind !== "function") {
+    if (kind !== "function" || isOdeFn) {
       setExpandedIds((prev) => new Set(prev).add(id));
     }
   };
@@ -13157,9 +13567,10 @@ export default function Gpu2dPlotApp() {
       let changed = false;
       const next = prev.map((item) => {
         if (item.id !== itemId) return item;
-        if (item.kind === "scalarOde") {
+        if (item.kind === "function" && item.ode?.enabled) {
           changed = true;
-          const existing = item.initialConditions;
+          const odeCfg = resolveRealFunctionOde(item.ode);
+          const existing = odeCfg.initialConditions;
           const nextIc: OdeInitialCondition = {
             id: icId,
             label: nextOdeIcLabel(
@@ -13171,7 +13582,10 @@ export default function Gpu2dPlotApp() {
             color: ODE_IC_COLORS[existing.length % ODE_IC_COLORS.length],
             visible: true,
           };
-          return { ...item, initialConditions: [...existing, nextIc] };
+          return {
+            ...item,
+            ode: { ...odeCfg, initialConditions: [...existing, nextIc] },
+          };
         }
         if (item.kind === "quiver" && item.dynamicalSystem?.enabled) {
           changed = true;
@@ -13246,11 +13660,12 @@ export default function Gpu2dPlotApp() {
       let changed = false;
       const next = prev.map((item) => {
         if (item.id !== itemId) return item;
-        if (item.kind === "scalarOde") {
-          const nextIcs = applyIcPatch(item.initialConditions);
+        if (item.kind === "function" && item.ode?.enabled) {
+          const odeCfg = resolveRealFunctionOde(item.ode);
+          const nextIcs = applyIcPatch(odeCfg.initialConditions);
           if (!nextIcs) return item;
           changed = true;
-          return { ...item, initialConditions: nextIcs };
+          return { ...item, ode: { ...odeCfg, initialConditions: nextIcs } };
         }
         if (item.kind === "quiver" && item.dynamicalSystem?.enabled) {
           const dynSys = resolveVectorFieldDynamicalSystem(
@@ -13281,11 +13696,14 @@ export default function Gpu2dPlotApp() {
       let changed = false;
       const next = prev.map((item) => {
         if (item.id !== itemId) return item;
-        if (item.kind === "scalarOde") {
-          const filtered = item.initialConditions.filter((c) => c.id !== icId);
-          if (filtered.length === item.initialConditions.length) return item;
+        if (item.kind === "function" && item.ode?.enabled) {
+          const odeCfg = resolveRealFunctionOde(item.ode);
+          const filtered = odeCfg.initialConditions.filter(
+            (c) => c.id !== icId,
+          );
+          if (filtered.length === odeCfg.initialConditions.length) return item;
           changed = true;
-          return { ...item, initialConditions: filtered };
+          return { ...item, ode: { ...odeCfg, initialConditions: filtered } };
         }
         if (item.kind === "quiver" && item.dynamicalSystem) {
           const dynSys = resolveVectorFieldDynamicalSystem(
@@ -13311,6 +13729,88 @@ export default function Gpu2dPlotApp() {
       });
       return changed ? next : prev;
     });
+    if (selectedOdeIC?.itemId === itemId && selectedOdeIC?.icId === icId) {
+      setSelectedOdeIC(null);
+    }
+  };
+
+  const addHigherOrderOdeIC = (itemId: string, x?: number, y?: number) => {
+    const center =
+      x !== undefined && y !== undefined
+        ? { x, y }
+        : screenToWorld(
+            canvasSize.width * 0.5,
+            canvasSize.height * 0.5,
+            transform,
+          );
+    const icId = nextId("ic", idCounterRef);
+    const nx = Number(center.x.toFixed(3));
+    const ny = Number(center.y.toFixed(3));
+    setVisualizations((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId || item.kind !== "higherOrderOde") return item;
+        const parsed = higherOrderOdeParsed.get(item.id);
+        const effectiveOrder = parsed?.hasExplicitLhs
+          ? parsed.order
+          : clampOdeOrder(item.order);
+        const [phaseX, phaseY] = clampPhaseAxes(item.phaseAxes, effectiveOrder);
+        const isPhaseOnly = item.viewMode === "phase" && effectiveOrder >= 2;
+        const values = resizeHigherOrderValues([], effectiveOrder);
+        let x0 = nx;
+        if (isPhaseOnly) {
+          x0 =
+            item.initialConditions[item.initialConditions.length - 1]?.x0 ?? 0;
+          values[phaseX] = nx;
+          values[phaseY] = ny;
+        } else {
+          values[0] = ny;
+        }
+        const existing = item.initialConditions;
+        const nextIc: HigherOrderOdeInitialCondition = {
+          id: icId,
+          label: nextOdeIcLabel(
+            existing.map((c) => c.label),
+            "C",
+          ),
+          x0,
+          values,
+          color: ODE_IC_COLORS[existing.length % ODE_IC_COLORS.length],
+          visible: true,
+        };
+        return { ...item, initialConditions: [...existing, nextIc] };
+      }),
+    );
+    setSelectedOdeIC({ itemId, icId });
+  };
+
+  const updateHigherOrderOdeIC = (
+    itemId: string,
+    icId: string,
+    patch: Partial<HigherOrderOdeInitialCondition>,
+  ) => {
+    setVisualizations((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId || item.kind !== "higherOrderOde") return item;
+        const nextIcs = item.initialConditions.map((ic) =>
+          ic.id === icId ? { ...ic, ...patch } : ic,
+        );
+        return { ...item, initialConditions: nextIcs };
+      }),
+    );
+  };
+
+  const removeHigherOrderOdeIC = (itemId: string, icId: string) => {
+    setVisualizations((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId || item.kind !== "higherOrderOde") return item;
+        return {
+          ...item,
+          initialConditions: item.initialConditions.filter(
+            (c) => c.id !== icId,
+          ),
+        };
+      }),
+    );
     if (selectedOdeIC?.itemId === itemId && selectedOdeIC?.icId === icId) {
       setSelectedOdeIC(null);
     }
@@ -13678,7 +14178,7 @@ export default function Gpu2dPlotApp() {
                   id: "ic",
                   label: "IC",
                   title:
-                    "Click to place initial conditions on a Scalar ODE, Dynamical System, or Discrete Map; drag markers to reposition",
+                    "Click to place initial conditions on a y′(x) ODE, Higher-Order ODE, Dynamical System, or Discrete Map; drag markers to reposition",
                 },
               ]
             : []),
@@ -13734,7 +14234,7 @@ export default function Gpu2dPlotApp() {
                 : mode === "inspect"
                   ? "Click to add an inspection point on a Function f(x,y) or Vector field · Drag markers to move · Shift+click moves selected."
                   : mode === "ic"
-                    ? "Click to place an initial condition on a Scalar ODE, Dynamical System, or Discrete Map · Drag markers to reposition · Shift+click moves selected."
+                    ? "Click to place an initial condition on a y′(x) ODE, Higher-Order ODE, Dynamical System, or Discrete Map · Drag markers to reposition · Shift+click moves selected."
                     : pendingIntegral
                       ? `Click a second point on ${pendingFn?.name ?? "curve"} to set b (a = ${formatValue(pendingIntegral.a, 2)}).`
                       : "Click a function curve to place the first integral bound (a).";
@@ -14499,6 +14999,11 @@ export default function Gpu2dPlotApp() {
                 onScrubDiscreteAnimation={handleScrubDiscreteAnimation}
                 selectedPeriodicOrbit={selectedPeriodicOrbit}
                 onSelectPeriodicOrbit={setSelectedPeriodicOrbit}
+                higherOrderOdeParsed={higherOrderOdeParsed}
+                higherOrderOdeResults={higherOrderOdeResults}
+                onAddHigherOrderOdeIC={(itemId) => addHigherOrderOdeIC(itemId)}
+                onUpdateHigherOrderOdeIC={updateHigherOrderOdeIC}
+                onRemoveHigherOrderOdeIC={removeHigherOrderOdeIC}
                 params={params}
               />
             </>

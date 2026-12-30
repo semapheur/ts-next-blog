@@ -12,6 +12,7 @@ import PlotExpressionsSection, {
   type CompiledParamEntry,
   type CompiledQuiverEntry,
   type Plot2dAddKind,
+  type Plot2dAddOptions,
   type Plot2dExprItem,
 } from "lib/components/plot/PlotExpressionsSection";
 import PlotTopToolbar from "lib/components/plot/PlotTopToolbar";
@@ -57,6 +58,7 @@ import {
   integrateDynamicSystem,
   integrateScalarOde,
   nextOdeIcLabel,
+  resolveRealFunctionOde,
   resolveVectorFieldDynamicalSystem,
   type EquilibriumAnalysis,
   type OdeIntegrationResult,
@@ -71,6 +73,15 @@ import {
   type DiscreteOrbitResult,
   type PeriodicOrbitAnalysis,
 } from "lib/graphing/discreteMapEngine";
+import {
+  clampOdeOrder,
+  clampPhaseAxes,
+  integrateHigherOrderOde,
+  makeDefaultHigherOrderOdeItem,
+  resizeHigherOrderValues,
+  type HigherOrderOdeIntegrationResult,
+  type ParsedHigherOrderOde,
+} from "lib/graphing/higherOrderOdeEngine";
 import { convertAngle } from "lib/graphing/polarMath";
 import {
   DEFAULT_CURVE_COLORS,
@@ -79,6 +90,8 @@ import {
   type BivariateInspectionPoint,
   type DiscreteMapItem,
   type ExtremumItem,
+  type HigherOrderOdeInitialCondition,
+  type HigherOrderOdeItem,
   type InflectionItem,
   type IntegralItem,
   type IntersectionItem,
@@ -89,7 +102,6 @@ import {
   type PolarTangentItem,
   type RealFunctionItem,
   type RootItem,
-  type ScalarOdeItem,
   type SnappingConfig,
   type TangentItem,
   type ViewTransform,
@@ -197,8 +209,8 @@ const MODE_OPTIONS: Array<{
     id: "ic",
     label: "IC",
     title:
-      "Click to place initial conditions on a Scalar ODE, Dynamical System, or Discrete Map; drag markers to reposition",
-    hint: "Click to place an initial condition on a Scalar ODE, Dynamical System, or Discrete Map · Drag markers to reposition · Shift+click moves selected",
+      "Click to place initial conditions on a y′(x) ODE, Higher-Order ODE, Dynamical System, or Discrete Map; drag markers to reposition",
+    hint: "Click to place an initial condition on a y′(x) ODE, Higher-Order ODE, Dynamical System, or Discrete Map · Drag markers to reposition · Shift+click moves selected",
   },
 ];
 
@@ -232,8 +244,10 @@ export default function InteractiveSvgPlotApp() {
   >([]);
   const [contourPlots, setContourPlots] = useState<SvgContourPlotItem[]>([]);
   const [quiverFields, setQuiverFields] = useState<SvgQuiverFieldItem[]>([]);
-  const [scalarOdes, setScalarOdes] = useState<ScalarOdeItem[]>([]);
   const [discreteMaps, setDiscreteMaps] = useState<DiscreteMapItem[]>([]);
+  const [higherOrderOdes, setHigherOrderOdes] = useState<HigherOrderOdeItem[]>(
+    [],
+  );
   const [discreteMapAnimations, setDiscreteMapAnimations] = useState<
     Record<string, { playing: boolean; step: number }>
   >({});
@@ -389,9 +403,9 @@ export default function InteractiveSvgPlotApp() {
       parametricCurves,
       contourPlots,
       quiverFields,
-      scalarOdes,
       discreteMaps,
       discreteMapAnimations: discreteMapAnimCaps,
+      higherOrderOdes,
       tangents,
       polarTangents,
       integrals,
@@ -420,9 +434,9 @@ export default function InteractiveSvgPlotApp() {
       parametricCurves,
       contourPlots,
       quiverFields,
-      scalarOdes,
       discreteMaps,
       discreteMapAnimCaps,
+      higherOrderOdes,
       tangents,
       polarTangents,
       integrals,
@@ -533,15 +547,16 @@ export default function InteractiveSvgPlotApp() {
         )
       : { xMin: -8, xMax: 8, yMin: -6, yMax: 6 };
     for (const entry of compiled.scalarOdes) {
-      if (!entry.fn) continue;
-      for (const ic of entry.item.initialConditions) {
+      if (!entry.fn || !entry.item.ode?.enabled) continue;
+      const odeCfg = resolveRealFunctionOde(entry.item.ode);
+      for (const ic of odeCfg.initialConditions) {
         map.set(
           `${entry.item.id}:${ic.id}`,
           integrateScalarOde(
             entry.fn,
             ic.x,
             ic.y,
-            entry.item.solver,
+            odeCfg.solver,
             bounds,
             ic.direction,
           ),
@@ -594,6 +609,34 @@ export default function InteractiveSvgPlotApp() {
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [coordMode, compiled.quivers, viewTick]);
+
+  const higherOrderOdeParsed = useMemo(() => {
+    const map = new Map<string, ParsedHigherOrderOde>();
+    for (const entry of compiled.higherOrderOdes) {
+      map.set(entry.item.id, entry.parsed);
+    }
+    return map;
+  }, [compiled.higherOrderOdes]);
+
+  const higherOrderOdeResults = useMemo(() => {
+    const map = new Map<string, HigherOrderOdeIntegrationResult>();
+    if (coordMode !== "cartesian") return map;
+    for (const entry of compiled.higherOrderOdes) {
+      if (!entry.parsed.ok || !entry.parsed.evaluator) continue;
+      for (const ic of entry.item.initialConditions) {
+        map.set(
+          `${entry.item.id}:${ic.id}`,
+          integrateHigherOrderOde(
+            entry.parsed.evaluator,
+            entry.parsed.order,
+            ic,
+            entry.item.solver,
+          ),
+        );
+      }
+    }
+    return map;
+  }, [coordMode, compiled.higherOrderOdes]);
 
   const discreteMapOrbits = useMemo(() => {
     const map = new Map<string, DiscreteOrbitResult>();
@@ -791,95 +834,145 @@ export default function InteractiveSvgPlotApp() {
     [],
   );
 
-  const addOdeIC = useCallback((itemId: string, x?: number, y?: number) => {
-    const icId = makeId("ic");
-    const ctrl = controllerRef.current;
-    const center = (() => {
-      if (x !== undefined && y !== undefined) return { x, y };
-      if (ctrl) {
-        const { width, height } = ctrl.getViewportSize();
-        const t = ctrl.getTransform();
-        return {
-          x: (width * 0.5 - t.offsetX) / t.scaleX,
-          y: -(height * 0.5 - t.offsetY) / t.scaleY,
-        };
-      }
-      return { x: 0, y: 1 };
-    })();
-    const nx = Number(center.x.toFixed(3));
-    const ny = Number(center.y.toFixed(3));
-    setScalarOdes((prev) => {
-      let changed = false;
-      const next = prev.map((item) => {
-        if (item.id !== itemId) return item;
-        changed = true;
-        const existing = item.initialConditions;
-        const nextIc: OdeInitialCondition = {
-          id: icId,
-          label: nextOdeIcLabel(
-            existing.map((c) => c.label),
-            "C",
-          ),
-          x: nx,
-          y: ny,
-          color: ODE_IC_COLORS[existing.length % ODE_IC_COLORS.length],
-          visible: true,
-        };
-        return { ...item, initialConditions: [...existing, nextIc] };
+  const addOdeIC = useCallback(
+    (itemId: string, x?: number, y?: number) => {
+      const icId = makeId("ic");
+      const ctrl = controllerRef.current;
+      const center = (() => {
+        if (x !== undefined && y !== undefined) return { x, y };
+        if (ctrl) {
+          const { width, height } = ctrl.getViewportSize();
+          const t = ctrl.getTransform();
+          return {
+            x: (width * 0.5 - t.offsetX) / t.scaleX,
+            y: -(height * 0.5 - t.offsetY) / t.scaleY,
+          };
+        }
+        return { x: 0, y: 1 };
+      })();
+      const nx = Number(center.x.toFixed(3));
+      const ny = Number(center.y.toFixed(3));
+      setRealFunctions((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          if (item.id !== itemId || !item.ode?.enabled) return item;
+          changed = true;
+          const odeCfg = resolveRealFunctionOde(item.ode);
+          const existing = odeCfg.initialConditions;
+          const nextIc: OdeInitialCondition = {
+            id: icId,
+            label: nextOdeIcLabel(
+              existing.map((c) => c.label),
+              "C",
+            ),
+            x: nx,
+            y: ny,
+            color: ODE_IC_COLORS[existing.length % ODE_IC_COLORS.length],
+            visible: true,
+          };
+          return {
+            ...item,
+            ode: { ...odeCfg, initialConditions: [...existing, nextIc] },
+          };
+        });
+        return changed ? next : prev;
       });
-      return changed ? next : prev;
-    });
-    setQuiverFields((prev) => {
-      let changed = false;
-      const next = prev.map((item) => {
-        if (item.id !== itemId || !item.dynamicalSystem?.enabled) return item;
-        changed = true;
-        const dynSys = resolveVectorFieldDynamicalSystem(item.dynamicalSystem);
-        const existing = dynSys.initialConditions;
-        const nextIc: OdeInitialCondition = {
-          id: icId,
-          label: nextOdeIcLabel(
-            existing.map((c) => c.label),
-            "C",
-          ),
-          x: nx,
-          y: ny,
-          color: ODE_IC_COLORS[existing.length % ODE_IC_COLORS.length],
-          visible: true,
-        };
-        return {
-          ...item,
-          dynamicalSystem: {
-            ...dynSys,
-            initialConditions: [...existing, nextIc],
-          },
-        };
+      setQuiverFields((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          if (item.id !== itemId || !item.dynamicalSystem?.enabled) return item;
+          changed = true;
+          const dynSys = resolveVectorFieldDynamicalSystem(
+            item.dynamicalSystem,
+          );
+          const existing = dynSys.initialConditions;
+          const nextIc: OdeInitialCondition = {
+            id: icId,
+            label: nextOdeIcLabel(
+              existing.map((c) => c.label),
+              "C",
+            ),
+            x: nx,
+            y: ny,
+            color: ODE_IC_COLORS[existing.length % ODE_IC_COLORS.length],
+            visible: true,
+          };
+          return {
+            ...item,
+            dynamicalSystem: {
+              ...dynSys,
+              initialConditions: [...existing, nextIc],
+            },
+          };
+        });
+        return changed ? next : prev;
       });
-      return changed ? next : prev;
-    });
-    setDiscreteMaps((prev) => {
-      let changed = false;
-      const next = prev.map((item) => {
-        if (item.id !== itemId) return item;
-        changed = true;
-        const existing = item.initialConditions;
-        const nextIc: OdeInitialCondition = {
-          id: icId,
-          label: nextOdeIcLabel(
-            existing.map((c) => c.label),
-            "C",
-          ),
-          x: nx,
-          y: ny,
-          color: ODE_IC_COLORS[existing.length % ODE_IC_COLORS.length],
-          visible: true,
-        };
-        return { ...item, initialConditions: [...existing, nextIc] };
+      setDiscreteMaps((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          if (item.id !== itemId) return item;
+          changed = true;
+          const existing = item.initialConditions;
+          const nextIc: OdeInitialCondition = {
+            id: icId,
+            label: nextOdeIcLabel(
+              existing.map((c) => c.label),
+              "C",
+            ),
+            x: nx,
+            y: ny,
+            color: ODE_IC_COLORS[existing.length % ODE_IC_COLORS.length],
+            visible: true,
+          };
+          return { ...item, initialConditions: [...existing, nextIc] };
+        });
+        return changed ? next : prev;
       });
-      return changed ? next : prev;
-    });
-    setSelectedOdeIC({ itemId, icId });
-  }, []);
+      setHigherOrderOdes((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          if (item.id !== itemId) return item;
+          changed = true;
+          const parsed = higherOrderOdeParsed.get(item.id);
+          const effectiveOrder = parsed?.hasExplicitLhs
+            ? parsed.order
+            : clampOdeOrder(item.order);
+          const [phaseX, phaseY] = clampPhaseAxes(
+            item.phaseAxes,
+            effectiveOrder,
+          );
+          const isPhaseOnly = item.viewMode === "phase" && effectiveOrder >= 2;
+          const values = resizeHigherOrderValues([], effectiveOrder);
+          let x0 = nx;
+          if (isPhaseOnly) {
+            x0 =
+              item.initialConditions[item.initialConditions.length - 1]?.x0 ??
+              0;
+            values[phaseX] = nx;
+            values[phaseY] = ny;
+          } else {
+            values[0] = ny;
+          }
+          const existing = item.initialConditions;
+          const nextIc: HigherOrderOdeInitialCondition = {
+            id: icId,
+            label: nextOdeIcLabel(
+              existing.map((c) => c.label),
+              "C",
+            ),
+            x0,
+            values,
+            color: ODE_IC_COLORS[existing.length % ODE_IC_COLORS.length],
+            visible: true,
+          };
+          return { ...item, initialConditions: [...existing, nextIc] };
+        });
+        return changed ? next : prev;
+      });
+      setSelectedOdeIC({ itemId, icId });
+    },
+    [higherOrderOdeParsed],
+  );
 
   const updateOdeIC = useCallback(
     (itemId: string, icId: string, patch: Partial<OdeInitialCondition>) => {
@@ -899,14 +992,15 @@ export default function InteractiveSvgPlotApp() {
         nextIcs[idx] = { ...ic, ...patch };
         return nextIcs;
       };
-      setScalarOdes((prev) => {
+      setRealFunctions((prev) => {
         let changed = false;
         const next = prev.map((item) => {
-          if (item.id !== itemId) return item;
-          const nextIcs = applyIcPatch(item.initialConditions);
+          if (item.id !== itemId || !item.ode?.enabled) return item;
+          const odeCfg = resolveRealFunctionOde(item.ode);
+          const nextIcs = applyIcPatch(odeCfg.initialConditions);
           if (!nextIcs) return item;
           changed = true;
-          return { ...item, initialConditions: nextIcs };
+          return { ...item, ode: { ...odeCfg, initialConditions: nextIcs } };
         });
         return changed ? next : prev;
       });
@@ -938,19 +1032,71 @@ export default function InteractiveSvgPlotApp() {
         });
         return changed ? next : prev;
       });
+      setHigherOrderOdes((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          if (item.id !== itemId) return item;
+          const idx = item.initialConditions.findIndex((c) => c.id === icId);
+          if (idx === -1) return item;
+          const ic = item.initialConditions[idx];
+          const parsed = higherOrderOdeParsed.get(item.id);
+          const effectiveOrder = parsed?.hasExplicitLhs
+            ? parsed.order
+            : clampOdeOrder(item.order);
+          const [phaseX, phaseY] = clampPhaseAxes(
+            item.phaseAxes,
+            effectiveOrder,
+          );
+          const isPhaseOnly = item.viewMode === "phase" && effectiveOrder >= 2;
+          const nextVals = resizeHigherOrderValues(ic.values, effectiveOrder);
+          let nextX0 = ic.x0;
+          if (isPhaseOnly) {
+            if (patch.x !== undefined) nextVals[phaseX] = patch.x;
+            if (patch.y !== undefined) nextVals[phaseY] = patch.y;
+          } else {
+            if (patch.x !== undefined) nextX0 = patch.x;
+            if (patch.y !== undefined) nextVals[0] = patch.y;
+          }
+          const nextIcs = item.initialConditions.slice();
+          nextIcs[idx] = { ...ic, x0: nextX0, values: nextVals };
+          changed = true;
+          return { ...item, initialConditions: nextIcs };
+        });
+        return changed ? next : prev;
+      });
+    },
+    [higherOrderOdeParsed],
+  );
+
+  const updateHigherOrderOdeIC = useCallback(
+    (
+      itemId: string,
+      icId: string,
+      patch: Partial<HigherOrderOdeInitialCondition>,
+    ) => {
+      setHigherOrderOdes((prev) =>
+        prev.map((item) => {
+          if (item.id !== itemId) return item;
+          const nextIcs = item.initialConditions.map((ic) =>
+            ic.id === icId ? { ...ic, ...patch } : ic,
+          );
+          return { ...item, initialConditions: nextIcs };
+        }),
+      );
     },
     [],
   );
 
   const removeOdeIC = useCallback((itemId: string, icId: string) => {
-    setScalarOdes((prev) => {
+    setRealFunctions((prev) => {
       let changed = false;
       const next = prev.map((item) => {
-        if (item.id !== itemId) return item;
-        const filtered = item.initialConditions.filter((c) => c.id !== icId);
-        if (filtered.length === item.initialConditions.length) return item;
+        if (item.id !== itemId || !item.ode?.enabled) return item;
+        const odeCfg = resolveRealFunctionOde(item.ode);
+        const filtered = odeCfg.initialConditions.filter((c) => c.id !== icId);
+        if (filtered.length === odeCfg.initialConditions.length) return item;
         changed = true;
-        return { ...item, initialConditions: filtered };
+        return { ...item, ode: { ...odeCfg, initialConditions: filtered } };
       });
       return changed ? next : prev;
     });
@@ -970,6 +1116,17 @@ export default function InteractiveSvgPlotApp() {
       return changed ? next : prev;
     });
     setDiscreteMaps((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (item.id !== itemId) return item;
+        const filtered = item.initialConditions.filter((c) => c.id !== icId);
+        if (filtered.length === item.initialConditions.length) return item;
+        changed = true;
+        return { ...item, initialConditions: filtered };
+      });
+      return changed ? next : prev;
+    });
+    setHigherOrderOdes((prev) => {
       let changed = false;
       const next = prev.map((item) => {
         if (item.id !== itemId) return item;
@@ -1381,11 +1538,11 @@ export default function InteractiveSvgPlotApp() {
     parametricCurves.length +
     contourPlots.length +
     quiverFields.length +
-    scalarOdes.length +
-    discreteMaps.length;
+    discreteMaps.length +
+    higherOrderOdes.length;
 
   const addPlot = useCallback(
-    (kind: Plot2dAddKind) => {
+    (kind: Plot2dAddKind, options?: Plot2dAddOptions) => {
       const color = nextColor(totalPlots);
       if (kind === "polar" || (kind === "function" && coordMode === "polar")) {
         const id = makeId("polar");
@@ -1406,7 +1563,40 @@ export default function InteractiveSvgPlotApp() {
         return;
       }
       if (kind === "function") {
-        const id = makeId("fn");
+        const isOde = Boolean(options?.isOde);
+        const id = makeId(isOde ? "ode" : "fn");
+        if (isOde) {
+          const icId = makeId("ic");
+          setRealFunctions((prev) => [
+            ...prev,
+            {
+              id,
+              kind: "function",
+              name: `f${prev.length + 1}`,
+              expression: DEFAULT_SCALAR_ODE_SETTINGS.expression,
+              ode: {
+                ...resolveRealFunctionOde(),
+                enabled: true,
+                initialConditions: [
+                  {
+                    id: icId,
+                    label: "C₁",
+                    x: 0,
+                    y: 1,
+                    color: ODE_IC_COLORS[0],
+                    visible: true,
+                  },
+                ],
+              },
+              color,
+              visible: true,
+            },
+          ]);
+          setSelectedOdeIC({ itemId: id, icId });
+          setExpandedIds((prev) => new Set(prev).add(id));
+          setItemOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
+          return;
+        }
         setRealFunctions((prev) => [
           ...prev,
           {
@@ -1508,43 +1698,6 @@ export default function InteractiveSvgPlotApp() {
         setItemOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
         return;
       }
-      if (kind === "scalarOde") {
-        const id = makeId("ode");
-        const icId = makeId("ic");
-        setScalarOdes((prev) => [
-          ...prev,
-          {
-            id,
-            kind: "scalarOde",
-            name: prev.length === 0 ? "y′" : `y′${prev.length + 1}`,
-            expression: DEFAULT_SCALAR_ODE_SETTINGS.expression,
-            showSlopeField: DEFAULT_SCALAR_ODE_SETTINGS.showSlopeField,
-            slopeDensity: DEFAULT_SCALAR_ODE_SETTINGS.slopeDensity,
-            slopeLength: DEFAULT_SCALAR_ODE_SETTINGS.slopeLength,
-            slopeLineWidth: DEFAULT_SCALAR_ODE_SETTINGS.slopeLineWidth,
-            slopeColor: DEFAULT_SCALAR_ODE_SETTINGS.slopeColor,
-            showSolutions: DEFAULT_SCALAR_ODE_SETTINGS.showSolutions,
-            solutionLineWidth: DEFAULT_SCALAR_ODE_SETTINGS.solutionLineWidth,
-            solver: { ...DEFAULT_ODE_SOLVER_SCALAR },
-            initialConditions: [
-              {
-                id: icId,
-                label: "C₁",
-                x: 0,
-                y: 1,
-                color: ODE_IC_COLORS[0],
-                visible: true,
-              },
-            ],
-            color,
-            visible: true,
-          },
-        ]);
-        setSelectedOdeIC({ itemId: id, icId });
-        setExpandedIds((prev) => new Set(prev).add(id));
-        setItemOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
-        return;
-      }
       if (kind === "discreteMap") {
         const id = makeId("dmap");
         const icId = makeId("ic");
@@ -1560,6 +1713,23 @@ export default function InteractiveSvgPlotApp() {
           makeDefaultDiscreteMapItem(
             id,
             prev.length === 0 ? "T" : `T${prev.length + 1}`,
+            color,
+            icId,
+          ),
+        ]);
+        setSelectedOdeIC({ itemId: id, icId });
+        setExpandedIds((prev) => new Set(prev).add(id));
+        setItemOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
+        return;
+      }
+      if (kind === "higherOrderOde") {
+        const id = makeId("hode");
+        const icId = makeId("ic");
+        setHigherOrderOdes((prev) => [
+          ...prev,
+          makeDefaultHigherOrderOdeItem(
+            id,
+            prev.length === 0 ? "y" : `y${prev.length + 1}`,
             color,
             icId,
           ),
@@ -1610,17 +1780,17 @@ export default function InteractiveSvgPlotApp() {
             )
           : prev,
       );
-      setScalarOdes((prev) =>
-        prev.some((o) => o.id === id)
-          ? prev.map((o) =>
-              o.id === id ? ({ ...o, ...patch } as ScalarOdeItem) : o,
-            )
-          : prev,
-      );
       setDiscreteMaps((prev) =>
         prev.some((m) => m.id === id)
           ? prev.map((m) =>
               m.id === id ? ({ ...m, ...patch } as DiscreteMapItem) : m,
+            )
+          : prev,
+      );
+      setHigherOrderOdes((prev) =>
+        prev.some((h) => h.id === id)
+          ? prev.map((h) =>
+              h.id === id ? ({ ...h, ...patch } as HigherOrderOdeItem) : h,
             )
           : prev,
       );
@@ -1648,8 +1818,8 @@ export default function InteractiveSvgPlotApp() {
     setParametricCurves((prev) => prev.filter((p) => p.id !== id));
     setContourPlots((prev) => prev.filter((c) => c.id !== id));
     setQuiverFields((prev) => prev.filter((q) => q.id !== id));
-    setScalarOdes((prev) => prev.filter((o) => o.id !== id));
     setDiscreteMaps((prev) => prev.filter((m) => m.id !== id));
+    setHigherOrderOdes((prev) => prev.filter((h) => h.id !== id));
     setDiscreteMapAnimations((prev) => {
       if (!(id in prev)) return prev;
       const next = { ...prev };
@@ -1663,10 +1833,15 @@ export default function InteractiveSvgPlotApp() {
     setSelectedPeriodicOrbit((sel) => (sel?.itemId === id ? null : sel));
   }, []);
 
+  const explicitRealFunctions = useMemo(
+    () => realFunctions.filter((f) => !f.ode?.enabled),
+    [realFunctions],
+  );
+
   const exprItems: Plot2dExprItem[] = useMemo(() => {
     const base: Plot2dExprItem[] = [
       ...(coordMode === "cartesian"
-        ? [...realFunctions, ...scalarOdes, ...discreteMaps]
+        ? [...realFunctions, ...higherOrderOdes, ...discreteMaps]
         : polarFunctions),
       ...parametricCurves,
       ...contourPlots,
@@ -1684,8 +1859,8 @@ export default function InteractiveSvgPlotApp() {
     parametricCurves,
     contourPlots,
     quiverFields,
-    scalarOdes,
     discreteMaps,
+    higherOrderOdes,
     itemOrder,
   ]);
 
@@ -1736,7 +1911,7 @@ export default function InteractiveSvgPlotApp() {
   );
 
   const pendingIntersectFn = pendingIntersectFnId
-    ? realFunctions.find((f) => f.id === pendingIntersectFnId)
+    ? explicitRealFunctions.find((f) => f.id === pendingIntersectFnId)
     : undefined;
 
   const activeModeMeta =
@@ -1751,7 +1926,9 @@ export default function InteractiveSvgPlotApp() {
   const handleQuickAddTangent = (functionId?: string) => {
     const targetId =
       functionId ??
-      (coordMode === "polar" ? polarFunctions[0]?.id : realFunctions[0]?.id);
+      (coordMode === "polar"
+        ? polarFunctions[0]?.id
+        : explicitRealFunctions[0]?.id);
     if (!targetId) return;
     callbacksRef.current.onAddOrSelectTangent?.(
       targetId,
@@ -1768,7 +1945,9 @@ export default function InteractiveSvgPlotApp() {
   const handleQuickAddIntegral = (functionId?: string) => {
     const targetId =
       functionId ??
-      (coordMode === "polar" ? polarFunctions[0]?.id : realFunctions[0]?.id);
+      (coordMode === "polar"
+        ? polarFunctions[0]?.id
+        : explicitRealFunctions[0]?.id);
     if (!targetId) return;
     callbacksRef.current.onAddOrUpdateIntegral?.(
       targetId,
@@ -1900,7 +2079,7 @@ export default function InteractiveSvgPlotApp() {
               realCalculus={
                 coordMode === "cartesian"
                   ? {
-                      allRealFunctions: realFunctions,
+                      allRealFunctions: explicitRealFunctions,
                       tangents,
                       tangentResults: calculusSummary.tangents,
                       onUpdateTangent: (id, patch) =>
@@ -2049,6 +2228,11 @@ export default function InteractiveSvgPlotApp() {
               onAddOdeIC={(itemId) => addOdeIC(itemId)}
               onUpdateOdeIC={updateOdeIC}
               onRemoveOdeIC={removeOdeIC}
+              higherOrderOdeParsed={higherOrderOdeParsed}
+              higherOrderOdeResults={higherOrderOdeResults}
+              onAddHigherOrderOdeIC={(itemId) => addOdeIC(itemId)}
+              onUpdateHigherOrderOdeIC={updateHigherOrderOdeIC}
+              onRemoveHigherOrderOdeIC={removeOdeIC}
               selectedEquilibrium={selectedEquilibrium}
               onSelectEquilibrium={setSelectedEquilibrium}
               discreteMapOrbits={discreteMapOrbits}

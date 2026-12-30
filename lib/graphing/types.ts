@@ -112,11 +112,27 @@ export const DEFAULT_CURVE_COLORS = [
   "#0891b2", // teal
 ];
 
+export interface RealFunctionOdeConfig {
+  /** When true, the expression is interpreted as the first-order ODE y'(x) = f(x, y). */
+  enabled: boolean;
+  showSlopeField: boolean;
+  slopeDensity: number;
+  slopeLength: number;
+  slopeLineWidth: number;
+  slopeColor: string;
+  showSolutions: boolean;
+  solutionLineWidth: number;
+  solver: OdeSolverConfig;
+  initialConditions: OdeInitialCondition[];
+}
+
 export interface RealFunctionItem {
   id: string;
   kind: "function";
   name: string;
   expression: string;
+  /** Optional first-order ODE settings when expression represents y'(x) = f(x, y). */
+  ode?: RealFunctionOdeConfig;
   color: string;
   visible: boolean;
 }
@@ -443,14 +459,53 @@ export interface DiscreteMapItem {
   visible: boolean;
 }
 
+export type HigherOrderOdeViewMode = "solution" | "phase" | "both";
+
+export interface HigherOrderOdeInitialCondition {
+  id: string;
+  label: string;
+  /** Initial independent variable x₀. */
+  x0: number;
+  /** State vector [y(x₀), y'(x₀), ..., y^(n-1)(x₀)]. */
+  values: number[];
+  color: string;
+  visible: boolean;
+  /** Optional override for this specific initial condition. */
+  direction?: OdeDirection;
+}
+
+export interface HigherOrderOdeItem {
+  id: string;
+  kind: "higherOrderOde";
+  name: string;
+  /** Differential equation order n >= 1 for y^(n) = F(x, y, y', ..., y^(n-1)). */
+  order: number;
+  /** Right-hand side F(x, y, y', ..., y^(n-1)), or full equation y^(n) = F(...). */
+  rhsExpr: string;
+  /** Active display mode: solution y(x), 2D phase portrait, or both overlaid. */
+  viewMode: HigherOrderOdeViewMode;
+  /** Optional derivative curve visibility indexed by k - 1 for k = 1..n-1. */
+  visibleDerivatives: boolean[];
+  /** State variable indices [xAxisIdx, yAxisIdx] in 0..n-1 for 2D phase portrait. */
+  phaseAxes: [number, number];
+  /** Draw directional flow arrows along 2D phase portrait curves. */
+  showPhaseArrows: boolean;
+  /** Primary stroke width in pixels. */
+  lineWidth: number;
+  solver: OdeSolverConfig;
+  initialConditions: HigherOrderOdeInitialCondition[];
+  color: string;
+  visible: boolean;
+}
+
 export type VisualizationItem =
   | RealFunctionItem
   | ParametricCurveItem
   | ContourPlotItem
   | QuiverFieldItem
   | HeatmapItem
-  | ScalarOdeItem
-  | DiscreteMapItem;
+  | DiscreteMapItem
+  | HigherOrderOdeItem;
 
 export type PolarVisualizationItem =
   | PolarFunctionItem

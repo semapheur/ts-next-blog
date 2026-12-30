@@ -75,6 +75,7 @@ import {
   formatEquilibriumCompactReadout,
   integrateDynamicSystem,
   integrateScalarOde,
+  resolveRealFunctionOde,
   resolveVectorFieldDynamicalSystem,
 } from "lib/graphing/odeEngine";
 import {
@@ -85,6 +86,16 @@ import {
   sampleDiscreteAttractor,
   type PeriodicOrbitAnalysis,
 } from "lib/graphing/discreteMapEngine";
+import {
+  clampOdeOrder,
+  clampPhaseAxes,
+  computeHigherOrderPhaseArrows,
+  integrateHigherOrderOde,
+  parseAndCompileHigherOrderOde,
+  resizeHigherOrderValues,
+  resizeVisibleDerivatives,
+  type ParsedHigherOrderOde,
+} from "lib/graphing/higherOrderOdeEngine";
 import { getRampDef, makeRamp, type RampId } from "lib/graphing/ramp";
 import {
   DARK_THEME_PALETTE,
@@ -99,6 +110,7 @@ import {
   type ExtremumItem,
   type ExtremumPoint,
   type FillTriangleVertex,
+  type HigherOrderOdeItem,
   type InflectionItem,
   type InflectionPoint,
   type IntegralItem,
@@ -116,7 +128,6 @@ import {
   type RGBA,
   type RootItem,
   type RootPoint,
-  type ScalarOdeItem,
   type SnapHit,
   type SnappingConfig,
   type TangentItem,
@@ -175,9 +186,9 @@ export interface SvgSceneState {
   parametricCurves: ParametricCurveItem[];
   contourPlots: SvgContourPlotItem[];
   quiverFields: SvgQuiverFieldItem[];
-  scalarOdes: ScalarOdeItem[];
   discreteMaps?: DiscreteMapItem[];
   discreteMapAnimations?: Record<string, number>;
+  higherOrderOdes?: HigherOrderOdeItem[];
   tangents: TangentItem[];
   polarTangents: PolarTangentItem[];
   integrals: IntegralItem[];
@@ -271,7 +282,7 @@ export interface CompiledQuiverEntry {
 }
 
 export interface CompiledScalarOdeEntry {
-  item: ScalarOdeItem;
+  item: RealFunctionItem;
   fn: Scalar2DEvaluator | null;
   tex: string;
   error: string | null;
@@ -283,6 +294,12 @@ export interface CompiledDiscreteMapEntry {
   yFn: Scalar2DEvaluator | null;
   xTex: string;
   yTex: string;
+  error: string | null;
+}
+
+export interface CompiledHigherOrderOdeEntry {
+  item: HigherOrderOdeItem;
+  parsed: ParsedHigherOrderOde;
   error: string | null;
 }
 
@@ -588,13 +605,15 @@ function scopeForExpr(
 
 export function compileSvgSceneItems(state: SvgSceneState) {
   const pv = state.paramValues;
-  const real: CompiledRealEntry[] = state.realFunctions.map((item) => {
-    const res = compileRealFunction(
-      item.expression,
-      scopeForExpr(item.expression, "real2d", pv),
-    );
-    return { item, fn: res.evaluator, tex: res.tex, error: res.error };
-  });
+  const real: CompiledRealEntry[] = state.realFunctions
+    .filter((item) => !item.ode?.enabled)
+    .map((item) => {
+      const res = compileRealFunction(
+        item.expression,
+        scopeForExpr(item.expression, "real2d", pv),
+      );
+      return { item, fn: res.evaluator, tex: res.tex, error: res.error };
+    });
 
   const polar: CompiledPolarEntry[] = state.polarFunctions.map((item) => {
     const res = compilePolarFunction(
@@ -666,13 +685,15 @@ export function compileSvgSceneItems(state: SvgSceneState) {
     };
   });
 
-  const scalarOdes: CompiledScalarOdeEntry[] = state.scalarOdes.map((item) => {
-    const res = compileScalarField(
-      item.expression,
-      scopeForExpr(item.expression, "scalar2d", pv),
-    );
-    return { item, fn: res.evaluator, tex: res.tex, error: res.error };
-  });
+  const scalarOdes: CompiledScalarOdeEntry[] = state.realFunctions
+    .filter((item) => Boolean(item.ode?.enabled))
+    .map((item) => {
+      const res = compileScalarField(
+        item.expression,
+        scopeForExpr(item.expression, "scalar2d", pv),
+      );
+      return { item, fn: res.evaluator, tex: res.tex, error: res.error };
+    });
 
   const discreteMaps: CompiledDiscreteMapEntry[] = (
     state.discreteMaps ?? []
@@ -700,6 +721,13 @@ export function compileSvgSceneItems(state: SvgSceneState) {
     };
   });
 
+  const higherOrderOdes: CompiledHigherOrderOdeEntry[] = (
+    state.higherOrderOdes ?? []
+  ).map((item) => {
+    const parsed = parseAndCompileHigherOrderOde(item.rhsExpr, item.order, pv);
+    return { item, parsed, error: parsed.error };
+  });
+
   return {
     real,
     polar,
@@ -708,6 +736,7 @@ export function compileSvgSceneItems(state: SvgSceneState) {
     quivers,
     scalarOdes,
     discreteMaps,
+    higherOrderOdes,
   };
 }
 
@@ -2967,6 +2996,9 @@ export class Svg2dPlot {
         const visibleOdes = this.#compiled.scalarOdes.filter(
           (e) => e.item.visible && e.fn,
         );
+        const visibleHigherOdes = this.#compiled.higherOrderOdes.filter(
+          (e) => e.item.visible && e.parsed.ok,
+        );
         const visibleDynQuivers = this.#compiled.quivers.filter(
           (e) =>
             e.item.visible &&
@@ -2980,10 +3012,13 @@ export class Svg2dPlot {
         const targetId =
           (sel &&
             (visibleOdes.find((e) => e.item.id === sel.itemId)?.item.id ??
+              visibleHigherOdes.find((e) => e.item.id === sel.itemId)?.item
+                .id ??
               visibleDynQuivers.find((e) => e.item.id === sel.itemId)?.item
                 .id ??
               visibleMaps.find((e) => e.item.id === sel.itemId)?.item.id)) ??
           visibleOdes[0]?.item.id ??
+          visibleHigherOdes[0]?.item.id ??
           visibleDynQuivers[0]?.item.id ??
           visibleMaps[0]?.item.id ??
           null;
@@ -3391,6 +3426,9 @@ export class Svg2dPlot {
         for (const entry of this.#compiled.scalarOdes) {
           this.#renderScalarOdeEntry(entry, this.#curveGroup);
         }
+        for (const entry of this.#compiled.higherOrderOdes) {
+          this.#renderHigherOrderOdeEntry(entry, this.#curveGroup);
+        }
         for (const entry of this.#compiled.discreteMaps) {
           this.#renderDiscreteMapEntry(entry, this.#curveGroup);
         }
@@ -3741,6 +3779,9 @@ export class Svg2dPlot {
     const scalarOdeMap = new Map(
       this.#compiled.scalarOdes.map((e) => [e.item.id, e]),
     );
+    const higherOrderOdeMap = new Map(
+      this.#compiled.higherOrderOdes.map((e) => [e.item.id, e]),
+    );
     const discreteMapMap = new Map(
       this.#compiled.discreteMaps.map((e) => [e.item.id, e]),
     );
@@ -3769,6 +3810,11 @@ export class Svg2dPlot {
         const ode = scalarOdeMap.get(id);
         if (ode) {
           this.#renderScalarOdeEntry(ode, target);
+          return;
+        }
+        const hOde = higherOrderOdeMap.get(id);
+        if (hOde) {
+          this.#renderHigherOrderOdeEntry(hOde, target);
           return;
         }
         const dmap = discreteMapMap.get(id);
@@ -3801,6 +3847,7 @@ export class Svg2dPlot {
     for (const e of this.#compiled.quivers) renderId(e.item.id);
     if (this.#state.coordMode === "cartesian") {
       for (const e of this.#compiled.scalarOdes) renderId(e.item.id);
+      for (const e of this.#compiled.higherOrderOdes) renderId(e.item.id);
       for (const e of this.#compiled.discreteMaps) renderId(e.item.id);
       for (const e of this.#compiled.real) renderId(e.item.id);
     } else {
@@ -4074,17 +4121,18 @@ export class Svg2dPlot {
   }
 
   #renderScalarOdeEntry(entry: CompiledScalarOdeEntry, target: SVGGElement) {
-    if (!entry.item.visible || !entry.fn) return;
-    if (entry.item.showSlopeField) {
+    if (!entry.item.visible || !entry.fn || !entry.item.ode?.enabled) return;
+    const odeCfg = resolveRealFunctionOde(entry.item.ode);
+    if (odeCfg.showSlopeField) {
       const segs = buildSlopeFieldSegments(
         entry.fn,
         this.#transform,
         this.#width,
         this.#height,
-        entry.item.slopeDensity,
-        entry.item.slopeLength,
-        hexToRgba(entry.item.slopeColor, 0.72),
-        entry.item.slopeLineWidth * 0.5,
+        odeCfg.slopeDensity,
+        odeCfg.slopeLength,
+        hexToRgba(odeCfg.slopeColor, 0.72),
+        odeCfg.slopeLineWidth * 0.5,
       );
       if (segs.length > 0) {
         const d = segs
@@ -4096,23 +4144,23 @@ export class Svg2dPlot {
         addChildElement(target, "path", {
           d,
           fill: "none",
-          stroke: entry.item.slopeColor,
+          stroke: odeCfg.slopeColor,
           "stroke-opacity": "0.72",
-          "stroke-width": entry.item.slopeLineWidth.toFixed(2),
+          "stroke-width": odeCfg.slopeLineWidth.toFixed(2),
           "stroke-linecap": "round",
         });
       }
     }
 
-    if (entry.item.showSolutions) {
+    if (odeCfg.showSolutions) {
       const bounds = getWorldBounds(this.#transform, this.#width, this.#height);
-      for (const ic of entry.item.initialConditions) {
+      for (const ic of odeCfg.initialConditions) {
         if (!ic.visible) continue;
         const result = integrateScalarOde(
           entry.fn,
           ic.x,
           ic.y,
-          entry.item.solver,
+          odeCfg.solver,
           bounds,
           ic.direction,
         );
@@ -4128,10 +4176,159 @@ export class Svg2dPlot {
             d,
             fill: "none",
             stroke: ic.color,
-            "stroke-width": entry.item.solutionLineWidth.toFixed(2),
+            "stroke-width": odeCfg.solutionLineWidth.toFixed(2),
             "stroke-linecap": "round",
             "stroke-linejoin": "round",
           });
+        }
+      }
+    }
+  }
+
+  #renderHigherOrderOdeEntry(
+    entry: CompiledHigherOrderOdeEntry,
+    target: SVGGElement,
+  ) {
+    if (!entry.item.visible || !entry.parsed.ok || !entry.parsed.evaluator) {
+      return;
+    }
+    const effectiveOrder = entry.parsed.order;
+    const visDerivs = resizeVisibleDerivatives(
+      entry.item.visibleDerivatives,
+      effectiveOrder,
+    );
+    const [phaseX, phaseY] = clampPhaseAxes(
+      entry.item.phaseAxes,
+      effectiveOrder,
+    );
+    const showSolution =
+      entry.item.viewMode === "solution" || entry.item.viewMode === "both";
+    const showPhase =
+      entry.item.viewMode === "phase" || entry.item.viewMode === "both";
+    const primaryW = Math.max(1.0, entry.item.lineWidth);
+    const derivW = Math.max(0.9, entry.item.lineWidth * 0.68);
+
+    for (const ic of entry.item.initialConditions) {
+      if (!ic.visible) continue;
+      const result = integrateHigherOrderOde(
+        entry.parsed.evaluator,
+        effectiveOrder,
+        ic,
+        entry.item.solver,
+      );
+      for (const poly of result.polylines) {
+        if (poly.length < 2) continue;
+
+        if (showSolution) {
+          let d = "";
+          let penDown = false;
+          for (let i = 0; i < poly.length; i++) {
+            const p = poly[i];
+            const sp = worldToScreen(p.x, p.state[0] ?? 0, this.#transform);
+            if (!Number.isFinite(sp.x) || !Number.isFinite(sp.y)) {
+              penDown = false;
+              continue;
+            }
+            d += `${penDown ? "L" : "M"}${sp.x.toFixed(1)},${sp.y.toFixed(1)}`;
+            penDown = true;
+          }
+          if (d) {
+            addChildElement(target, "path", {
+              d,
+              fill: "none",
+              stroke: ic.color,
+              "stroke-opacity": "0.96",
+              "stroke-width": primaryW.toFixed(2),
+              "stroke-linecap": "round",
+              "stroke-linejoin": "round",
+            });
+          }
+
+          for (let k = 1; k < effectiveOrder; k++) {
+            if (!visDerivs[k - 1]) continue;
+            let dd = "";
+            let dPen = false;
+            for (let i = 0; i < poly.length; i++) {
+              const p = poly[i];
+              const sp = worldToScreen(p.x, p.state[k] ?? 0, this.#transform);
+              if (!Number.isFinite(sp.x) || !Number.isFinite(sp.y)) {
+                dPen = false;
+                continue;
+              }
+              dd += `${dPen ? "L" : "M"}${sp.x.toFixed(1)},${sp.y.toFixed(1)}`;
+              dPen = true;
+            }
+            if (dd) {
+              const dash = 8 + (k - 1) * 4;
+              addChildElement(target, "path", {
+                d: dd,
+                fill: "none",
+                stroke: ic.color,
+                "stroke-opacity": "0.72",
+                "stroke-width": derivW.toFixed(2),
+                "stroke-dasharray": `${(dash * 0.65).toFixed(1)} ${(dash * 0.35).toFixed(1)}`,
+                "stroke-linecap": "round",
+                "stroke-linejoin": "round",
+              });
+            }
+          }
+        }
+
+        if (showPhase) {
+          const phaseScreenPts: Array<{ x: number; y: number }> = [];
+          let pd = "";
+          let pPen = false;
+          for (let i = 0; i < poly.length; i++) {
+            const p = poly[i];
+            const wx = effectiveOrder >= 2 ? (p.state[phaseX] ?? 0) : p.x;
+            const wy =
+              effectiveOrder >= 2 ? (p.state[phaseY] ?? 0) : (p.state[0] ?? 0);
+            const sp = worldToScreen(wx, wy, this.#transform);
+            if (!Number.isFinite(sp.x) || !Number.isFinite(sp.y)) {
+              pPen = false;
+              continue;
+            }
+            phaseScreenPts.push(sp);
+            pd += `${pPen ? "L" : "M"}${sp.x.toFixed(1)},${sp.y.toFixed(1)}`;
+            pPen = true;
+          }
+          const phaseOpacity = entry.item.viewMode === "both" ? "0.85" : "0.96";
+          if (pd) {
+            addChildElement(target, "path", {
+              d: pd,
+              fill: "none",
+              stroke: ic.color,
+              "stroke-opacity": phaseOpacity,
+              "stroke-width": primaryW.toFixed(2),
+              "stroke-linecap": "round",
+              "stroke-linejoin": "round",
+            });
+          }
+          if (entry.item.showPhaseArrows && phaseScreenPts.length >= 3) {
+            const arrows = computeHigherOrderPhaseArrows(
+              phaseScreenPts,
+              110,
+              9.5,
+              8,
+            );
+            if (arrows.length > 0) {
+              const da = arrows
+                .map(
+                  (a) =>
+                    `M${a.wing1X.toFixed(1)},${a.wing1Y.toFixed(1)}L${a.x.toFixed(1)},${a.y.toFixed(1)}L${a.wing2X.toFixed(1)},${a.wing2Y.toFixed(1)}`,
+                )
+                .join("");
+              addChildElement(target, "path", {
+                d: da,
+                fill: "none",
+                stroke: ic.color,
+                "stroke-opacity": phaseOpacity,
+                "stroke-width": Math.max(1.5, primaryW * 0.85).toFixed(2),
+                "stroke-linecap": "round",
+                "stroke-linejoin": "round",
+              });
+            }
+          }
         }
       }
     }
@@ -5300,11 +5497,44 @@ export class Svg2dPlot {
       }>;
     }> = [
       ...this.#compiled.scalarOdes
-        .filter((e) => e.item.visible && e.fn && e.item.showSolutions)
+        .filter(
+          (e) =>
+            e.item.visible &&
+            e.fn &&
+            e.item.ode?.enabled &&
+            e.item.ode.showSolutions,
+        )
         .map((e) => ({
           id: e.item.id,
-          initialConditions: e.item.initialConditions,
+          initialConditions: e.item.ode?.initialConditions ?? [],
         })),
+      ...this.#compiled.higherOrderOdes
+        .filter((e) => e.item.visible)
+        .map((e) => {
+          const effectiveOrder = e.parsed.hasExplicitLhs
+            ? e.parsed.order
+            : clampOdeOrder(e.item.order);
+          const [phaseX, phaseY] = clampPhaseAxes(
+            e.item.phaseAxes,
+            effectiveOrder,
+          );
+          const isPhaseOnly =
+            e.item.viewMode === "phase" && effectiveOrder >= 2;
+          return {
+            id: e.item.id,
+            initialConditions: e.item.initialConditions.map((ic) => {
+              const vals = resizeHigherOrderValues(ic.values, effectiveOrder);
+              return {
+                id: ic.id,
+                label: ic.label,
+                x: isPhaseOnly ? vals[phaseX] : ic.x0,
+                y: isPhaseOnly ? vals[phaseY] : vals[0],
+                color: ic.color,
+                visible: ic.visible,
+              };
+            }),
+          };
+        }),
       ...this.#compiled.quivers
         .filter((e) => {
           if (!e.item.visible || !e.pFn || !e.qFn) return false;

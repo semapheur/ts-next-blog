@@ -9,6 +9,7 @@ import type {
   OdeSolverConfig,
   QuiverFieldItem,
   RampId,
+  RealFunctionOdeConfig,
   RGBA,
   StrokeSegmentInstance,
   VectorFieldDynamicalSystemConfig,
@@ -128,6 +129,33 @@ export const DEFAULT_SCALAR_ODE_SETTINGS = {
   showSolutions: true,
   solutionLineWidth: 2.0,
 } as const;
+
+export const DEFAULT_REAL_FUNCTION_ODE: RealFunctionOdeConfig = {
+  enabled: false,
+  showSlopeField: DEFAULT_SCALAR_ODE_SETTINGS.showSlopeField,
+  slopeDensity: DEFAULT_SCALAR_ODE_SETTINGS.slopeDensity,
+  slopeLength: DEFAULT_SCALAR_ODE_SETTINGS.slopeLength,
+  slopeLineWidth: DEFAULT_SCALAR_ODE_SETTINGS.slopeLineWidth,
+  slopeColor: DEFAULT_SCALAR_ODE_SETTINGS.slopeColor,
+  showSolutions: DEFAULT_SCALAR_ODE_SETTINGS.showSolutions,
+  solutionLineWidth: DEFAULT_SCALAR_ODE_SETTINGS.solutionLineWidth,
+  solver: { ...DEFAULT_ODE_SOLVER_SCALAR },
+  initialConditions: [],
+};
+
+export function resolveRealFunctionOde(
+  config?: Partial<RealFunctionOdeConfig>,
+): RealFunctionOdeConfig {
+  return {
+    ...DEFAULT_REAL_FUNCTION_ODE,
+    ...(config ?? {}),
+    solver: {
+      ...DEFAULT_ODE_SOLVER_SCALAR,
+      ...(config?.solver ?? {}),
+    },
+    initialConditions: config?.initialConditions ?? [],
+  };
+}
 
 export const DEFAULT_DYNAMIC_SYSTEM_SETTINGS = {
   pExpr: "y",
