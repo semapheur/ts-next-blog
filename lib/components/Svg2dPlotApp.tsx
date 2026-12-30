@@ -48,6 +48,13 @@ import {
   type BivariateDiffResult,
   type VectorFieldInspectResult,
 } from "lib/graphing/bivariateCalculus";
+import {
+  applyBivariateIntegrationHandleDrag,
+  computeBivariateIntegrals,
+  hasAnyBivariateIntegrationEnabled,
+  type BivariateIntegrationHandle,
+  type BivariateIntegrationResult,
+} from "lib/graphing/bivariateIntegration";
 import { getWorldBounds } from "lib/graphing/mathEngine";
 import {
   DEFAULT_ODE_SOLVER_SCALAR,
@@ -273,6 +280,8 @@ export default function InteractiveSvgPlotApp() {
     functionId: string;
     pointId: string;
   } | null>(null);
+  const [selectedIntegrationHandle, setSelectedIntegrationHandle] =
+    useState<BivariateIntegrationHandle | null>(null);
   const [selectedOdeIC, setSelectedOdeIC] = useState<{
     itemId: string;
     icId: string;
@@ -418,6 +427,7 @@ export default function InteractiveSvgPlotApp() {
       paramValues: params.values,
       drawOrder: itemOrder,
       selectedInspectionPoint,
+      selectedIntegrationHandle,
       selectedOdeIC,
       selectedEquilibrium,
       selectedPeriodicOrbit,
@@ -449,6 +459,7 @@ export default function InteractiveSvgPlotApp() {
       params.values,
       itemOrder,
       selectedInspectionPoint,
+      selectedIntegrationHandle,
       selectedOdeIC,
       selectedEquilibrium,
       selectedPeriodicOrbit,
@@ -518,6 +529,27 @@ export default function InteractiveSvgPlotApp() {
     }
     return map;
   }, [compiled.contours]);
+
+  const bivariateIntegrationResults = useMemo(() => {
+    const map = new Map<string, BivariateIntegrationResult>();
+    for (const entry of compiled.contours) {
+      if (
+        !entry.fn ||
+        !hasAnyBivariateIntegrationEnabled(entry.item.integration)
+      ) {
+        continue;
+      }
+      map.set(
+        entry.item.id,
+        computeBivariateIntegrals(
+          entry.fn,
+          entry.item.integration,
+          params.values,
+        ),
+      );
+    }
+    return map;
+  }, [compiled.contours, params.values]);
 
   const vectorFieldInspectionResults = useMemo(() => {
     const map = new Map<string, VectorFieldInspectResult>();
@@ -1439,6 +1471,32 @@ export default function InteractiveSvgPlotApp() {
     ) => {
       setSelectedPeriodicOrbit(target);
     },
+    onSelectIntegrationHandle: (handle: BivariateIntegrationHandle | null) => {
+      setSelectedIntegrationHandle(handle);
+    },
+    onDragIntegrationHandle: (
+      handle: BivariateIntegrationHandle,
+      x: number,
+      y: number,
+    ) => {
+      setContourPlots((prev) => {
+        let changed = false;
+        const next = prev.map((c) => {
+          if (c.id !== handle.itemId || !c.integration) return c;
+          const updatedInteg = applyBivariateIntegrationHandleDrag(
+            c.integration,
+            handle,
+            x,
+            y,
+            params.values,
+          );
+          if (updatedInteg === c.integration) return c;
+          changed = true;
+          return { ...c, integration: updatedInteg };
+        });
+        return changed ? next : prev;
+      });
+    },
   };
 
   // Mount / unmount imperative SVG controller
@@ -1471,6 +1529,10 @@ export default function InteractiveSvgPlotApp() {
         callbacksRef.current.onSelectEquilibrium?.(target),
       onSelectPeriodicOrbit: (target) =>
         callbacksRef.current.onSelectPeriodicOrbit?.(target),
+      onSelectIntegrationHandle: (handle) =>
+        callbacksRef.current.onSelectIntegrationHandle?.(handle),
+      onDragIntegrationHandle: (handle, x, y) =>
+        callbacksRef.current.onDragIntegrationHandle?.(handle, x, y),
     });
     controllerRef.current = ctrl;
     return () => {
@@ -2221,6 +2283,18 @@ export default function InteractiveSvgPlotApp() {
               onAddInspectionPoint={(fnId) => addInspectionPoint(fnId)}
               onUpdateInspectionPoint={updateInspectionPoint}
               onRemoveInspectionPoint={removeInspectionPoint}
+              integrationResults={bivariateIntegrationResults}
+              onSelectIntegrationHandle={setSelectedIntegrationHandle}
+              getDefaultIntegrationBounds={() => {
+                const ctrl = controllerRef.current;
+                return ctrl
+                  ? getWorldBounds(
+                      ctrl.getTransform(),
+                      ctrl.getViewportSize().width,
+                      ctrl.getViewportSize().height,
+                    )
+                  : { xMin: -6, xMax: 6, yMin: -6, yMax: 6 };
+              }}
               odeResults={odeResults}
               odeEquilibria={odeEquilibria}
               selectedOdeIC={selectedOdeIC}

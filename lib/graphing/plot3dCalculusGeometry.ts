@@ -236,6 +236,12 @@ export interface CalculusOverlayCollectors {
   lb: LineBufferBuilder;
   ab: LineBufferBuilder;
   smb: SurfaceMeshBuilder;
+  /** Optional surface-attached triangle overlay buffer drawn above opaque/translucent surfaces without depth jitter. */
+  surfaceOverlaySmb?: SurfaceMeshBuilder;
+  /** Optional surface-attached line overlay buffer drawn above surfaces (gradient arrows, polygon borders, base polylines). */
+  surfaceOverlayLb?: LineBufferBuilder;
+  /** Optional emphasized surface-attached line overlay buffer drawn above surfaces (active path & projected curve). */
+  surfaceOverlayAb?: LineBufferBuilder;
   screenMarkers: Array<{
     world: Vec3;
     radius: number;
@@ -408,6 +414,7 @@ export function renderGradientFieldOverlay(
   const uniform = hexToRgba(uniformColorHex, 0.92);
   const useCellScale =
     cellSize !== undefined && Number.isFinite(cellSize) && cellSize > 1e-6;
+  const targetLb = c.surfaceOverlayLb ?? c.lb;
   for (const s of samples) {
     if (s.magnitude < 1e-6) continue;
     const gLen = v3Len(s.gradient);
@@ -424,7 +431,7 @@ export function renderGradientFieldOverlay(
       ? sampleColormap3D(colormap, tMag, 0.94, false)
       : uniform;
     pushArrow3D(
-      c.lb,
+      targetLb,
       v3Add(s.world, v3Scale(s.normal, 0.02)),
       v3Scale(s.gradient, len / gLen),
       col,
@@ -498,23 +505,69 @@ export function renderPlanarPolygonAndVolumeOverlay(
   polyHandleKind: "surfaceDoublePolyVertex" | "surfaceScalarPolyVertex",
   accentHex = "#06b6d4",
 ): void {
-  const borderCol = hexToRgba(accentHex, 0.95);
+  const borderCol = hexToRgba(accentHex, 0.96);
   const domFill = hexToRgba(accentHex, 0.18);
-  const volFill = hexToRgba(accentHex, 0.24);
-  const nRes = 14;
+  const volFill = hexToRgba(accentHex, 0.26);
+  const targetSmb = c.surfaceOverlaySmb ?? c.smb;
+  const targetLb = c.surfaceOverlayLb ?? c.lb;
+  const nRes = 28;
+  const up: Vec3 = { x: 0, y: 0, z: 1 };
 
-  const pushCell = (x0: number, y0: number, x1: number, y1: number) => {
-    const z00 = surfaceZFn(x0, y0);
-    const z10 = surfaceZFn(x1, y0);
-    const z11 = surfaceZFn(x1, y1);
-    const z01 = surfaceZFn(x0, y1);
+  const normalStep = (() => {
+    if (domainMode === "polygon" && polygon.length >= 3) {
+      const bb = polygonBoundingBox2D(polygon);
+      if (bb) {
+        return Math.max(
+          1e-4,
+          Math.max(bb.xMax - bb.xMin, bb.yMax - bb.yMin) * 0.002,
+        );
+      }
+    }
+    if (domainMode === "parametric") {
+      return Math.max(1e-4, Math.abs(param.uMax - param.uMin) * 0.002);
+    }
+    return Math.max(
+      1e-4,
+      Math.max(rect.xMax - rect.xMin, rect.yMax - rect.yMin) * 0.002,
+    );
+  })();
+
+  const evalNormal = (x: number, y: number): Vec3 => {
+    const zxp = surfaceZFn(x + normalStep, y);
+    const zxm = surfaceZFn(x - normalStep, y);
+    const zyp = surfaceZFn(x, y + normalStep);
+    const zym = surfaceZFn(x, y - normalStep);
+    if (![zxp, zxm, zyp, zym].every(Number.isFinite)) return up;
+    const dzdx = (zxp - zxm) / (2 * normalStep);
+    const dzdy = (zyp - zym) / (2 * normalStep);
+    const n = v3Normalize({ x: -dzdx, y: -dzdy, z: 1 });
+    return v3IsFinite(n) ? n : up;
+  };
+
+  // Emit domain triangles before projected surface triangles for deterministic, jitter-free layering
+  const domSmb = new SurfaceMeshBuilder();
+  const volSmb = showVolume ? new SurfaceMeshBuilder() : null;
+
+  const pushQuad = (
+    p00x: number,
+    p00y: number,
+    p10x: number,
+    p10y: number,
+    p11x: number,
+    p11y: number,
+    p01x: number,
+    p01y: number,
+  ) => {
+    const z00 = surfaceZFn(p00x, p00y);
+    const z10 = surfaceZFn(p10x, p10y);
+    const z11 = surfaceZFn(p11x, p11y);
+    const z01 = surfaceZFn(p01x, p01y);
     if (![z00, z10, z11, z01].every(Number.isFinite)) return;
     if (showDomain) {
-      const up: Vec3 = { x: 0, y: 0, z: 1 };
-      c.smb.pushTriangle(
-        { x: x0, y: y0, z: 0 },
-        { x: x1, y: y0, z: 0 },
-        { x: x1, y: y1, z: 0 },
+      domSmb.pushTriangle(
+        { x: p00x, y: p00y, z: 0 },
+        { x: p10x, y: p10y, z: 0 },
+        { x: p11x, y: p11y, z: 0 },
         up,
         up,
         up,
@@ -522,10 +575,10 @@ export function renderPlanarPolygonAndVolumeOverlay(
         domFill,
         domFill,
       );
-      c.smb.pushTriangle(
-        { x: x0, y: y0, z: 0 },
-        { x: x1, y: y1, z: 0 },
-        { x: x0, y: y1, z: 0 },
+      domSmb.pushTriangle(
+        { x: p00x, y: p00y, z: 0 },
+        { x: p11x, y: p11y, z: 0 },
+        { x: p01x, y: p01y, z: 0 },
         up,
         up,
         up,
@@ -534,14 +587,74 @@ export function renderPlanarPolygonAndVolumeOverlay(
         domFill,
       );
     }
-    if (showVolume) {
-      const up: Vec3 = { x: 0, y: 0, z: 1 };
-      const p00 = { x: x0, y: y0, z: z00 };
-      const p10 = { x: x1, y: y0, z: z10 };
-      const p11 = { x: x1, y: y1, z: z11 };
-      const p01 = { x: x0, y: y1, z: z01 };
-      c.smb.pushTriangle(p00, p10, p11, up, up, up, volFill, volFill, volFill);
-      c.smb.pushTriangle(p00, p11, p01, up, up, up, volFill, volFill, volFill);
+    if (volSmb) {
+      const p00 = { x: p00x, y: p00y, z: z00 };
+      const p10 = { x: p10x, y: p10y, z: z10 };
+      const p11 = { x: p11x, y: p11y, z: z11 };
+      const p01 = { x: p01x, y: p01y, z: z01 };
+      const n00 = evalNormal(p00x, p00y);
+      const n10 = evalNormal(p10x, p10y);
+      const n11 = evalNormal(p11x, p11y);
+      const n01 = evalNormal(p01x, p01y);
+      volSmb.pushTriangle(
+        p00,
+        p10,
+        p11,
+        n00,
+        n10,
+        n11,
+        volFill,
+        volFill,
+        volFill,
+      );
+      volSmb.pushTriangle(
+        p00,
+        p11,
+        p01,
+        n00,
+        n11,
+        n01,
+        volFill,
+        volFill,
+        volFill,
+      );
+    }
+  };
+
+  const pushCell = (x0: number, y0: number, x1: number, y1: number) => {
+    pushQuad(x0, y0, x1, y0, x1, y1, x0, y1);
+  };
+
+  const flushOverlayTris = () => {
+    const domArr = domSmb.toArrays().translucent;
+    for (let i = 0; i < domArr.length; i += 39) {
+      targetSmb.pushTriangle(
+        { x: domArr[i], y: domArr[i + 1], z: domArr[i + 2] },
+        { x: domArr[i + 13], y: domArr[i + 14], z: domArr[i + 15] },
+        { x: domArr[i + 26], y: domArr[i + 27], z: domArr[i + 28] },
+        { x: domArr[i + 3], y: domArr[i + 4], z: domArr[i + 5] },
+        { x: domArr[i + 16], y: domArr[i + 17], z: domArr[i + 18] },
+        { x: domArr[i + 29], y: domArr[i + 30], z: domArr[i + 31] },
+        [domArr[i + 6], domArr[i + 7], domArr[i + 8], domArr[i + 9]],
+        [domArr[i + 19], domArr[i + 20], domArr[i + 21], domArr[i + 22]],
+        [domArr[i + 32], domArr[i + 33], domArr[i + 34], domArr[i + 35]],
+      );
+    }
+    if (volSmb) {
+      const volArr = volSmb.toArrays().translucent;
+      for (let i = 0; i < volArr.length; i += 39) {
+        targetSmb.pushTriangle(
+          { x: volArr[i], y: volArr[i + 1], z: volArr[i + 2] },
+          { x: volArr[i + 13], y: volArr[i + 14], z: volArr[i + 15] },
+          { x: volArr[i + 26], y: volArr[i + 27], z: volArr[i + 28] },
+          { x: volArr[i + 3], y: volArr[i + 4], z: volArr[i + 5] },
+          { x: volArr[i + 16], y: volArr[i + 17], z: volArr[i + 18] },
+          { x: volArr[i + 29], y: volArr[i + 30], z: volArr[i + 31] },
+          [volArr[i + 6], volArr[i + 7], volArr[i + 8], volArr[i + 9]],
+          [volArr[i + 19], volArr[i + 20], volArr[i + 21], volArr[i + 22]],
+          [volArr[i + 32], volArr[i + 33], volArr[i + 34], volArr[i + 35]],
+        );
+      }
     }
   };
 
@@ -562,6 +675,7 @@ export function renderPlanarPolygonAndVolumeOverlay(
         );
       }
     }
+    flushOverlayTris();
     const corners: Point2D[] = [
       { x: rect.xMin, y: rect.yMin },
       { x: rect.xMax, y: rect.yMin },
@@ -572,7 +686,7 @@ export function renderPlanarPolygonAndVolumeOverlay(
       const a = corners[e];
       const b = corners[(e + 1) % 4];
       if (showDomain)
-        c.lb.pushLine(
+        targetLb.pushLine(
           { x: a.x, y: a.y, z: 0.01 },
           { x: b.x, y: b.y, z: 0.01 },
           borderCol,
@@ -580,14 +694,14 @@ export function renderPlanarPolygonAndVolumeOverlay(
       if (showVolume) {
         const za = surfaceZFn(a.x, a.y);
         if (Number.isFinite(za))
-          c.lb.pushLine(
+          targetLb.pushLine(
             { x: a.x, y: a.y, z: 0 },
             { x: a.x, y: a.y, z: za },
             hexToRgba(accentHex, 0.55),
           );
-        for (let s = 0; s < 16; s++) {
-          const t0 = s / 16;
-          const t1 = (s + 1) / 16;
+        for (let s = 0; s < 24; s++) {
+          const t0 = s / 24;
+          const t1 = (s + 1) / 24;
           const x0 = a.x + (b.x - a.x) * t0;
           const y0 = a.y + (b.y - a.y) * t0;
           const x1 = a.x + (b.x - a.x) * t1;
@@ -595,9 +709,9 @@ export function renderPlanarPolygonAndVolumeOverlay(
           const z0 = surfaceZFn(x0, y0);
           const z1 = surfaceZFn(x1, y1);
           if (Number.isFinite(z0) && Number.isFinite(z1)) {
-            c.lb.pushLine(
-              { x: x0, y: y0, z: z0 + 0.02 },
-              { x: x1, y: y1, z: z1 + 0.02 },
+            targetLb.pushLine(
+              { x: x0, y: y0, z: z0 },
+              { x: x1, y: y1, z: z1 },
               borderCol,
             );
           }
@@ -607,28 +721,72 @@ export function renderPlanarPolygonAndVolumeOverlay(
   } else if (domainMode === "polygon" && polygon.length >= 3) {
     const bb = polygonBoundingBox2D(polygon);
     if (bb) {
+      // Adaptive boundary refinement eliminates coarse cell popping during interactive polygon edits
+      const pushPolyCell = (
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        depth: number,
+      ) => {
+        const in00 = isPointInPolygon2D(x0, y0, polygon);
+        const in10 = isPointInPolygon2D(x1, y0, polygon);
+        const in11 = isPointInPolygon2D(x1, y1, polygon);
+        const in01 = isPointInPolygon2D(x0, y1, polygon);
+        const inCount =
+          (in00 ? 1 : 0) + (in10 ? 1 : 0) + (in11 ? 1 : 0) + (in01 ? 1 : 0);
+        if (inCount === 4) {
+          pushCell(x0, y0, x1, y1);
+          return;
+        }
+        const cx = 0.5 * (x0 + x1);
+        const cy = 0.5 * (y0 + y1);
+        const inCenter = isPointInPolygon2D(cx, cy, polygon);
+        if (inCount === 0 && !inCenter) {
+          // Check if any polygon vertex falls inside this cell (thin spike)
+          if (depth === 0) return;
+          let hasVert = false;
+          for (let k = 0; k < polygon.length; k++) {
+            const p = polygon[k];
+            if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) {
+              hasVert = true;
+              break;
+            }
+          }
+          if (!hasVert) return;
+        }
+        if (depth <= 0) {
+          if (inCenter || inCount >= 2) {
+            pushCell(x0, y0, x1, y1);
+          }
+          return;
+        }
+        pushPolyCell(x0, y0, cx, cy, depth - 1);
+        pushPolyCell(cx, y0, x1, cy, depth - 1);
+        pushPolyCell(cx, cy, x1, y1, depth - 1);
+        pushPolyCell(x0, cy, cx, y1, depth - 1);
+      };
+
       const dx = (bb.xMax - bb.xMin) / nRes;
       const dy = (bb.yMax - bb.yMin) / nRes;
       for (let i = 0; i < nRes; i++) {
         for (let j = 0; j < nRes; j++) {
-          const cx = bb.xMin + (i + 0.5) * dx;
-          const cy = bb.yMin + (j + 0.5) * dy;
-          if (isPointInPolygon2D(cx, cy, polygon)) {
-            pushCell(
-              bb.xMin + i * dx,
-              bb.yMin + j * dy,
-              bb.xMin + (i + 1) * dx,
-              bb.yMin + (j + 1) * dy,
-            );
-          }
+          pushPolyCell(
+            bb.xMin + i * dx,
+            bb.yMin + j * dy,
+            bb.xMin + (i + 1) * dx,
+            bb.yMin + (j + 1) * dy,
+            2,
+          );
         }
       }
+      flushOverlayTris();
     }
     for (let i = 0; i < polygon.length; i++) {
       const a = polygon[i];
       const b = polygon[(i + 1) % polygon.length];
       if (showDomain)
-        c.lb.pushLine(
+        targetLb.pushLine(
           { x: a.x, y: a.y, z: 0.01 },
           { x: b.x, y: b.y, z: 0.01 },
           borderCol,
@@ -649,14 +807,14 @@ export function renderPlanarPolygonAndVolumeOverlay(
       if (showVolume) {
         const za = surfaceZFn(a.x, a.y);
         if (Number.isFinite(za))
-          c.lb.pushLine(
+          targetLb.pushLine(
             { x: a.x, y: a.y, z: 0 },
             { x: a.x, y: a.y, z: za },
             hexToRgba(accentHex, 0.55),
           );
-        for (let s = 0; s < 12; s++) {
-          const t0 = s / 12;
-          const t1 = (s + 1) / 12;
+        for (let s = 0; s < 20; s++) {
+          const t0 = s / 20;
+          const t1 = (s + 1) / 20;
           const x0 = a.x + (b.x - a.x) * t0;
           const y0 = a.y + (b.y - a.y) * t0;
           const x1 = a.x + (b.x - a.x) * t1;
@@ -664,9 +822,9 @@ export function renderPlanarPolygonAndVolumeOverlay(
           const z0 = surfaceZFn(x0, y0);
           const z1 = surfaceZFn(x1, y1);
           if (Number.isFinite(z0) && Number.isFinite(z1)) {
-            c.lb.pushLine(
-              { x: x0, y: y0, z: z0 + 0.02 },
-              { x: x1, y: y1, z: z1 + 0.02 },
+            targetLb.pushLine(
+              { x: x0, y: y0, z: z0 },
+              { x: x1, y: y1, z: z1 },
               borderCol,
             );
           }
@@ -680,6 +838,7 @@ export function renderPlanarPolygonAndVolumeOverlay(
     param.uMax > param.uMin
   ) {
     const du = (param.uMax - param.uMin) / nRes;
+    const ny = 12;
     for (let i = 0; i < nRes; i++) {
       const u0 = param.uMin + i * du;
       const u1 = u0 + du;
@@ -689,26 +848,174 @@ export function renderPlanarPolygonAndVolumeOverlay(
       const y1b = param.yMaxFn(u1);
       if (![y0a, y1a, y0b, y1b].every(Number.isFinite)) continue;
       if (showDomain) {
-        c.lb.pushLine(
+        targetLb.pushLine(
           { x: u0, y: y0a, z: 0.01 },
           { x: u1, y: y0b, z: 0.01 },
           borderCol,
         );
-        c.lb.pushLine(
+        targetLb.pushLine(
           { x: u0, y: y1a, z: 0.01 },
           { x: u1, y: y1b, z: 0.01 },
           borderCol,
         );
       }
-      if (y1a > y0a && y1b > y0b) {
-        const yLo = 0.5 * (y0a + y0b);
-        const yHi = 0.5 * (y1a + y1b);
-        const dy = (yHi - yLo) / 8;
-        for (let j = 0; j < 8; j++) {
-          pushCell(u0, yLo + j * dy, u1, yLo + (j + 1) * dy);
+      if (showVolume) {
+        const za0 = surfaceZFn(u0, y0a);
+        const za1 = surfaceZFn(u1, y0b);
+        const zb0 = surfaceZFn(u0, y1a);
+        const zb1 = surfaceZFn(u1, y1b);
+        if (Number.isFinite(za0) && Number.isFinite(za1)) {
+          targetLb.pushLine(
+            { x: u0, y: y0a, z: za0 },
+            { x: u1, y: y0b, z: za1 },
+            borderCol,
+          );
+        }
+        if (Number.isFinite(zb0) && Number.isFinite(zb1)) {
+          targetLb.pushLine(
+            { x: u0, y: y1a, z: zb0 },
+            { x: u1, y: y1b, z: zb1 },
+            borderCol,
+          );
+        }
+      }
+      if (y1a > y0a || y1b > y0b) {
+        for (let j = 0; j < ny; j++) {
+          const t0 = j / ny;
+          const t1 = (j + 1) / ny;
+          const p00y = y0a + (y1a - y0a) * t0;
+          const p01y = y0a + (y1a - y0a) * t1;
+          const p10y = y0b + (y1b - y0b) * t0;
+          const p11y = y0b + (y1b - y0b) * t1;
+          pushQuad(u0, p00y, u1, p10y, u1, p11y, u0, p01y);
         }
       }
     }
+    flushOverlayTris();
+  }
+}
+
+function pushAdaptiveProjectedSegment(
+  lb: LineBufferBuilder,
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  surfaceZFn: (x: number, y: number) => number,
+  color: RGBA,
+  options?: {
+    minBaseSegs?: number;
+    maxBaseSegs?: number;
+    targetStep?: number;
+    maxDepth?: number;
+    maxTotalSegs?: number;
+    relTol?: number;
+    onFirstFinite?: (p: Vec3) => void;
+  },
+): void {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const segLen = Math.hypot(dx, dy);
+  if (!Number.isFinite(segLen) || segLen < 1e-8) return;
+
+  const minBase = options?.minBaseSegs ?? 16;
+  const maxBase = options?.maxBaseSegs ?? 256;
+  const targetStep = options?.targetStep ?? 0.18;
+  const maxDepth = options?.maxDepth ?? 5;
+  const maxTotalSegs = options?.maxTotalSegs ?? 2048;
+  const relTol = options?.relTol ?? 0.005;
+
+  const baseSegs = Math.min(
+    maxBase,
+    Math.max(minBase, Math.ceil(segLen / targetStep)),
+  );
+  const baseTs = new Array<number>(baseSegs + 1);
+  const baseZs = new Array<number>(baseSegs + 1);
+  let zMin = Infinity;
+  let zMax = -Infinity;
+  let firstFiniteEmitted = false;
+
+  for (let s = 0; s <= baseSegs; s++) {
+    const t = s / baseSegs;
+    const z = surfaceZFn(a.x + dx * t, a.y + dy * t);
+    baseTs[s] = t;
+    baseZs[s] = z;
+    if (Number.isFinite(z)) {
+      if (z < zMin) zMin = z;
+      if (z > zMax) zMax = z;
+    }
+  }
+
+  const zRange =
+    Number.isFinite(zMin) && Number.isFinite(zMax)
+      ? Math.max(1e-3, zMax - zMin)
+      : 1;
+  const tol = zRange * relTol;
+  let emitted = 0;
+
+  const emitSpan = (
+    t0: number,
+    z0: number,
+    t1: number,
+    z1: number,
+    depth: number,
+    remainingBase: number,
+  ): void => {
+    const finite0 = Number.isFinite(z0);
+    const finite1 = Number.isFinite(z1);
+    const spanLen = segLen * (t1 - t0);
+    const canSplit =
+      depth < maxDepth &&
+      emitted + remainingBase + 1 < maxTotalSegs &&
+      spanLen > 1e-4;
+
+    if (canSplit) {
+      if (finite0 && finite1) {
+        const tm = 0.5 * (t0 + t1);
+        const zm = surfaceZFn(a.x + dx * tm, a.y + dy * tm);
+        if (Number.isFinite(zm)) {
+          const zLin = 0.5 * (z0 + z1);
+          const err = Math.abs(zm - zLin);
+          // Avoid spending the whole budget on discontinuities/poles
+          const isJump = Math.abs(z1 - z0) > 4 * zRange && depth >= 2;
+          if (!isJump && err > tol) {
+            emitSpan(t0, z0, tm, zm, depth + 1, remainingBase + 1);
+            emitSpan(tm, zm, t1, z1, depth + 1, remainingBase);
+            return;
+          }
+        } else if (depth < 2) {
+          emitSpan(t0, z0, tm, zm, depth + 1, remainingBase + 1);
+          emitSpan(tm, zm, t1, z1, depth + 1, remainingBase);
+          return;
+        }
+      } else if (depth < 2) {
+        const tm = 0.5 * (t0 + t1);
+        const zm = surfaceZFn(a.x + dx * tm, a.y + dy * tm);
+        emitSpan(t0, z0, tm, zm, depth + 1, remainingBase + 1);
+        emitSpan(tm, zm, t1, z1, depth + 1, remainingBase);
+        return;
+      }
+    }
+
+    if (finite0 && finite1) {
+      const p0: Vec3 = { x: a.x + dx * t0, y: a.y + dy * t0, z: z0 };
+      const p1: Vec3 = { x: a.x + dx * t1, y: a.y + dy * t1, z: z1 };
+      if (!firstFiniteEmitted && options?.onFirstFinite) {
+        firstFiniteEmitted = true;
+        options.onFirstFinite(p0);
+      }
+      lb.pushLine(p0, p1, color);
+      emitted++;
+    }
+  };
+
+  for (let s = 0; s < baseSegs; s++) {
+    emitSpan(
+      baseTs[s],
+      baseZs[s],
+      baseTs[s + 1],
+      baseZs[s + 1],
+      0,
+      baseSegs - s - 1,
+    );
   }
 }
 
@@ -745,9 +1052,11 @@ export function renderSurfaceLineIntegralOverlay(
   const pts = samplePath();
   if (pts.length < 2) return;
 
+  const targetLb = c.surfaceOverlayLb ?? c.lb;
+  const targetAb = c.surfaceOverlayAb ?? c.ab;
   if (cfg.showPath) {
     for (let i = 0; i < pts.length - 1; i++)
-      c.lb.pushLine(pts[i], pts[i + 1], baseCol);
+      targetLb.pushLine(pts[i], pts[i + 1], baseCol);
   }
 
   const sliced = slicePolylineByFraction3D(pts, cfg.boundA, cfg.boundB);
@@ -755,33 +1064,26 @@ export function renderSurfaceLineIntegralOverlay(
     for (let i = 0; i < sliced.subVertices.length - 1; i++) {
       const a = sliced.subVertices[i];
       const b = sliced.subVertices[i + 1];
-      if (cfg.showPath) c.ab.pushLine(a, b, activeCol);
+      if (cfg.showPath) targetAb.pushLine(a, b, activeCol);
       if (cfg.showProjection && surfaceZFn) {
-        const segs = 10;
-        for (let s = 0; s < segs; s++) {
-          const t0 = s / segs;
-          const t1 = (s + 1) / segs;
-          const x0 = a.x + (b.x - a.x) * t0;
-          const y0 = a.y + (b.y - a.y) * t0;
-          const x1 = a.x + (b.x - a.x) * t1;
-          const y1 = a.y + (b.y - a.y) * t1;
-          const z0 = surfaceZFn(x0, y0);
-          const z1 = surfaceZFn(x1, y1);
-          if (Number.isFinite(z0) && Number.isFinite(z1)) {
-            c.ab.pushLine(
-              { x: x0, y: y0, z: z0 + 0.03 },
-              { x: x1, y: y1, z: z1 + 0.03 },
-              projCol,
-            );
-            if (s === 0 && i === 0) {
-              c.lb.pushLine(
-                { x: x0, y: y0, z: 0 },
-                { x: x0, y: y0, z: z0 },
-                [0.98, 0.55, 0.18, 0.45],
-              );
-            }
-          }
-        }
+        const isFirstSeg = i === 0;
+        pushAdaptiveProjectedSegment(targetAb, a, b, surfaceZFn, projCol, {
+          minBaseSegs: cfg.mode === "polyline" ? 16 : 1,
+          maxBaseSegs: cfg.mode === "polyline" ? 256 : 24,
+          targetStep: 0.18,
+          maxDepth: 5,
+          maxTotalSegs: cfg.mode === "polyline" ? 2048 : 128,
+          relTol: 0.005,
+          onFirstFinite: isFirstSeg
+            ? (p0) => {
+                targetLb.pushLine(
+                  { x: p0.x, y: p0.y, z: 0 },
+                  p0,
+                  [0.98, 0.55, 0.18, 0.45],
+                );
+              }
+            : undefined,
+        });
       }
     }
   }

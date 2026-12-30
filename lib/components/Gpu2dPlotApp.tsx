@@ -93,6 +93,7 @@ import {
 import {
   buildGizmoMesh3D,
   computeGizmoScale,
+  dragRayOnPlane,
   evaluateSurfaceTangents3D,
   pickGizmoHandle,
   projectPointOntoCurve3D,
@@ -313,6 +314,19 @@ import {
   type VectorFieldInspectResult,
 } from "lib/graphing/bivariateCalculus";
 import {
+  BIVARIATE_INTEGRATION_COLORS,
+  applyBivariateIntegrationHandleDrag,
+  buildBivariateIntegrationOverlayGeometry,
+  computeBivariateIntegrals,
+  hasAnyBivariateIntegrationEnabled,
+  hitTestBivariateIntegrationHandle,
+  isSameBivariateIntegrationHandle,
+  triangulatePolygon2D,
+  type BivariateIntegrationHandle,
+  type BivariateIntegrationOverlay2D,
+  type BivariateIntegrationResult,
+} from "lib/graphing/bivariateIntegration";
+import {
   DEFAULT_QUIVER_SETTINGS,
   DEFAULT_STREAMLINE_SETTINGS,
   buildStreamlineSegmentsWithRange,
@@ -467,6 +481,11 @@ type DragState =
       pointerId: number;
       functionId: string;
       pointId: string;
+    }
+  | {
+      kind: "bivariateIntegration";
+      pointerId: number;
+      handle: BivariateIntegrationHandle;
     }
   | {
       kind: "odeIC";
@@ -955,6 +974,13 @@ function getGizmoConfigForHandle3D(
       dirU: { x: 1, y: 0, z: 0 },
       dirV: { x: 0, y: 1, z: 0 },
     };
+  }
+  if (
+    handle.kind === "surfaceLineVertex" ||
+    handle.kind === "surfaceDoublePolyVertex" ||
+    handle.kind === "surfaceScalarPolyVertex"
+  ) {
+    return { mode: "surfaceXY" };
   }
   return { mode: "full" };
 }
@@ -2832,6 +2858,8 @@ export default function Gpu2dPlotApp() {
     itemId: string;
     cpId: string;
   } | null>(null);
+  const [selectedBivariateIntHandle, setSelectedBivariateIntHandle] =
+    useState<BivariateIntegrationHandle | null>(null);
   const [selectedOdeIC, setSelectedOdeIC] = useState<{
     itemId: string;
     icId: string;
@@ -3386,6 +3414,47 @@ export default function Gpu2dPlotApp() {
     }
     return map;
   }, [activeVisualizations, compiled.scalarMap, coordSystem]);
+
+  const bivariateIntegrationResults = useMemo(() => {
+    const map = new Map<string, BivariateIntegrationResult>();
+    if (coordSystem === "complex") return map;
+    for (const item of activeVisualizations) {
+      if (
+        item.kind !== "contour" ||
+        !hasAnyBivariateIntegrationEnabled(item.integration)
+      ) {
+        continue;
+      }
+      const c = compiled.scalarMap.get(item.id);
+      if (!c?.evaluator) continue;
+      map.set(
+        item.id,
+        computeBivariateIntegrals(c.evaluator, item.integration, params.values),
+      );
+    }
+    return map;
+  }, [activeVisualizations, compiled.scalarMap, coordSystem, params.values]);
+
+  const bivariateIntegrationOverlays = useMemo(() => {
+    const list: BivariateIntegrationOverlay2D[] = [];
+    if (coordSystem === "complex") return list;
+    for (const item of activeVisualizations) {
+      if (
+        !item.visible ||
+        item.kind !== "contour" ||
+        !hasAnyBivariateIntegrationEnabled(item.integration)
+      ) {
+        continue;
+      }
+      const ov = buildBivariateIntegrationOverlayGeometry(
+        item.id,
+        item.integration,
+        params.values,
+      );
+      if (ov) list.push(ov);
+    }
+    return list;
+  }, [activeVisualizations, coordSystem, params.values]);
 
   const vectorFieldInspectionResults = useMemo(() => {
     const map = new Map<string, VectorFieldInspectResult>();
@@ -6684,6 +6753,228 @@ export default function Gpu2dPlotApp() {
           }
         }
 
+        // 5e-iii. Bivariate f(x,y) integration overlays (line, double, surface)
+        for (const ov of bivariateIntegrationOverlays) {
+          const pushRegion = (
+            reg: NonNullable<BivariateIntegrationOverlay2D["double"]>,
+            fillRgba: [number, number, number, number],
+            strokeRgba: [number, number, number, number],
+            kindPrefix: "double" | "surface",
+          ) => {
+            for (const poly of reg.fillPolygons) {
+              const tris = triangulatePolygon2D(poly);
+              for (const [a, b, c] of tris) {
+                const sa = worldToScreen(a.x, a.y, transform);
+                const sb = worldToScreen(b.x, b.y, transform);
+                const sc = worldToScreen(c.x, c.y, transform);
+                integralTriangles.push(
+                  { x: sa.x, y: sa.y, sign: 1, color: fillRgba },
+                  { x: sb.x, y: sb.y, sign: 1, color: fillRgba },
+                  { x: sc.x, y: sc.y, sign: 1, color: fillRgba },
+                );
+              }
+            }
+            const n = reg.outline.length;
+            const segTotal = reg.closed ? n : Math.max(0, n - 1);
+            for (let i = 0; i < segTotal; i++) {
+              const p0 = worldToScreen(
+                reg.outline[i].x,
+                reg.outline[i].y,
+                transform,
+              );
+              const p1 = worldToScreen(
+                reg.outline[(i + 1) % n].x,
+                reg.outline[(i + 1) % n].y,
+                transform,
+              );
+              strokes.push({
+                x1: p0.x,
+                y1: p0.y,
+                x2: p1.x,
+                y2: p1.y,
+                halfWidth: 1.35,
+                color: strokeRgba,
+              });
+            }
+            reg.vertices.forEach((v, idx) => {
+              const sp = worldToScreen(v.x, v.y, transform);
+              const h: BivariateIntegrationHandle =
+                kindPrefix === "double"
+                  ? { kind: "doublePolyVertex", itemId: ov.itemId, index: idx }
+                  : {
+                      kind: "surfacePolyVertex",
+                      itemId: ov.itemId,
+                      index: idx,
+                    };
+              const isSel = isSameBivariateIntegrationHandle(
+                selectedBivariateIntHandle,
+                h,
+              );
+              markers.push({
+                cx: sp.x,
+                cy: sp.y,
+                radius: isSel ? 7 : 5,
+                fill: [strokeRgba[0], strokeRgba[1], strokeRgba[2], 0.95],
+                stroke: [1, 1, 1, 0.96],
+                strokeWidth: isSel ? 2.2 : 1.5,
+                shape: 0,
+              });
+            });
+            for (const rc of reg.rectCorners) {
+              const sp = worldToScreen(rc.x, rc.y, transform);
+              const h: BivariateIntegrationHandle =
+                kindPrefix === "double"
+                  ? {
+                      kind: "doubleRectCorner",
+                      itemId: ov.itemId,
+                      corner: rc.corner,
+                    }
+                  : {
+                      kind: "surfaceRectCorner",
+                      itemId: ov.itemId,
+                      corner: rc.corner,
+                    };
+              const isSel = isSameBivariateIntegrationHandle(
+                selectedBivariateIntHandle,
+                h,
+              );
+              markers.push({
+                cx: sp.x,
+                cy: sp.y,
+                radius: isSel ? 6.5 : 4.5,
+                fill: [strokeRgba[0], strokeRgba[1], strokeRgba[2], 0.95],
+                stroke: [1, 1, 1, 0.96],
+                strokeWidth: isSel ? 2.0 : 1.4,
+                shape: 1,
+              });
+            }
+          };
+
+          if (ov.double) {
+            pushRegion(
+              ov.double,
+              [0.024, 0.714, 0.831, 0.16],
+              hexToRgba(BIVARIATE_INTEGRATION_COLORS.doubleStroke, 0.95),
+              "double",
+            );
+          }
+          if (ov.surface) {
+            pushRegion(
+              ov.surface,
+              [0.545, 0.361, 0.965, 0.16],
+              hexToRgba(BIVARIATE_INTEGRATION_COLORS.surfaceStroke, 0.95),
+              "surface",
+            );
+          }
+          if (ov.line) {
+            const baseCol = hexToRgba(
+              BIVARIATE_INTEGRATION_COLORS.lineBase,
+              0.45,
+            );
+            const activeCol = hexToRgba(
+              BIVARIATE_INTEGRATION_COLORS.lineActive,
+              0.98,
+            );
+            for (let i = 0; i < ov.line.basePath.length - 1; i++) {
+              const p0 = worldToScreen(
+                ov.line.basePath[i].x,
+                ov.line.basePath[i].y,
+                transform,
+              );
+              const p1 = worldToScreen(
+                ov.line.basePath[i + 1].x,
+                ov.line.basePath[i + 1].y,
+                transform,
+              );
+              strokes.push({
+                x1: p0.x,
+                y1: p0.y,
+                x2: p1.x,
+                y2: p1.y,
+                halfWidth: 1.0,
+                color: baseCol,
+              });
+            }
+            for (let i = 0; i < ov.line.activePath.length - 1; i++) {
+              const p0 = worldToScreen(
+                ov.line.activePath[i].x,
+                ov.line.activePath[i].y,
+                transform,
+              );
+              const p1 = worldToScreen(
+                ov.line.activePath[i + 1].x,
+                ov.line.activePath[i + 1].y,
+                transform,
+              );
+              strokes.push({
+                x1: p0.x,
+                y1: p0.y,
+                x2: p1.x,
+                y2: p1.y,
+                halfWidth: 2.0,
+                color: activeCol,
+              });
+            }
+            ov.line.vertices.forEach((v, idx) => {
+              const sp = worldToScreen(v.x, v.y, transform);
+              const isSel = isSameBivariateIntegrationHandle(
+                selectedBivariateIntHandle,
+                {
+                  kind: "lineVertex",
+                  itemId: ov.itemId,
+                  index: idx,
+                },
+              );
+              markers.push({
+                cx: sp.x,
+                cy: sp.y,
+                radius: isSel ? 7 : 5,
+                fill: hexToRgba(BIVARIATE_INTEGRATION_COLORS.lineBase, 0.95),
+                stroke: [1, 1, 1, 0.96],
+                strokeWidth: isSel ? 2.2 : 1.5,
+                shape: 0,
+              });
+            });
+            for (const bound of ["a", "b"] as const) {
+              const bp = bound === "a" ? ov.line.boundA : ov.line.boundB;
+              if (!bp) continue;
+              const sp = worldToScreen(bp.x, bp.y, transform);
+              const isSel = isSameBivariateIntegrationHandle(
+                selectedBivariateIntHandle,
+                {
+                  kind: "lineBound",
+                  itemId: ov.itemId,
+                  bound,
+                },
+              );
+              markers.push({
+                cx: sp.x,
+                cy: sp.y,
+                radius: isSel ? 7.5 : 6,
+                fill: hexToRgba(
+                  bound === "a"
+                    ? BIVARIATE_INTEGRATION_COLORS.boundA
+                    : BIVARIATE_INTEGRATION_COLORS.boundB,
+                  1,
+                ),
+                stroke: [1, 1, 1, 1],
+                strokeWidth: isSel ? 2.2 : 1.5,
+                shape: 1,
+              });
+              labels.push({
+                text: bound === "a" ? "A" : "B",
+                x: sp.x,
+                y: sp.y - 12,
+                alignX: "center",
+                alignY: "bottom",
+                color: palette.labelText,
+                bg: palette.labelBg,
+                fontSizePx: 10,
+              });
+            }
+          }
+        }
+
         // 5f. 2D vector field inspection points (marker, local vector arrow, compact readout)
         for (const item of visualizations) {
           if (!item.visible || item.kind !== "quiver") continue;
@@ -7331,6 +7622,8 @@ export default function Gpu2dPlotApp() {
       intersectionItems,
       intersectionResults,
       bivariateInspectionResults,
+      bivariateIntegrationOverlays,
+      selectedBivariateIntHandle,
       vectorFieldInspectionResults,
       selectedInspectionPoint,
       criticalPoints2d,
@@ -8380,6 +8673,9 @@ export default function Gpu2dPlotApp() {
     const axisLineParts: Float32Array[] = [];
     const lineParts: Float32Array[] = [];
     const contourParts: Float32Array[] = [];
+    const surfOverlayTriParts: Float32Array[] = [];
+    const surfOverlayLineParts: Float32Array[] = [];
+    const surfOverlayAccentParts: Float32Array[] = [];
     const pickableSurfaces: PickableSurface[] = [];
     const pickableCurves: PickableCurve[] = [];
     const screenLabels: Plot3DSceneData["screenLabels"] = [];
@@ -9249,10 +9545,16 @@ export default function Gpu2dPlotApp() {
       const calcLb = new LineBufferBuilder();
       const calcAb = new LineBufferBuilder();
       const calcSmb = new SurfaceMeshBuilder();
+      const surfOverlayLb = new LineBufferBuilder();
+      const surfOverlayAb = new LineBufferBuilder();
+      const surfOverlaySmb = new SurfaceMeshBuilder();
       const collectors: CalculusOverlayCollectors = {
         lb: calcLb,
         ab: calcAb,
         smb: calcSmb,
+        surfaceOverlayLb: surfOverlayLb,
+        surfaceOverlayAb: surfOverlayAb,
+        surfaceOverlaySmb: surfOverlaySmb,
         screenMarkers,
         screenLabels,
         labelText: palette.labelText,
@@ -9657,25 +9959,34 @@ export default function Gpu2dPlotApp() {
         sawTranslucent = true;
         allTranslucentWireframe = false;
       }
-    }
+      const surfOverlayLineArr = surfOverlayLb.toArray();
+      if (surfOverlayLineArr.length > 0)
+        surfOverlayLineParts.push(surfOverlayLineArr);
+      const surfOverlayAccentArr = surfOverlayAb.toArray();
+      if (surfOverlayAccentArr.length > 0)
+        surfOverlayAccentParts.push(surfOverlayAccentArr);
+      const { translucent: surfOverlayTriArr } = surfOverlaySmb.toArrays();
+      if (surfOverlayTriArr.length > 0)
+        surfOverlayTriParts.push(surfOverlayTriArr);
 
-    // Pinned 3D points
-    for (const pin of pins3d) {
-      screenMarkers.push({
-        world: pin.world,
-        radius: 6,
-        fill: [0.15, 0.39, 0.92, 1],
-        stroke: [1, 1, 1, 0.95],
-        strokeWidth: 2,
-        shape: 0,
-      });
-      screenLabels.push({
-        text: pin.label,
-        world: { x: pin.world.x, y: pin.world.y, z: pin.world.z + 0.22 },
-        color: palette.labelText,
-        bg: palette.labelBg,
-        fontSizePx: 11,
-      });
+      // Pinned 3D points
+      for (const pin of pins3d) {
+        screenMarkers.push({
+          world: pin.world,
+          radius: 6,
+          fill: [0.15, 0.39, 0.92, 1],
+          stroke: [1, 1, 1, 0.95],
+          strokeWidth: 2,
+          shape: 0,
+        });
+        screenLabels.push({
+          text: pin.label,
+          world: { x: pin.world.x, y: pin.world.y, z: pin.world.z + 0.22 },
+          color: palette.labelText,
+          bg: palette.labelBg,
+          fontSizePx: 11,
+        });
+      }
     }
 
     meshRev3dRef.current += 1;
@@ -9693,6 +10004,11 @@ export default function Gpu2dPlotApp() {
           lineVertices: concatFloat32(lineParts),
           axisLineVertices: concatFloat32(axisLineParts),
           contourLineVertices: concatFloat32(contourParts),
+          surfaceOverlayTriVertices: concatFloat32(surfOverlayTriParts),
+          surfaceOverlayLineVertices: concatFloat32(surfOverlayLineParts),
+          surfaceOverlayAccentLineVertices: concatFloat32(
+            surfOverlayAccentParts,
+          ),
           meshRevision: meshRev3dRef.current,
           useTranslucentDepthPrepass:
             sawTranslucent && !allTranslucentWireframe,
@@ -10289,6 +10605,23 @@ export default function Gpu2dPlotApp() {
         }
       }
 
+      if (!best && bivariateIntegrationOverlays.length > 0) {
+        const hit = hitTestBivariateIntegrationHandle(
+          bivariateIntegrationOverlays,
+          (wx, wy) => worldToScreen(wx, wy, transform),
+          sx,
+          sy,
+          12,
+        );
+        if (hit) {
+          best = {
+            kind: "bivariateIntegration",
+            pointerId: -1,
+            handle: hit,
+          };
+        }
+      }
+
       if (coordSystem === "cartesian") {
         for (const item of activeVisualizations) {
           if (!item.visible) continue;
@@ -10357,6 +10690,7 @@ export default function Gpu2dPlotApp() {
       coordSystem,
       angleUnit,
       activeVisualizations,
+      bivariateIntegrationOverlays,
       tangents,
       integrals,
       realFunctions,
@@ -10818,6 +11152,8 @@ export default function Gpu2dPlotApp() {
           functionId: handleHit.functionId,
           pointId: handleHit.pointId,
         });
+      } else if (handleHit.kind === "bivariateIntegration") {
+        setSelectedBivariateIntHandle(handleHit.handle);
       } else if (handleHit.kind === "odeIC") {
         setSelectedOdeIC({
           itemId: handleHit.itemId,
@@ -11096,14 +11432,34 @@ export default function Gpu2dPlotApp() {
             canvasSize.height,
           );
           const { forward } = getCameraBasis(displayCamera3d);
-          const targetWorld = solveGizmoWorldTarget(
-            d3.axisHandle,
-            ray.origin,
-            ray.dir,
-            d3.anchorOrigin,
-            forward,
-            d3.gizmoConfig,
-          );
+          const isPlanarXYVertex =
+            h.kind === "surfaceLineVertex" ||
+            h.kind === "surfaceDoublePolyVertex" ||
+            h.kind === "surfaceScalarPolyVertex";
+          const targetWorld =
+            isPlanarXYVertex && d3.axisHandle === "free"
+              ? (dragRayOnPlane(
+                  ray.origin,
+                  ray.dir,
+                  { x: d3.anchorOrigin.x, y: d3.anchorOrigin.y, z: 0 },
+                  { x: 0, y: 0, z: 1 },
+                ) ??
+                solveGizmoWorldTarget(
+                  d3.axisHandle,
+                  ray.origin,
+                  ray.dir,
+                  d3.anchorOrigin,
+                  forward,
+                  d3.gizmoConfig,
+                ))
+              : solveGizmoWorldTarget(
+                  d3.axisHandle,
+                  ray.origin,
+                  ray.dir,
+                  d3.anchorOrigin,
+                  forward,
+                  d3.gizmoConfig,
+                );
           d3.lastX = pos.x;
           d3.lastY = pos.y;
           if (targetWorld && targetItem) {
@@ -12026,6 +12382,39 @@ export default function Gpu2dPlotApp() {
           const nextPts = pts.slice();
           nextPts[idx] = { ...pt, x: nx, y: ny };
           return { ...item, inspectionPoints: nextPts };
+        });
+        return changed ? next : prev;
+      };
+      if (coordSystem === "polar") {
+        setPolarVisualizations(
+          (prev) =>
+            updater(prev as VisualizationItem[]) as PolarVisualizationItem[],
+        );
+      } else {
+        setVisualizations(updater);
+      }
+    } else if (drag.kind === "bivariateIntegration") {
+      const w = screenToWorld(pos.x, pos.y, transform);
+      const updater = (prev: VisualizationItem[]) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          if (
+            item.id !== drag.handle.itemId ||
+            item.kind !== "contour" ||
+            !item.integration
+          ) {
+            return item;
+          }
+          const updatedInteg = applyBivariateIntegrationHandleDrag(
+            item.integration,
+            drag.handle,
+            w.x,
+            w.y,
+            params.values,
+          );
+          if (updatedInteg === item.integration) return item;
+          changed = true;
+          return { ...item, integration: updatedInteg };
         });
         return changed ? next : prev;
       };
@@ -14979,6 +15368,9 @@ export default function Gpu2dPlotApp() {
                 criticalPoints={criticalPoints2d}
                 hoveredCriticalPoint={hoveredCriticalPoint2d}
                 onHoverCriticalPoint={setHoveredCriticalPoint2d}
+                integrationResults={bivariateIntegrationResults}
+                onSelectIntegrationHandle={setSelectedBivariateIntHandle}
+                getDefaultIntegrationBounds={() => odeViewBounds}
                 odeResults={odeResults}
                 odeEquilibria={odeEquilibria}
                 selectedOdeIC={selectedOdeIC}

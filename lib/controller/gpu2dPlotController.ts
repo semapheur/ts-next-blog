@@ -392,8 +392,18 @@ class WebGPUBackend implements GpuBackend {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   #contourLine3dPipeline: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #surface3dOverlayTriPipeline: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #line3dOverlayPipeline: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   #lineStyleBufs: Record<
-    "grid" | "base" | "axis" | "contour" | "inspect",
+    | "grid"
+    | "base"
+    | "axis"
+    | "contour"
+    | "inspect"
+    | "surfOverlayLine"
+    | "surfOverlayAccent",
     any
   > = {
     grid: null,
@@ -401,16 +411,28 @@ class WebGPUBackend implements GpuBackend {
     axis: null,
     contour: null,
     inspect: null,
+    surfOverlayLine: null,
+    surfOverlayAccent: null,
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  #lineStyleBgs: Record<"grid" | "base" | "axis" | "contour" | "inspect", any> =
-    {
-      grid: null,
-      base: null,
-      axis: null,
-      contour: null,
-      inspect: null,
-    };
+  #lineStyleBgs: Record<
+    | "grid"
+    | "base"
+    | "axis"
+    | "contour"
+    | "inspect"
+    | "surfOverlayLine"
+    | "surfOverlayAccent",
+    any
+  > = {
+    grid: null,
+    base: null,
+    axis: null,
+    contour: null,
+    inspect: null,
+    surfOverlayLine: null,
+    surfOverlayAccent: null,
+  };
   #surfOpaqueBuf = { buf: null as any, bytes: 0 };
   #surfTransBuf = { buf: null as any, bytes: 0 };
   #grid3dBuf = { buf: null as any, bytes: 0 };
@@ -418,12 +440,18 @@ class WebGPUBackend implements GpuBackend {
   #axis3dBuf = { buf: null as any, bytes: 0 };
   #contour3dBuf = { buf: null as any, bytes: 0 };
   #inspect3dBuf = { buf: null as any, bytes: 0 };
+  #surfOverlayTriBuf = { buf: null as any, bytes: 0 };
+  #surfOverlayLineBuf = { buf: null as any, bytes: 0 };
+  #surfOverlayAccentBuf = { buf: null as any, bytes: 0 };
   #cachedOpaqueRef: Float32Array | null = null;
   #cachedGridRef: Float32Array | null = null;
   #cachedLineRef: Float32Array | null = null;
   #cachedAxisRef: Float32Array | null = null;
   #cachedContourRef: Float32Array | null = null;
   #cachedInspectRef: Float32Array | null = null;
+  #cachedSurfOverlayTriRef: Float32Array | null = null;
+  #cachedSurfOverlayLineRef: Float32Array | null = null;
+  #cachedSurfOverlayAccentRef: Float32Array | null = null;
   #cachedTransRef: Float32Array | null = null;
   #cachedTransSortKey = "";
   #cachedTransLen = 0;
@@ -917,6 +945,27 @@ class WebGPUBackend implements GpuBackend {
       },
     });
 
+    this.#surface3dOverlayTriPipeline = dev.createRenderPipeline({
+      label: "plot3d-surface-overlay-tri",
+      layout: layout3d,
+      vertex: {
+        module: surf3dMod,
+        entryPoint: "vs_main",
+        buffers: surf3dVertexBuffers,
+      },
+      fragment: {
+        module: surf3dMod,
+        entryPoint: "fs_main",
+        targets: [{ format: this.#format, blend }],
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: {
+        format: "depth24plus",
+        depthWriteEnabled: false,
+        depthCompare: "always",
+      },
+    });
+
     const lineStyleBgl = dev.createBindGroupLayout({
       label: "plot3d-line-style-bgl",
       entries: [
@@ -931,7 +980,15 @@ class WebGPUBackend implements GpuBackend {
       label: "plot3d-aa-line-layout",
       bindGroupLayouts: [bgl3d, lineStyleBgl],
     });
-    for (const key of ["grid", "base", "axis", "contour", "inspect"] as const) {
+    for (const key of [
+      "grid",
+      "base",
+      "axis",
+      "contour",
+      "inspect",
+      "surfOverlayLine",
+      "surfOverlayAccent",
+    ] as const) {
       const buf = dev.createBuffer({
         size: LINE_STYLE_3D_BYTES,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -978,6 +1035,26 @@ class WebGPUBackend implements GpuBackend {
       },
     });
     this.#contourLine3dPipeline = this.#line3dPipeline;
+    this.#line3dOverlayPipeline = dev.createRenderPipeline({
+      label: "plot3d-aa-line-overlay",
+      layout: lineLayout3d,
+      vertex: {
+        module: line3dMod,
+        entryPoint: "vs_main",
+        buffers: aaLineBuffers,
+      },
+      fragment: {
+        module: line3dMod,
+        entryPoint: "fs_main",
+        targets: [{ format: this.#format, blend }],
+      },
+      primitive: { topology: "triangle-list", cullMode: "none" },
+      depthStencil: {
+        format: "depth24plus",
+        depthWriteEnabled: false,
+        depthCompare: "always",
+      },
+    });
   }
 
   #rebuildBgBindGroup() {
@@ -1452,6 +1529,12 @@ class WebGPUBackend implements GpuBackend {
     const axisLines = scene.meshes.axisLineVertices ?? new Float32Array(0);
     const contourLines =
       scene.meshes.contourLineVertices ?? new Float32Array(0);
+    const surfOverlayTris =
+      scene.meshes.surfaceOverlayTriVertices ?? new Float32Array(0);
+    const surfOverlayLines =
+      scene.meshes.surfaceOverlayLineVertices ?? new Float32Array(0);
+    const surfOverlayAccent =
+      scene.meshes.surfaceOverlayAccentLineVertices ?? new Float32Array(0);
     const inspectLines =
       scene.meshes.inspectLineVertices ?? new Float32Array(0);
     const dpr = Math.max(1, texW / Math.max(1, cssWidth));
@@ -1481,6 +1564,16 @@ class WebGPUBackend implements GpuBackend {
       0,
       new Float32Array([cssWidth, cssHeight, dpr, 1.5, 5.5, 4.0, 0.00045, 0]),
     );
+    dev.queue.writeBuffer(
+      this.#lineStyleBufs.surfOverlayLine,
+      0,
+      new Float32Array([cssWidth, cssHeight, dpr, 1.65, 0, 0, 0, 0]),
+    );
+    dev.queue.writeBuffer(
+      this.#lineStyleBufs.surfOverlayAccent,
+      0,
+      new Float32Array([cssWidth, cssHeight, dpr, 2.55, 0, 0, 0, 0]),
+    );
 
     if (opaque !== this.#cachedOpaqueRef) {
       this.#uploadBuffer(this.#surfOpaqueBuf, opaque);
@@ -1501,6 +1594,18 @@ class WebGPUBackend implements GpuBackend {
     if (contourLines !== this.#cachedContourRef) {
       this.#uploadBuffer(this.#contour3dBuf, contourLines);
       this.#cachedContourRef = contourLines;
+    }
+    if (surfOverlayTris !== this.#cachedSurfOverlayTriRef) {
+      this.#uploadBuffer(this.#surfOverlayTriBuf, surfOverlayTris);
+      this.#cachedSurfOverlayTriRef = surfOverlayTris;
+    }
+    if (surfOverlayLines !== this.#cachedSurfOverlayLineRef) {
+      this.#uploadBuffer(this.#surfOverlayLineBuf, surfOverlayLines);
+      this.#cachedSurfOverlayLineRef = surfOverlayLines;
+    }
+    if (surfOverlayAccent !== this.#cachedSurfOverlayAccentRef) {
+      this.#uploadBuffer(this.#surfOverlayAccentBuf, surfOverlayAccent);
+      this.#cachedSurfOverlayAccentRef = surfOverlayAccent;
     }
     if (inspectLines !== this.#cachedInspectRef) {
       this.#uploadBuffer(this.#inspect3dBuf, inspectLines);
@@ -1633,6 +1738,29 @@ class WebGPUBackend implements GpuBackend {
       pass3d.draw(6, Math.floor(contourLines.length / 14));
     }
 
+    // 4b. Surface-attached overlays (gradient arrows, line integrals, double/surface integral polygons)
+    // drawn after surfaces with depth test disabled so opaque geometry never occludes or z-fights with them.
+    if (surfOverlayTris.length >= 13 && this.#surfOverlayTriBuf.buf) {
+      pass3d.setPipeline(this.#surface3dOverlayTriPipeline);
+      pass3d.setBindGroup(0, this.#bindGroup3d);
+      pass3d.setVertexBuffer(0, this.#surfOverlayTriBuf.buf);
+      pass3d.draw(Math.floor(surfOverlayTris.length / 13));
+    }
+    if (surfOverlayLines.length >= 14 && this.#surfOverlayLineBuf.buf) {
+      pass3d.setPipeline(this.#line3dOverlayPipeline);
+      pass3d.setBindGroup(0, this.#bindGroup3d);
+      pass3d.setBindGroup(1, this.#lineStyleBgs.surfOverlayLine);
+      pass3d.setVertexBuffer(0, this.#surfOverlayLineBuf.buf);
+      pass3d.draw(6, Math.floor(surfOverlayLines.length / 14));
+    }
+    if (surfOverlayAccent.length >= 14 && this.#surfOverlayAccentBuf.buf) {
+      pass3d.setPipeline(this.#line3dOverlayPipeline);
+      pass3d.setBindGroup(0, this.#bindGroup3d);
+      pass3d.setBindGroup(1, this.#lineStyleBgs.surfOverlayAccent);
+      pass3d.setVertexBuffer(0, this.#surfOverlayAccentBuf.buf);
+      pass3d.draw(6, Math.floor(surfOverlayAccent.length / 14));
+    }
+
     // 5. Inspect/Pick dashed plane projection lines (xy, xz, zy)
     if (inspectLines.length >= 14 && this.#inspect3dBuf.buf) {
       pass3d.setPipeline(this.#line3dPipeline);
@@ -1691,8 +1819,19 @@ class WebGPUBackend implements GpuBackend {
     this.#line3dBuf.buf?.destroy();
     this.#axis3dBuf.buf?.destroy();
     this.#contour3dBuf.buf?.destroy();
+    this.#surfOverlayTriBuf.buf?.destroy();
+    this.#surfOverlayLineBuf.buf?.destroy();
+    this.#surfOverlayAccentBuf.buf?.destroy();
     this.#inspect3dBuf.buf?.destroy();
-    for (const key of ["grid", "base", "axis", "contour", "inspect"] as const) {
+    for (const key of [
+      "grid",
+      "base",
+      "axis",
+      "contour",
+      "inspect",
+      "surfOverlayLine",
+      "surfOverlayAccent",
+    ] as const) {
       this.#lineStyleBufs[key]?.destroy();
     }
     this.#depthTex?.destroy();
@@ -1777,6 +1916,9 @@ class WebGL2Backend implements GpuBackend {
   #line3dVao: WebGLVertexArrayObject;
   #axis3dVao: WebGLVertexArrayObject;
   #contour3dVao: WebGLVertexArrayObject;
+  #surfOverlayTriVao: WebGLVertexArrayObject;
+  #surfOverlayLineVao: WebGLVertexArrayObject;
+  #surfOverlayAccentVao: WebGLVertexArrayObject;
   #inspect3dVao: WebGLVertexArrayObject;
   #surfOpaqueBuf: WebGLBuffer;
   #surfTransBuf: WebGLBuffer;
@@ -1784,12 +1926,18 @@ class WebGL2Backend implements GpuBackend {
   #line3dBuf: WebGLBuffer;
   #axis3dBuf: WebGLBuffer;
   #contour3dBuf: WebGLBuffer;
+  #surfOverlayTriBuf: WebGLBuffer;
+  #surfOverlayLineBuf: WebGLBuffer;
+  #surfOverlayAccentBuf: WebGLBuffer;
   #inspect3dBuf: WebGLBuffer;
   #glCachedOpaqueRef: Float32Array | null = null;
   #glCachedGridRef: Float32Array | null = null;
   #glCachedLineRef: Float32Array | null = null;
   #glCachedAxisRef: Float32Array | null = null;
   #glCachedContourRef: Float32Array | null = null;
+  #glCachedSurfOverlayTriRef: Float32Array | null = null;
+  #glCachedSurfOverlayLineRef: Float32Array | null = null;
+  #glCachedSurfOverlayAccentRef: Float32Array | null = null;
   #glCachedInspectRef: Float32Array | null = null;
   #glCachedTransRef: Float32Array | null = null;
   #glCachedTransSortKey = "";
@@ -2090,6 +2238,23 @@ class WebGL2Backend implements GpuBackend {
     const contourSlot = createAaLineVao();
     this.#contour3dVao = contourSlot.vao;
     this.#contour3dBuf = contourSlot.buf;
+
+    this.#surfOverlayTriVao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.#surfOverlayTriVao);
+    this.#surfOverlayTriBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#surfOverlayTriBuf);
+    bind3dAttr(this.#surf3dProg, "a_pos", 3, 52, 0);
+    bind3dAttr(this.#surf3dProg, "a_normal", 3, 52, 12);
+    bind3dAttr(this.#surf3dProg, "a_color", 4, 52, 24);
+    bind3dAttr(this.#surf3dProg, "a_bary", 3, 52, 40);
+
+    const surfOverlayLineSlot = createAaLineVao();
+    this.#surfOverlayLineVao = surfOverlayLineSlot.vao;
+    this.#surfOverlayLineBuf = surfOverlayLineSlot.buf;
+
+    const surfOverlayAccentSlot = createAaLineVao();
+    this.#surfOverlayAccentVao = surfOverlayAccentSlot.vao;
+    this.#surfOverlayAccentBuf = surfOverlayAccentSlot.buf;
 
     const inspectSlot = createAaLineVao();
     this.#inspect3dVao = inspectSlot.vao;
@@ -2529,6 +2694,12 @@ class WebGL2Backend implements GpuBackend {
     const axisLines = scene.meshes.axisLineVertices ?? new Float32Array(0);
     const contourLines =
       scene.meshes.contourLineVertices ?? new Float32Array(0);
+    const surfOverlayTris =
+      scene.meshes.surfaceOverlayTriVertices ?? new Float32Array(0);
+    const surfOverlayLines =
+      scene.meshes.surfaceOverlayLineVertices ?? new Float32Array(0);
+    const surfOverlayAccent =
+      scene.meshes.surfaceOverlayAccentLineVertices ?? new Float32Array(0);
     const inspectLines =
       scene.meshes.inspectLineVertices ?? new Float32Array(0);
 
@@ -2557,6 +2728,21 @@ class WebGL2Backend implements GpuBackend {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.#contour3dBuf);
       gl.bufferData(gl.ARRAY_BUFFER, contourLines, gl.STATIC_DRAW);
       this.#glCachedContourRef = contourLines;
+    }
+    if (surfOverlayTris !== this.#glCachedSurfOverlayTriRef) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.#surfOverlayTriBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, surfOverlayTris, gl.STATIC_DRAW);
+      this.#glCachedSurfOverlayTriRef = surfOverlayTris;
+    }
+    if (surfOverlayLines !== this.#glCachedSurfOverlayLineRef) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.#surfOverlayLineBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, surfOverlayLines, gl.STATIC_DRAW);
+      this.#glCachedSurfOverlayLineRef = surfOverlayLines;
+    }
+    if (surfOverlayAccent !== this.#glCachedSurfOverlayAccentRef) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.#surfOverlayAccentBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, surfOverlayAccent, gl.STATIC_DRAW);
+      this.#glCachedSurfOverlayAccentRef = surfOverlayAccent;
     }
     if (inspectLines !== this.#glCachedInspectRef) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.#inspect3dBuf);
@@ -2743,6 +2929,37 @@ class WebGL2Backend implements GpuBackend {
     // 4. Anti-aliased surface contours & wireframe edges (drawn after surfaces with depth write off)
     drawAaLines(this.#contour3dVao, contourLines, 1.65, 0, 0, 0.00035);
 
+    // 4b. Surface-attached overlays drawn above surfaces without depth occlusion or z-fighting
+    if (
+      surfOverlayTris.length >= 13 ||
+      surfOverlayLines.length >= 14 ||
+      surfOverlayAccent.length >= 14
+    ) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      if (surfOverlayTris.length >= 13) {
+        gl.useProgram(this.#surf3dProg);
+        gl.bindVertexArray(this.#surfOverlayTriVao);
+        gl.uniformMatrix4fv(
+          gl.getUniformLocation(this.#surf3dProg, "u_viewProj"),
+          false,
+          viewProj,
+        );
+        gl.uniform4fv(
+          gl.getUniformLocation(this.#surf3dProg, "u_eyeAndWire"),
+          eyeAndWire,
+        );
+        gl.uniform4fv(
+          gl.getUniformLocation(this.#surf3dProg, "u_keyDirAndTheme"),
+          keyDirAndTheme,
+        );
+        gl.drawArrays(gl.TRIANGLES, 0, Math.floor(surfOverlayTris.length / 13));
+      }
+      drawAaLines(this.#surfOverlayLineVao, surfOverlayLines, 1.65, 0, 0, 0);
+      drawAaLines(this.#surfOverlayAccentVao, surfOverlayAccent, 2.55, 0, 0, 0);
+      gl.enable(gl.DEPTH_TEST);
+    }
+
     // 5. Inspect/Pick dashed plane projection lines (xy, xz, zy)
     drawAaLines(this.#inspect3dVao, inspectLines, 1.5, 5.5, 4.0, 0.00045);
 
@@ -2828,6 +3045,9 @@ class WebGL2Backend implements GpuBackend {
     gl.deleteVertexArray(this.#line3dVao);
     gl.deleteVertexArray(this.#axis3dVao);
     gl.deleteVertexArray(this.#contour3dVao);
+    gl.deleteVertexArray(this.#surfOverlayTriVao);
+    gl.deleteVertexArray(this.#surfOverlayLineVao);
+    gl.deleteVertexArray(this.#surfOverlayAccentVao);
     gl.deleteVertexArray(this.#inspect3dVao);
     gl.deleteBuffer(this.#cornerQuadBuf);
     gl.deleteBuffer(this.#cornerCenterBuf);
@@ -2842,6 +3062,9 @@ class WebGL2Backend implements GpuBackend {
     gl.deleteBuffer(this.#line3dBuf);
     gl.deleteBuffer(this.#axis3dBuf);
     gl.deleteBuffer(this.#contour3dBuf);
+    gl.deleteBuffer(this.#surfOverlayTriBuf);
+    gl.deleteBuffer(this.#surfOverlayLineBuf);
+    gl.deleteBuffer(this.#surfOverlayAccentBuf);
     gl.deleteBuffer(this.#inspect3dBuf);
     for (const entry of this.#contourProgs.values())
       gl.deleteProgram(entry.prog);

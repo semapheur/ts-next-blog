@@ -30,6 +30,13 @@ import {
 } from "./plot3dGizmo";
 import { getViewProjectionMatrix, projectWorldToScreen } from "./plot3dMath";
 import {
+  type CalculusOverlayCollectors,
+  renderGradientFieldOverlay,
+  renderPlanarPolygonAndVolumeOverlay,
+  renderSurfaceLineIntegralOverlay,
+} from "./plot3dCalculusGeometry";
+import { LineBufferBuilder, SurfaceMeshBuilder } from "./plot3dGeometry";
+import {
   DEFAULT_DIFF_CONFIG,
   DEFAULT_LINE_INTEGRAL_CONFIG,
   DEFAULT_SURFACE_INTEGRAL_CONFIG,
@@ -1134,5 +1141,271 @@ describe("plot3dCalculus: dynamic robust critical point detection", () => {
     assert.equal(sc2.filter((p) => p.kind === "min").length, 55);
     assert.equal(sc2.filter((p) => p.kind === "max").length, 55);
     assert.equal(sc2.filter((p) => p.kind === "saddle").length, 110);
+  });
+});
+
+describe("plot3dCalculusGeometry: surface overlay routing & normals", () => {
+  const makeCollectors = () => {
+    const lb = new LineBufferBuilder();
+    const ab = new LineBufferBuilder();
+    const smb = new SurfaceMeshBuilder();
+    const surfaceOverlayLb = new LineBufferBuilder();
+    const surfaceOverlayAb = new LineBufferBuilder();
+    const surfaceOverlaySmb = new SurfaceMeshBuilder();
+    return {
+      lb,
+      ab,
+      smb,
+      surfaceOverlayLb,
+      surfaceOverlayAb,
+      surfaceOverlaySmb,
+      collectors: {
+        lb,
+        ab,
+        smb,
+        surfaceOverlayLb,
+        surfaceOverlayAb,
+        surfaceOverlaySmb,
+        screenMarkers: [],
+        screenLabels: [],
+        labelText: [0.07, 0.07, 0.07, 1] as [number, number, number, number],
+        labelBg: [1, 1, 1, 0.9] as [number, number, number, number],
+      } satisfies CalculusOverlayCollectors,
+    };
+  };
+
+  it("routes gradient field, line integral, and double integral overlays into surface overlay buffers", () => {
+    const surface = INITIAL_PLOT3D_ITEMS.find((it) => it.kind === "surface")!;
+    assert.equal(surface.kind, "surface");
+    const zFn = (x: number, y: number) => 2 * x + y;
+
+    const g = makeCollectors();
+    const gf = sampleSurfaceGradientField({
+      surfaceKind: "surface",
+      explicitCartesianFn: zFn,
+      posFn: (u, v) => ({ x: u, y: v, z: zFn(u, v) }),
+      uMin: -2,
+      uMax: 2,
+      vMin: -2,
+      vMax: 2,
+      density: 4,
+    });
+    renderGradientFieldOverlay(
+      g.collectors,
+      gf.samples,
+      gf.maxMag,
+      1,
+      false,
+      "viridis",
+      "#2563eb",
+      gf.cellSize,
+    );
+    assert.equal(g.lb.toArray().length, 0);
+    assert.ok(g.surfaceOverlayLb.toArray().length > 0);
+
+    const l = makeCollectors();
+    renderSurfaceLineIntegralOverlay(
+      l.collectors,
+      surface,
+      {
+        enabled: true,
+        mode: "polyline",
+        integrandExpr: "1",
+        vertices: [
+          { x: -1, y: -1 },
+          { x: 1, y: 1 },
+        ],
+        xExpr: "cos(t)",
+        yExpr: "sin(t)",
+        tMin: 0,
+        tMax: Math.PI * 2,
+        boundA: 0,
+        boundB: 1,
+        showPath: true,
+        showProjection: true,
+        tolerance: "balanced",
+      },
+      zFn,
+      null,
+      null,
+      null,
+    );
+    assert.equal(l.lb.toArray().length, 0);
+    assert.equal(l.ab.toArray().length, 0);
+    assert.ok(l.surfaceOverlayLb.toArray().length > 0);
+    assert.ok(l.surfaceOverlayAb.toArray().length > 0);
+
+    const d = makeCollectors();
+    renderPlanarPolygonAndVolumeOverlay(
+      d.collectors,
+      surface,
+      zFn,
+      "polygon",
+      { xMin: -1, xMax: 1, yMin: -1, yMax: 1 },
+      [
+        { x: -1, y: -1 },
+        { x: 1, y: -1 },
+        { x: 1, y: 1 },
+        { x: -1, y: 1 },
+      ],
+      { uMin: -1, uMax: 1 },
+      true,
+      true,
+      null,
+      "surfaceDoublePolyVertex",
+    );
+    assert.equal(d.lb.toArray().length, 0);
+    assert.equal(d.smb.toArrays().translucent.length, 0);
+    assert.ok(d.surfaceOverlayLb.toArray().length > 0);
+
+    const tris = d.surfaceOverlaySmb.toArrays().translucent;
+    assert.ok(tris.length > 0);
+    // Stride is 13 floats: pos(3), normal(3), color(4), bary(3)
+    const stride = 13;
+    const vCount = tris.length / stride;
+    let sawProjected = false;
+    let firstProjectedIdx = -1;
+    let lastDomainIdx = -1;
+    const invLen = 1 / Math.hypot(-2, -1, 1);
+    for (let i = 0; i < vCount; i++) {
+      const z = tris[i * stride + 2];
+      const nx = tris[i * stride + 3];
+      const ny = tris[i * stride + 4];
+      const nz = tris[i * stride + 5];
+      if (
+        Math.abs(z) < 1e-4 &&
+        Math.abs(nx) < 1e-4 &&
+        Math.abs(ny) < 1e-4 &&
+        Math.abs(nz - 1) < 1e-4
+      ) {
+        lastDomainIdx = i;
+      } else {
+        if (firstProjectedIdx === -1) firstProjectedIdx = i;
+        sawProjected = true;
+        approx(nx, -2 * invLen, 1e-3, "expected sloped surface normal nx");
+        approx(ny, -1 * invLen, 1e-3, "expected sloped surface normal ny");
+        approx(nz, 1 * invLen, 1e-3, "expected sloped surface normal nz");
+      }
+    }
+    assert.ok(sawProjected, "expected projected surface triangles");
+    assert.ok(
+      lastDomainIdx >= 0 && lastDomainIdx < firstProjectedIdx,
+      "expected domain triangles before projected triangles",
+    );
+  });
+
+  it("adaptively subdivides long polyline line-integral projections to eliminate aliasing", () => {
+    const surface = INITIAL_PLOT3D_ITEMS.find((it) => it.kind === "surface")!;
+    assert.equal(surface.kind, "surface");
+    const waveFn = (x: number, y: number) => Math.sin(x) * Math.cos(y);
+
+    const c = makeCollectors();
+    renderSurfaceLineIntegralOverlay(
+      c.collectors,
+      surface,
+      {
+        enabled: true,
+        mode: "polyline",
+        integrandExpr: "1",
+        vertices: [
+          { x: -29.1394, y: -3.6459 },
+          { x: 3.9135, y: -3.3511 },
+          { x: 4.3372, y: 31.1344 },
+        ],
+        xExpr: "cos(t)",
+        yExpr: "sin(t)",
+        tMin: 0,
+        tMax: Math.PI * 2,
+        boundA: 0,
+        boundB: 1,
+        showPath: false,
+        showProjection: true,
+        tolerance: "balanced",
+      },
+      waveFn,
+      null,
+      null,
+      null,
+    );
+
+    const lines = c.surfaceOverlayAb.toArray();
+    const segStride = 14;
+    const segCount = lines.length / segStride;
+    assert.ok(
+      segCount >= 300,
+      `expected dense projected polyline segments, got ${segCount}`,
+    );
+
+    let maxMidError = 0;
+    for (let i = 0; i < segCount; i++) {
+      const o = i * segStride;
+      const ax = lines[o],
+        ay = lines[o + 1],
+        az = lines[o + 2];
+      const bx = lines[o + 7],
+        by = lines[o + 8],
+        bz = lines[o + 9];
+      approx(az, waveFn(ax, ay), 1e-5);
+      approx(bz, waveFn(bx, by), 1e-5);
+      const mx = 0.5 * (ax + bx);
+      const my = 0.5 * (ay + by);
+      const err = Math.abs(0.5 * (az + bz) - waveFn(mx, my));
+      if (err > maxMidError) maxMidError = err;
+    }
+    assert.ok(
+      maxMidError < 0.015,
+      `expected tight midpoint fidelity (<0.015), got ${maxMidError}`,
+    );
+
+    // Also verify high-frequency wave refinement triggers adaptive subdivision
+    const hiFreqFn = (x: number, y: number) =>
+      Math.sin(4 * x) * Math.cos(4 * y);
+    const ch = makeCollectors();
+    renderSurfaceLineIntegralOverlay(
+      ch.collectors,
+      surface,
+      {
+        enabled: true,
+        mode: "polyline",
+        integrandExpr: "1",
+        vertices: [
+          { x: -10, y: 0 },
+          { x: 10, y: 0 },
+        ],
+        xExpr: "cos(t)",
+        yExpr: "sin(t)",
+        tMin: 0,
+        tMax: Math.PI * 2,
+        boundA: 0,
+        boundB: 1,
+        showPath: false,
+        showProjection: true,
+        tolerance: "balanced",
+      },
+      hiFreqFn,
+      null,
+      null,
+      null,
+    );
+    const hiLines = ch.surfaceOverlayAb.toArray();
+    const hiCount = hiLines.length / segStride;
+    assert.ok(
+      hiCount > 250,
+      `expected adaptive refinement for high-frequency wave, got ${hiCount}`,
+    );
+    let maxHiErr = 0;
+    for (let i = 0; i < hiCount; i++) {
+      const o = i * segStride;
+      const mx = 0.5 * (hiLines[o] + hiLines[o + 7]);
+      const my = 0.5 * (hiLines[o + 1] + hiLines[o + 8]);
+      const err = Math.abs(
+        0.5 * (hiLines[o + 2] + hiLines[o + 9]) - hiFreqFn(mx, my),
+      );
+      if (err > maxHiErr) maxHiErr = err;
+    }
+    assert.ok(
+      maxHiErr < 0.02,
+      `expected high-frequency midpoint error <0.02, got ${maxHiErr}`,
+    );
   });
 });

@@ -32,6 +32,14 @@ import {
   type ScalarEvaluator,
 } from "lib/graphing/mathEngine";
 import {
+  BIVARIATE_INTEGRATION_COLORS,
+  buildBivariateIntegrationOverlayGeometry,
+  hasAnyBivariateIntegrationEnabled,
+  isSameBivariateIntegrationHandle,
+  type BivariateIntegrationHandle,
+  type BivariateIntegrationOverlay2D,
+} from "lib/graphing/bivariateIntegration";
+import {
   DEFAULT_BIVARIATE_GRADIENT_FIELD,
   DEFAULT_VECTOR_FIELD_CURL,
   DEFAULT_VECTOR_FIELD_DIVERGENCE,
@@ -201,6 +209,7 @@ export interface SvgSceneState {
   paramValues?: Record<string, number>;
   drawOrder?: string[];
   selectedInspectionPoint?: { functionId: string; pointId: string } | null;
+  selectedIntegrationHandle?: BivariateIntegrationHandle | null;
   selectedOdeIC?: { itemId: string; icId: string } | null;
   selectedEquilibrium?: { itemId: string; eqIndex: number } | null;
   selectedPeriodicOrbit?: { itemId: string; orbitId: string } | null;
@@ -237,6 +246,14 @@ export interface SvgPlotCallbacks {
   ) => void;
   onSelectPeriodicOrbit?: (
     target: { itemId: string; orbitId: string } | null,
+  ) => void;
+  onSelectIntegrationHandle?: (
+    handle: BivariateIntegrationHandle | null,
+  ) => void;
+  onDragIntegrationHandle?: (
+    handle: BivariateIntegrationHandle,
+    x: number,
+    y: number,
   ) => void;
 }
 
@@ -2061,6 +2078,7 @@ interface ActiveDragHandle {
     | "polarIntegralA"
     | "polarIntegralB"
     | "bivariateInspect"
+    | "bivariateIntegration"
     | "odeIC";
   pointerId: number;
   startX: number;
@@ -2068,6 +2086,7 @@ interface ActiveDragHandle {
   startTransform: ViewTransform;
   itemId?: string;
   functionId?: string;
+  integrationHandle?: BivariateIntegrationHandle;
   moved: boolean;
 }
 
@@ -2075,6 +2094,7 @@ interface HandleTarget {
   kind: ActiveDragHandle["kind"];
   itemId: string;
   functionId: string;
+  integrationHandle?: BivariateIntegrationHandle;
   sx: number;
   sy: number;
   radius: number;
@@ -2761,6 +2781,11 @@ export class Svg2dPlot {
             functionId: handle.functionId,
             pointId: handle.itemId,
           });
+        } else if (
+          handle.kind === "bivariateIntegration" &&
+          handle.integrationHandle
+        ) {
+          this.#callbacks.onSelectIntegrationHandle?.(handle.integrationHandle);
         } else if (handle.kind === "odeIC") {
           this.#callbacks.onSelectOdeIC?.({
             itemId: handle.functionId,
@@ -2777,6 +2802,7 @@ export class Svg2dPlot {
           startTransform: { ...this.#transform },
           itemId: handle.itemId,
           functionId: handle.functionId,
+          integrationHandle: handle.integrationHandle,
           moved: false,
         };
         this.#updateCursor();
@@ -3147,6 +3173,17 @@ export class Svg2dPlot {
           return;
         }
         if (
+          this.#activeDrag.kind === "bivariateIntegration" &&
+          this.#activeDrag.integrationHandle
+        ) {
+          this.#callbacks.onDragIntegrationHandle?.(
+            this.#activeDrag.integrationHandle,
+            world.x,
+            world.y,
+          );
+          return;
+        }
+        if (
           this.#activeDrag.kind === "odeIC" &&
           this.#activeDrag.itemId &&
           this.#activeDrag.functionId
@@ -3197,7 +3234,9 @@ export class Svg2dPlot {
           }
           if (handle) {
             this.#svg.style.cursor =
-              handle.kind === "bivariateInspect" || handle.kind === "odeIC"
+              handle.kind === "bivariateInspect" ||
+              handle.kind === "bivariateIntegration" ||
+              handle.kind === "odeIC"
                 ? "move"
                 : "ew-resize";
           } else if (eqHit || poHit) {
@@ -3436,6 +3475,7 @@ export class Svg2dPlot {
     }
     this.#renderTangents();
     this.#renderCriticalPoints();
+    this.#renderBivariateIntegrationOverlays();
     this.#renderBivariateInspectionPoints();
     this.#renderOdeHandlesAndEquilibria();
     this.#renderCrosshair();
@@ -4994,6 +5034,234 @@ export class Svg2dPlot {
           10.5,
           entry.item.color,
         );
+      }
+    }
+  }
+
+  #renderBivariateIntegrationOverlays() {
+    if (!this.#state || !this.#compiled) return;
+    const selected = this.#state.selectedIntegrationHandle ?? null;
+    const labelColor = rgbaCss(this.#palette.labelText);
+    const labelBg = rgbaCss(this.#palette.labelBg);
+    const paramValues = this.#state.paramValues;
+
+    const toPointsStr = (pts: { x: number; y: number }[]) =>
+      pts
+        .map((p) => {
+          const s = worldToScreen(p.x, p.y, this.#transform);
+          return `${s.x.toFixed(1)},${s.y.toFixed(1)}`;
+        })
+        .join(" ");
+
+    const drawRegion = (
+      ov: BivariateIntegrationOverlay2D,
+      reg: NonNullable<BivariateIntegrationOverlay2D["double"]>,
+      fillColor: string,
+      strokeColor: string,
+      kindPrefix: "double" | "surface",
+    ) => {
+      for (const poly of reg.fillPolygons) {
+        if (poly.length < 3) continue;
+        addChildElement(this.#handleGroup, "polygon", {
+          points: toPointsStr(poly),
+          fill: fillColor,
+          stroke: "none",
+          "pointer-events": "none",
+        });
+      }
+      if (reg.outline.length >= 2) {
+        addChildElement(
+          this.#handleGroup,
+          reg.closed ? "polygon" : "polyline",
+          {
+            points: toPointsStr(reg.outline),
+            fill: "none",
+            stroke: strokeColor,
+            "stroke-width": "2.2",
+            "stroke-linejoin": "round",
+            "pointer-events": "none",
+          },
+        );
+      }
+      reg.vertices.forEach((v, idx) => {
+        const s = worldToScreen(v.x, v.y, this.#transform);
+        const h: BivariateIntegrationHandle =
+          kindPrefix === "double"
+            ? { kind: "doublePolyVertex", itemId: ov.itemId, index: idx }
+            : { kind: "surfacePolyVertex", itemId: ov.itemId, index: idx };
+        const isSel = isSameBivariateIntegrationHandle(selected, h);
+        addChildElement(this.#handleGroup, "circle", {
+          cx: s.x.toFixed(1),
+          cy: s.y.toFixed(1),
+          r: isSel ? "7" : "5.2",
+          fill: strokeColor,
+          stroke: "#ffffff",
+          "stroke-width": isSel ? "2.2" : "1.5",
+        });
+        this.#handleTargets.push({
+          kind: "bivariateIntegration",
+          itemId: `${kindPrefix}Poly:${idx}`,
+          functionId: ov.itemId,
+          integrationHandle: h,
+          sx: s.x,
+          sy: s.y,
+          radius: 13,
+        });
+      });
+      for (const rc of reg.rectCorners) {
+        const s = worldToScreen(rc.x, rc.y, this.#transform);
+        const h: BivariateIntegrationHandle =
+          kindPrefix === "double"
+            ? { kind: "doubleRectCorner", itemId: ov.itemId, corner: rc.corner }
+            : {
+                kind: "surfaceRectCorner",
+                itemId: ov.itemId,
+                corner: rc.corner,
+              };
+        const isSel = isSameBivariateIntegrationHandle(selected, h);
+        const r = isSel ? 5.8 : 4.2;
+        addChildElement(this.#handleGroup, "polygon", {
+          points: `${s.x.toFixed(1)},${(s.y - r).toFixed(1)} ${(s.x + r).toFixed(1)},${s.y.toFixed(1)} ${s.x.toFixed(1)},${(s.y + r).toFixed(1)} ${(s.x - r).toFixed(1)},${s.y.toFixed(1)}`,
+          fill: strokeColor,
+          stroke: "#ffffff",
+          "stroke-width": isSel ? "2" : "1.4",
+        });
+        this.#handleTargets.push({
+          kind: "bivariateIntegration",
+          itemId: `${kindPrefix}Rect:${rc.corner}`,
+          functionId: ov.itemId,
+          integrationHandle: h,
+          sx: s.x,
+          sy: s.y,
+          radius: 13,
+        });
+      }
+    };
+
+    for (const entry of this.#compiled.contours) {
+      if (
+        !entry.item.visible ||
+        !hasAnyBivariateIntegrationEnabled(entry.item.integration)
+      ) {
+        continue;
+      }
+      const ov = buildBivariateIntegrationOverlayGeometry(
+        entry.item.id,
+        entry.item.integration,
+        paramValues,
+      );
+      if (!ov) continue;
+
+      if (ov.double) {
+        drawRegion(
+          ov,
+          ov.double,
+          BIVARIATE_INTEGRATION_COLORS.doubleFill,
+          BIVARIATE_INTEGRATION_COLORS.doubleStroke,
+          "double",
+        );
+      }
+      if (ov.surface) {
+        drawRegion(
+          ov,
+          ov.surface,
+          BIVARIATE_INTEGRATION_COLORS.surfaceFill,
+          BIVARIATE_INTEGRATION_COLORS.surfaceStroke,
+          "surface",
+        );
+      }
+      if (ov.line) {
+        if (ov.line.basePath.length >= 2) {
+          addChildElement(this.#handleGroup, "polyline", {
+            points: toPointsStr(ov.line.basePath),
+            fill: "none",
+            stroke: BIVARIATE_INTEGRATION_COLORS.lineBase,
+            "stroke-opacity": "0.45",
+            "stroke-width": "1.8",
+            "stroke-linejoin": "round",
+            "pointer-events": "none",
+          });
+        }
+        if (ov.line.activePath.length >= 2) {
+          addChildElement(this.#handleGroup, "polyline", {
+            points: toPointsStr(ov.line.activePath),
+            fill: "none",
+            stroke: BIVARIATE_INTEGRATION_COLORS.lineActive,
+            "stroke-width": "3.2",
+            "stroke-linecap": "round",
+            "stroke-linejoin": "round",
+            "pointer-events": "none",
+          });
+        }
+        ov.line.vertices.forEach((v, idx) => {
+          const s = worldToScreen(v.x, v.y, this.#transform);
+          const h: BivariateIntegrationHandle = {
+            kind: "lineVertex",
+            itemId: ov.itemId,
+            index: idx,
+          };
+          const isSel = isSameBivariateIntegrationHandle(selected, h);
+          addChildElement(this.#handleGroup, "circle", {
+            cx: s.x.toFixed(1),
+            cy: s.y.toFixed(1),
+            r: isSel ? "7" : "5.2",
+            fill: BIVARIATE_INTEGRATION_COLORS.lineBase,
+            stroke: "#ffffff",
+            "stroke-width": isSel ? "2.2" : "1.5",
+          });
+          this.#handleTargets.push({
+            kind: "bivariateIntegration",
+            itemId: `lineVertex:${idx}`,
+            functionId: ov.itemId,
+            integrationHandle: h,
+            sx: s.x,
+            sy: s.y,
+            radius: 13,
+          });
+        });
+        for (const bound of ["a", "b"] as const) {
+          const bp = bound === "a" ? ov.line.boundA : ov.line.boundB;
+          if (!bp) continue;
+          const s = worldToScreen(bp.x, bp.y, this.#transform);
+          const h: BivariateIntegrationHandle = {
+            kind: "lineBound",
+            itemId: ov.itemId,
+            bound,
+          };
+          const isSel = isSameBivariateIntegrationHandle(selected, h);
+          const r = isSel ? 7.2 : 5.8;
+          const col =
+            bound === "a"
+              ? BIVARIATE_INTEGRATION_COLORS.boundA
+              : BIVARIATE_INTEGRATION_COLORS.boundB;
+          addChildElement(this.#handleGroup, "polygon", {
+            points: `${s.x.toFixed(1)},${(s.y - r).toFixed(1)} ${(s.x + r).toFixed(1)},${s.y.toFixed(1)} ${s.x.toFixed(1)},${(s.y + r).toFixed(1)} ${(s.x - r).toFixed(1)},${s.y.toFixed(1)}`,
+            fill: col,
+            stroke: "#ffffff",
+            "stroke-width": isSel ? "2.2" : "1.6",
+          });
+          drawCallout(
+            this.#handleGroup,
+            bound === "a" ? "A" : "B",
+            s.x,
+            s.y - 11,
+            "center",
+            "bottom",
+            labelColor,
+            labelBg,
+            10,
+            col,
+          );
+          this.#handleTargets.push({
+            kind: "bivariateIntegration",
+            itemId: `lineBound:${bound}`,
+            functionId: ov.itemId,
+            integrationHandle: h,
+            sx: s.x,
+            sy: s.y,
+            radius: 15,
+          });
+        }
       }
     }
   }

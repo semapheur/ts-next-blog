@@ -407,6 +407,12 @@ export interface Plot3DMeshPayload {
   axisLineVertices?: Float32Array;
   /** Surface contour / wireframe overlay line segments drawn after surfaces with depth bias. */
   contourLineVertices?: Float32Array;
+  /** Surface-attached translucent polygon overlays (double/surface integrals) drawn above surfaces without z-fighting. */
+  surfaceOverlayTriVertices?: Float32Array;
+  /** Surface-attached line overlays (gradient field arrows, line-integral polylines, polygon borders) drawn above surfaces. */
+  surfaceOverlayLineVertices?: Float32Array;
+  /** Emphasized surface-attached line overlays (active line-integral path & projected surface curve) drawn above surfaces. */
+  surfaceOverlayAccentLineVertices?: Float32Array;
   /** Optional hover projection line segments (Inspect/Pick onto XY, XZ, ZY planes). */
   inspectLineVertices?: Float32Array;
   /** Monotonic revision token so GPU backends skip redundant uploads while orbiting. */
