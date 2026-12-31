@@ -43,12 +43,8 @@ import {
   PlotDerivedCurveLegendOverlay,
   type DerivedCurveLegendEntry,
 } from "lib/components/plot/PlotViewportOverlays";
-import {
-  buildUnivariateOperatorKey,
-  compileUnivariateOperator,
-  operatorLineDashPeriod,
-  type CompiledUnivariateOperator,
-} from "lib/graphing/univariateCalculus";
+import { operatorLineDashPeriod } from "lib/graphing/univariateCalculus";
+import { useUnivariateOperatorsAsync } from "lib/graphing/useUnivariateOperatorAsync";
 import { MathKeyboardProvider } from "lib/components/math/MathKeyboardContext";
 import MathKeyboardTray from "lib/components/math/MathKeyboardTray";
 import PlotWorkspaceShell from "lib/components/plot/PlotWorkspaceShell";
@@ -2995,9 +2991,6 @@ export default function Gpu2dPlotApp() {
 
   // Keep last valid compiled evaluators so typing mid-expression doesn't break rendering
   const realCacheRef = useRef<Map<string, CompiledRealCache>>(new Map());
-  const realOperatorCacheRef = useRef<
-    Map<string, { key: string; entry: CompiledUnivariateOperator }>
-  >(new Map());
   const polarCacheRef = useRef<Map<string, CompiledRealCache>>(new Map());
   const paramCacheRef = useRef<Map<string, CompiledParamCache>>(new Map());
   const scalarCacheRef = useRef<Map<string, CompiledScalarCache>>(new Map());
@@ -3669,63 +3662,27 @@ export default function Gpu2dPlotApp() {
     return map;
   }, [coordSystem, discreteMapItems, compiled.quiverMap, odeViewBounds]);
 
-  const compiledOperators = useMemo(() => {
-    const map = new Map<string, CompiledUnivariateOperator>();
-    if (coordSystem !== "cartesian") return map;
-    const nextCache = new Map<
-      string,
-      { key: string; entry: CompiledUnivariateOperator }
-    >();
-    const pv = params.values;
-
-    for (const fn of realFunctions) {
-      const ops = fn.operators;
-      if (!ops || ops.length === 0) continue;
-      const names = extractParametersFromExpression(fn.expression, "real2d");
-      let scope: Record<string, number> | undefined;
-      if (names.length > 0) {
-        scope = {};
-        for (const n of names) {
-          scope[n] = pv[n] ?? DEFAULT_PARAM_CONFIG.value;
-        }
-      }
-      for (const op of ops) {
-        const compositeId = `${fn.id}:${op.id}`;
-        const key = buildUnivariateOperatorKey(
-          fn.expression,
-          fn.name,
-          op,
-          scope,
-        );
-        const prev = realOperatorCacheRef.current.get(compositeId);
-        if (prev && prev.key === key) {
-          map.set(compositeId, prev.entry);
-          nextCache.set(compositeId, prev);
-        } else {
-          const entry = compileUnivariateOperator(
-            fn.expression,
-            fn.name,
-            op,
-            scope,
-          );
-          map.set(compositeId, entry);
-          nextCache.set(compositeId, { key, entry });
-        }
-      }
-    }
-
-    realOperatorCacheRef.current = nextCache;
-    return map;
-  }, [coordSystem, realFunctions, params.values]);
+  const compiledOperators = useUnivariateOperatorsAsync({
+    active: coordSystem === "cartesian",
+    realFunctions,
+    xMin: odeViewBounds.xMin,
+    xMax: odeViewBounds.xMax,
+    ySpanHint: odeViewBounds.yMax - odeViewBounds.yMin,
+    viewportWidthPx: canvasSize.width,
+    paramValues: params.values,
+  });
 
   const derivedCurveLegends = useMemo(() => {
     const list: DerivedCurveLegendEntry[] = [];
     if (coordSystem !== "cartesian") return list;
     for (const fn of realFunctions) {
+      if (fn.ode?.enabled) continue;
       for (const op of fn.operators ?? []) {
         if (!op.visible) continue;
         const compiledOp = compiledOperators.get(`${fn.id}:${op.id}`);
-        if (!compiledOp?.ok || !compiledOp.evaluator) continue;
+        if (!compiledOp || !compiledOp.ok) continue;
+        if (!compiledOp.evaluator && compiledOp.status !== "computing")
+          continue;
         list.push({
           id: `${fn.id}:${op.id}`,
           label: compiledOp.label,
@@ -3737,6 +3694,10 @@ export default function Gpu2dPlotApp() {
               : compiledOp.effectiveDirection === "left"
                 ? "x > a"
                 : undefined,
+          status: compiledOp.status,
+          progress: compiledOp.progress,
+          backend: compiledOp.backend,
+          isPartial: compiledOp.isPartial,
         });
       }
     }
@@ -6318,17 +6279,17 @@ export default function Gpu2dPlotApp() {
                 0.5,
                 (Number.isFinite(op.lineWidth) ? op.lineWidth : 1.75) * 0.65,
               );
-              const opSegs = sampleRealFunction(
+              const opSegments = sampleRealFunction(
                 compiledOp.evaluator,
                 transform,
                 width,
                 height,
-                hexToRgba(op.color, 0.95),
+                hexToRgba(op.color, compiledOp.isPartial ? 0.6 : 0.95),
                 opHalfW,
                 2,
                 operatorLineDashPeriod(op.lineStyle),
               );
-              for (const s of opSegs) strokes.push(s);
+              for (const s of opSegments) strokes.push(s);
             }
           }
         }

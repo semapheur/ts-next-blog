@@ -104,7 +104,8 @@ export function UnivariateOperatorControls({
 
       {operators.length === 0 ? (
         <p className="text-[10.5px] text-text/50">
-          Add integer or fractional Dⁿf(x) and Iⁿf(x) curves anchored at base point a.
+          Add integer or fractional Dⁿf(x) and Iⁿf(x) curves anchored at base
+          point a.
         </p>
       ) : (
         <div className="divide-y divide-text/10 dark:divide-white/10 rounded-sm border border-text/12 dark:border-white/12 px-2">
@@ -116,7 +117,9 @@ export function UnivariateOperatorControls({
             const showBaseAndDir = op.kind === "integral" || !intOrd;
             const showConstants = op.kind === "integral" && intOrd;
             const labels = compiled ?? formatOperatorLabel(item.name, op);
-            const lineWidth = Number.isFinite(op.lineWidth) ? op.lineWidth : 1.75;
+            const lineWidth = Number.isFinite(op.lineWidth)
+              ? op.lineWidth
+              : 1.75;
 
             return (
               <div key={op.id} className="py-2 space-y-2">
@@ -167,7 +170,8 @@ export function UnivariateOperatorControls({
                         {
                           value: "integral",
                           label: "Iⁿ Integ",
-                          title: "n-th antiderivative or RL fractional integral",
+                          title:
+                            "n-th antiderivative or RL fractional integral",
                         },
                       ]}
                     />
@@ -262,12 +266,14 @@ export function UnivariateOperatorControls({
                                 {
                                   value: "left",
                                   label: "Left (x > a)",
-                                  title: "Left-sided operator anchored at a (x > a)",
+                                  title:
+                                    "Left-sided operator anchored at a (x > a)",
                                 },
                                 {
                                   value: "right",
                                   label: "Right (x < a)",
-                                  title: "Right-sided operator anchored at a (x < a)",
+                                  title:
+                                    "Right-sided operator anchored at a (x < a)",
                                 },
                               ]
                         }
@@ -333,18 +339,45 @@ export function UnivariateOperatorControls({
                       step={0.1}
                       value={lineWidth}
                       defaultValue={1.75}
-                      onValueChange={(v) => handleUpdate(op.id, { lineWidth: v })}
+                      onValueChange={(v) =>
+                        handleUpdate(op.id, { lineWidth: v })
+                      }
                     />
                   </div>
                 </div>
 
-                {/* Base-point readouts & domain/singularity diagnostics */}
+                {/* Base-point readouts, async compute status & domain/singularity diagnostics */}
                 {compiled &&
                   (compiled.error ||
                     compiled.warning ||
+                    compiled.status === "computing" ||
+                    compiled.status === "progressive" ||
+                    (compiled.backend === "webgpu-compute" &&
+                      compiled.status === "complete") ||
                     (showFractionalDerivSettings &&
                       compiled.basePointValues.length > 0)) && (
                     <div className="space-y-0.5 border-t border-text/8 dark:border-white/8 pt-1 text-[10.5px]">
+                      {(compiled.status === "computing" ||
+                        compiled.status === "progressive") && (
+                        <div className="flex items-center justify-between font-mono text-[10px] tabular-nums text-amber-600 dark:text-amber-400">
+                          <span>
+                            {compiled.status === "computing"
+                              ? "Evaluating off-thread…"
+                              : `Refining curve (${Math.round((compiled.progress ?? 0.35) * 100)}% preview)`}
+                          </span>
+                          <span className="text-text/50">
+                            {compiled.backend === "webgpu-compute"
+                              ? "WebGPU"
+                              : "Worker"}
+                          </span>
+                        </div>
+                      )}
+                      {compiled.status === "complete" &&
+                        compiled.backend === "webgpu-compute" && (
+                          <div className="font-mono text-[9.5px] tabular-nums text-text/50">
+                            Accelerated via WebGPU compute
+                          </div>
+                        )}
                       {showFractionalDerivSettings &&
                         compiled.basePointValues.length > 0 && (
                           <div className="flex flex-wrap gap-x-2 gap-y-0.5 font-mono text-[10px] tabular-nums text-text/70">

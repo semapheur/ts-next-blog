@@ -23,6 +23,7 @@ import {
   type DerivedCurveLegendEntry,
 } from "lib/components/plot/PlotViewportOverlays";
 import type { CompiledUnivariateOperator } from "lib/graphing/univariateCalculus";
+import { useUnivariateOperatorsAsync } from "lib/graphing/useUnivariateOperatorAsync";
 import { MathKeyboardProvider } from "lib/components/math/MathKeyboardContext";
 import MathKeyboardTray from "lib/components/math/MathKeyboardTray";
 import PlotWorkspaceShell from "lib/components/plot/PlotWorkspaceShell";
@@ -413,6 +414,33 @@ export default function InteractiveSvgPlotApp() {
     return () => cancelAnimationFrame(rafId);
   }, [discreteMaps, discreteMapAnimations]);
 
+  const svgViewportSnapshot = useMemo(() => {
+    void viewTick;
+    const ctrl = controllerRef.current;
+    if (!ctrl) {
+      return {
+        bounds: { xMin: -8, xMax: 8, yMin: -6, yMax: 6 },
+        widthPx: 800,
+      };
+    }
+    const size = ctrl.getViewportSize();
+    return {
+      bounds: getWorldBounds(ctrl.getTransform(), size.width, size.height),
+      widthPx: Math.max(240, Math.round(size.width || 800)),
+    };
+  }, [viewTick]);
+
+  const asyncOperatorResults = useUnivariateOperatorsAsync({
+    active: coordMode === "cartesian",
+    realFunctions,
+    xMin: svgViewportSnapshot.bounds.xMin,
+    xMax: svgViewportSnapshot.bounds.xMax,
+    ySpanHint:
+      svgViewportSnapshot.bounds.yMax - svgViewportSnapshot.bounds.yMin,
+    viewportWidthPx: svgViewportSnapshot.widthPx,
+    paramValues: params.values,
+  });
+
   const sceneState: SvgSceneState = useMemo(
     () => ({
       coordMode,
@@ -447,6 +475,7 @@ export default function InteractiveSvgPlotApp() {
       selectedOdeIC,
       selectedEquilibrium,
       selectedPeriodicOrbit,
+      asyncOperatorResults,
     }),
     [
       coordMode,
@@ -481,6 +510,7 @@ export default function InteractiveSvgPlotApp() {
       selectedOdeIC,
       selectedEquilibrium,
       selectedPeriodicOrbit,
+      asyncOperatorResults,
     ],
   );
 
@@ -499,11 +529,13 @@ export default function InteractiveSvgPlotApp() {
       for (const opEntry of c.operators) {
         const key = `${c.item.id}:${opEntry.op.id}`;
         operatorMap.set(key, opEntry.compiled);
-        if (
-          opEntry.op.visible &&
-          opEntry.compiled.ok &&
-          opEntry.compiled.evaluator
-        ) {
+        if (opEntry.op.visible && opEntry.compiled.ok) {
+          if (
+            !opEntry.compiled.evaluator &&
+            opEntry.compiled.status !== "computing"
+          ) {
+            continue;
+          }
           derivedCurveLegends.push({
             id: key,
             label: opEntry.compiled.label,
@@ -515,6 +547,10 @@ export default function InteractiveSvgPlotApp() {
                 : opEntry.compiled.effectiveDirection === "left"
                   ? "x > a"
                   : undefined,
+            status: opEntry.compiled.status,
+            progress: opEntry.compiled.progress,
+            backend: opEntry.compiled.backend,
+            isPartial: opEntry.compiled.isPartial,
           });
         }
       }

@@ -146,6 +146,8 @@ import {
 } from "lib/graphing/types";
 import {
   compileUnivariateOperator,
+  formatOperatorLabel,
+  isIntegerOrder,
   operatorLineSvgDashArray,
   type CompiledUnivariateOperator,
 } from "lib/graphing/univariateCalculus";
@@ -223,6 +225,7 @@ export interface SvgSceneState {
   selectedOdeIC?: { itemId: string; icId: string } | null;
   selectedEquilibrium?: { itemId: string; eqIndex: number } | null;
   selectedPeriodicOrbit?: { itemId: string; orbitId: string } | null;
+  asyncOperatorResults?: Map<string, CompiledUnivariateOperator>;
 }
 
 export interface SvgPlotCallbacks {
@@ -645,15 +648,47 @@ export function compileSvgSceneItems(state: SvgSceneState) {
       const scope = scopeForExpr(item.expression, "real2d", pv);
       const res = compileRealFunction(item.expression, scope);
       const operators: CompiledRealOperatorEntry[] = (item.operators ?? []).map(
-        (op) => ({
-          op,
-          compiled: compileUnivariateOperator(
-            item.expression,
-            item.name,
+        (op) => {
+          const slotId = `${item.id}:${op.id}`;
+          const asyncCompiled = state.asyncOperatorResults?.get(slotId);
+          if (asyncCompiled) {
+            return { op, compiled: asyncCompiled };
+          }
+          if (state.asyncOperatorResults) {
+            const labels = formatOperatorLabel(item.name || "f", op);
+            const intOrd = isIntegerOrder(op.order);
+            return {
+              op,
+              compiled: {
+                ok: true,
+                evaluator: null,
+                label: labels.label,
+                shortLabel: labels.shortLabel,
+                tex: labels.tex,
+                isInteger: intOrd,
+                effectiveDirection:
+                  intOrd && op.kind === "derivative" ? "full" : op.direction,
+                basePointValues: [],
+                usedSymbolic: false,
+                error: null,
+                warning: null,
+                status: "computing",
+                progress: 0.05,
+                backend: "worker-f64",
+                isPartial: false,
+              },
+            };
+          }
+          return {
             op,
-            scope,
-          ),
-        }),
+            compiled: compileUnivariateOperator(
+              item.expression,
+              item.name,
+              op,
+              scope,
+            ),
+          };
+        },
       );
       return {
         item,
@@ -4648,6 +4683,9 @@ export class Svg2dPlot {
           "stroke-linecap": "round",
           "stroke-linejoin": "round",
         };
+        if (opEntry.compiled.isPartial) {
+          attrs["stroke-opacity"] = "0.6";
+        }
         if (dashArray) {
           attrs["stroke-dasharray"] = dashArray;
         }
