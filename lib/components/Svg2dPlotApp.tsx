@@ -99,6 +99,10 @@ import {
   type HigherOrderOdeIntegrationResult,
   type ParsedHigherOrderOde,
 } from "lib/graphing/higherOrderOdeEngine";
+import {
+  makeDefaultVector2DItem,
+  resolveVectorSystem,
+} from "lib/graphing/vector2dEngine";
 import { convertAngle } from "lib/graphing/polarMath";
 import {
   DEFAULT_CURVE_COLORS,
@@ -109,6 +113,7 @@ import {
   type ExtremumItem,
   type HigherOrderOdeInitialCondition,
   type HigherOrderOdeItem,
+  type Vector2DItem,
   type InflectionItem,
   type IntegralItem,
   type IntersectionItem,
@@ -265,6 +270,8 @@ export default function InteractiveSvgPlotApp() {
   const [higherOrderOdes, setHigherOrderOdes] = useState<HigherOrderOdeItem[]>(
     [],
   );
+  const [vectors, setVectors] = useState<Vector2DItem[]>([]);
+  const vectorSystem = useMemo(() => resolveVectorSystem(vectors), [vectors]);
   const [discreteMapAnimations, setDiscreteMapAnimations] = useState<
     Record<string, { playing: boolean; step: number }>
   >({});
@@ -457,6 +464,7 @@ export default function InteractiveSvgPlotApp() {
       discreteMaps,
       discreteMapAnimations: discreteMapAnimCaps,
       higherOrderOdes,
+      vectors,
       tangents,
       polarTangents,
       integrals,
@@ -492,6 +500,7 @@ export default function InteractiveSvgPlotApp() {
       discreteMaps,
       discreteMapAnimCaps,
       higherOrderOdes,
+      vectors,
       tangents,
       polarTangents,
       integrals,
@@ -1594,6 +1603,14 @@ export default function InteractiveSvgPlotApp() {
         return changed ? next : prev;
       });
     },
+    onUpdateVector: (
+      vectorId: string,
+      patch: Partial<Pick<Vector2DItem, "originX" | "originY" | "vx" | "vy">>,
+    ) => {
+      setVectors((prev) =>
+        prev.map((v) => (v.id === vectorId ? { ...v, ...patch } : v)),
+      );
+    },
   };
 
   // Mount / unmount imperative SVG controller
@@ -1632,6 +1649,8 @@ export default function InteractiveSvgPlotApp() {
         callbacksRef.current.onSelectIntegrationHandle?.(handle),
       onDragIntegrationHandle: (handle, x, y) =>
         callbacksRef.current.onDragIntegrationHandle?.(handle, x, y),
+      onUpdateVector: (vectorId, patch) =>
+        callbacksRef.current.onUpdateVector?.(vectorId, patch),
     });
     controllerRef.current = ctrl;
     return () => {
@@ -1808,7 +1827,8 @@ export default function InteractiveSvgPlotApp() {
     contourPlots.length +
     quiverFields.length +
     discreteMaps.length +
-    higherOrderOdes.length;
+    higherOrderOdes.length +
+    vectors.length;
 
   const addPlot = useCallback(
     (kind: Plot2dAddKind, options?: Plot2dAddOptions) => {
@@ -2008,6 +2028,16 @@ export default function InteractiveSvgPlotApp() {
         setItemOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
         return;
       }
+      if (kind === "vector") {
+        const id = makeId("vec");
+        setVectors((prev) => [
+          ...prev,
+          makeDefaultVector2DItem(id, prev.length),
+        ]);
+        setExpandedIds((prev) => new Set(prev).add(id));
+        setItemOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
+        return;
+      }
     },
     [angleUnit, coordMode, params, totalPlots],
   );
@@ -2063,6 +2093,13 @@ export default function InteractiveSvgPlotApp() {
             )
           : prev,
       );
+      setVectors((prev) =>
+        prev.some((v) => v.id === id)
+          ? prev.map((v) =>
+              v.id === id ? ({ ...v, ...patch } as Vector2DItem) : v,
+            )
+          : prev,
+      );
     },
     [],
   );
@@ -2089,6 +2126,7 @@ export default function InteractiveSvgPlotApp() {
     setQuiverFields((prev) => prev.filter((q) => q.id !== id));
     setDiscreteMaps((prev) => prev.filter((m) => m.id !== id));
     setHigherOrderOdes((prev) => prev.filter((h) => h.id !== id));
+    setVectors((prev) => prev.filter((v) => v.id !== id));
     setDiscreteMapAnimations((prev) => {
       if (!(id in prev)) return prev;
       const next = { ...prev };
@@ -2112,7 +2150,7 @@ export default function InteractiveSvgPlotApp() {
   const exprItems: Plot2dExprItem[] = useMemo(() => {
     const base: Plot2dExprItem[] = [
       ...(coordMode === "cartesian"
-        ? [...realFunctions, ...higherOrderOdes, ...discreteMaps]
+        ? [...realFunctions, ...higherOrderOdes, ...discreteMaps, ...vectors]
         : polarFunctions),
       ...parametricCurves,
       ...contourPlots,
@@ -2132,6 +2170,7 @@ export default function InteractiveSvgPlotApp() {
     quiverFields,
     discreteMaps,
     higherOrderOdes,
+    vectors,
     itemOrder,
   ]);
 
@@ -2533,6 +2572,7 @@ export default function InteractiveSvgPlotApp() {
               onScrubDiscreteAnimation={handleScrubDiscreteAnimation}
               selectedPeriodicOrbit={selectedPeriodicOrbit}
               onSelectPeriodicOrbit={setSelectedPeriodicOrbit}
+              vectorSystem={vectorSystem}
               params={params}
             />
 

@@ -3,6 +3,7 @@ import { compileRealFunction, type ScalarEvaluator } from "./mathEngine";
 import type {
   OperatorLineStyle,
   UnivariateCalculusOperatorItem,
+  UnivariateOrderMode,
 } from "./types";
 
 export const MIN_OPERATOR_ORDER = 0.05;
@@ -83,6 +84,20 @@ export function clampOperatorOrder(order: number): number {
   return Math.max(MIN_OPERATOR_ORDER, Math.min(MAX_OPERATOR_ORDER, order));
 }
 
+export function clampIntegerOperatorOrder(order: number): number {
+  if (!Number.isFinite(order)) return 1;
+  return Math.max(1, Math.min(MAX_OPERATOR_ORDER, Math.round(order)));
+}
+
+export function resolveOperatorOrderMode(
+  op: Pick<UnivariateCalculusOperatorItem, "orderMode" | "order">,
+): UnivariateOrderMode {
+  if (op.orderMode === "integer" || op.orderMode === "fractional") {
+    return op.orderMode;
+  }
+  return isIntegerOrder(op.order) ? "integer" : "fractional";
+}
+
 export function resizeIntegrationConstants(
   constants: number[] | undefined,
   order: number,
@@ -103,15 +118,16 @@ export function makeDefaultUnivariateOperator(
   colorIndex = 0,
   existingCount = 0,
 ): UnivariateCalculusOperatorItem {
-  const order = existingCount === 0 ? 2 : 0.5;
+  const order = clampIntegerOperatorOrder(existingCount + 1);
   return {
     id,
     kind: "derivative",
+    orderMode: "integer",
     order,
     framework: "caputo",
     basePoint: 0,
     direction: "left",
-    constants: [0, 0],
+    constants: resizeIntegrationConstants([], order),
     color: DEFAULT_OPERATOR_COLORS[colorIndex % DEFAULT_OPERATOR_COLORS.length],
     visible: true,
     lineStyle: "dashed",

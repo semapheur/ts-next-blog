@@ -193,7 +193,11 @@ export default function PolarControlsPanel({
       onAddVis("polar");
       return;
     }
-    if (kind === "discreteMap" || kind === "higherOrderOde") {
+    if (
+      kind === "discreteMap" ||
+      kind === "higherOrderOde" ||
+      kind === "vector"
+    ) {
       return;
     }
     onAddVis(kind);

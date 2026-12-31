@@ -102,6 +102,7 @@ import type {
   StreamlineDirection,
   TangentItem,
   UnivariateCalculusOperatorItem,
+  Vector2DItem,
   VectorFieldCurlConfig,
   VectorFieldDivergenceConfig,
   VectorFieldDynamicalSystemConfig,
@@ -110,7 +111,13 @@ import type {
   VisualizationItem,
 } from "lib/graphing/types";
 import type { CompiledUnivariateOperator } from "lib/graphing/univariateCalculus";
+import {
+  resolveVectorSystem,
+  vectorMagnitude,
+  type ResolvedVectorSystem,
+} from "lib/graphing/vector2dEngine";
 import { UnivariateOperatorControls } from "./UnivariateOperatorControls";
+import { Vector2DControls } from "./Vector2DControls";
 import {
   extractParametersFromExpression,
   extractParametersFromExpressions,
@@ -144,7 +151,8 @@ export type Plot2dAddKind =
   | "quiver"
   | "heatmap"
   | "discreteMap"
-  | "higherOrderOde";
+  | "higherOrderOde"
+  | "vector";
 
 export interface Plot2dAddOptions {
   /** When adding a function y(x), interpret the expression as a differential equation y'(x) = f(x, y). */
@@ -261,6 +269,7 @@ interface PlotExpressionsSectionProps {
     handle: BivariateIntegrationHandle | null,
   ) => void;
   getDefaultIntegrationBounds?: () => BivariateIntegrationBounds;
+  vectorSystem?: ResolvedVectorSystem;
 }
 
 export interface RealFunctionCalculusProps {
@@ -4065,9 +4074,16 @@ export default function PlotExpressionsSection({
   selectedIntegrationHandle,
   onSelectIntegrationHandle,
   getDefaultIntegrationBounds,
+  vectorSystem,
 }: PlotExpressionsSectionProps) {
   const [inputMode, setInputMode] = useState<ExprInputMode>("canvas");
   const angleStep = angleUnit === "deg" ? 15 : 0.25;
+  const vectorItems = items.filter(
+    (it): it is Vector2DItem => it.kind === "vector",
+  );
+  const effectiveVectorSystem =
+    vectorSystem ??
+    (vectorItems.length > 0 ? resolveVectorSystem(vectorItems) : undefined);
 
   const addOptions: Array<{ kind: Plot2dAddKind; label: string }> = [
     coordMode === "polar"
@@ -4078,6 +4094,7 @@ export default function PlotExpressionsSection({
     { kind: "quiver", label: "Vector field (P, Q)" },
     ...(coordMode === "cartesian"
       ? [
+          { kind: "vector" as Plot2dAddKind, label: "Vector (v)" },
           {
             kind: "higherOrderOde" as Plot2dAddKind,
             label: "Higher-Order ODE",
@@ -4342,6 +4359,79 @@ export default function PlotExpressionsSection({
                 selectedPeriodicOrbit={selectedPeriodicOrbit}
                 onSelectPeriodicOrbit={onSelectPeriodicOrbit}
               />
+            );
+          }
+          case "vector": {
+            const expanded = expandedIds.has(item.id);
+            const mag = vectorMagnitude(item.vx, item.vy);
+            const sys =
+              effectiveVectorSystem ?? resolveVectorSystem(vectorItems);
+            return (
+              <div
+                key={item.id}
+                className="flex flex-col gap-1 border-b border-text/10 dark:border-white/10 py-1.5 last:border-b-0"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <PlotVisibilityButton
+                      visible={item.visible}
+                      onToggle={() =>
+                        onUpdateItem(item.id, { visible: !item.visible })
+                      }
+                      label={`Toggle vector ${item.name} visibility`}
+                    />
+                    <PlotColorSwatch
+                      color={item.color}
+                      onChange={(color) => onUpdateItem(item.id, { color })}
+                      label={`Color for vector ${item.name}`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onToggleExpanded(item.id)}
+                      className="flex min-w-0 flex-1 items-baseline gap-1.5 text-left cursor-pointer"
+                    >
+                      <span className="truncate font-mono text-xs font-semibold text-text">
+                        {item.name}
+                      </span>
+                      <span className="truncate font-mono text-[10.5px] tabular-nums text-text/55">
+                        ({Number(item.vx.toFixed(2))},{" "}
+                        {Number(item.vy.toFixed(2))}) · |{item.name}|=
+                        {Number(mag.toFixed(2))}
+                      </span>
+                    </button>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    {onMoveItem && (
+                      <PlotMoveButtons
+                        canMoveUp={idx > 0}
+                        canMoveDown={idx < items.length - 1}
+                        onMoveUp={() => onMoveItem(item.id, "up")}
+                        onMoveDown={() => onMoveItem(item.id, "down")}
+                        label={item.name}
+                      />
+                    )}
+                    <PlotExpandButton
+                      expanded={expanded}
+                      onToggle={() => onToggleExpanded(item.id)}
+                    />
+                    <PlotRemoveButton
+                      onClick={() => onRemoveItem(item.id)}
+                      label={`Remove vector ${item.name}`}
+                    />
+                  </div>
+                </div>
+                {expanded && (
+                  <div className="pl-1">
+                    <Vector2DControls
+                      item={item}
+                      allVectors={vectorItems}
+                      resolvedSystem={sys}
+                      angleUnit={angleUnit}
+                      onUpdate={(patch) => onUpdateItem(item.id, patch)}
+                    />
+                  </div>
+                )}
+              </div>
             );
           }
         }

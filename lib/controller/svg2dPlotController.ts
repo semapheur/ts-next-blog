@@ -105,6 +105,13 @@ import {
   resizeVisibleDerivatives,
   type ParsedHigherOrderOde,
 } from "lib/graphing/higherOrderOdeEngine";
+import {
+  buildVector2DScenePrimitives,
+  hitTestVectorHandle,
+  projectVector2DPrimitivesToScreen,
+  resolveVectorSystem,
+  type Vector2DHandleHit,
+} from "lib/graphing/vector2dEngine";
 import { getRampDef, makeRamp, type RampId } from "lib/graphing/ramp";
 import {
   DARK_THEME_PALETTE,
@@ -120,6 +127,7 @@ import {
   type ExtremumPoint,
   type FillTriangleVertex,
   type HigherOrderOdeItem,
+  type Vector2DItem,
   type InflectionItem,
   type InflectionPoint,
   type IntegralItem,
@@ -207,6 +215,7 @@ export interface SvgSceneState {
   discreteMaps?: DiscreteMapItem[];
   discreteMapAnimations?: Record<string, number>;
   higherOrderOdes?: HigherOrderOdeItem[];
+  vectors?: Vector2DItem[];
   tangents: TangentItem[];
   polarTangents: PolarTangentItem[];
   integrals: IntegralItem[];
@@ -268,6 +277,10 @@ export interface SvgPlotCallbacks {
     handle: BivariateIntegrationHandle,
     x: number,
     y: number,
+  ) => void;
+  onUpdateVector?: (
+    vectorId: string,
+    patch: Partial<Pick<Vector2DItem, "originX" | "originY" | "vx" | "vy">>,
   ) => void;
 }
 
@@ -2146,7 +2159,8 @@ interface ActiveDragHandle {
     | "polarIntegralB"
     | "bivariateInspect"
     | "bivariateIntegration"
-    | "odeIC";
+    | "odeIC"
+    | "vectorHandle";
   pointerId: number;
   startX: number;
   startY: number;
@@ -2154,6 +2168,7 @@ interface ActiveDragHandle {
   itemId?: string;
   functionId?: string;
   integrationHandle?: BivariateIntegrationHandle;
+  vectorPart?: "tip" | "origin";
   moved: boolean;
 }
 
@@ -2232,6 +2247,8 @@ export class Svg2dPlot {
   #handleTargets: HandleTarget[] = [];
   #eqTargets: EquilibriumTarget[] = [];
   #hoveredEquilibrium: { itemId: string; eqIndex: number } | null = null;
+  #hoveredVectorHandle: Vector2DHandleHit | null = null;
+  #activeVectorHandle: Vector2DHandleHit | null = null;
   #discretePeriodicTargets: Array<{
     itemId: string;
     orbitId: string;
@@ -2906,6 +2923,38 @@ export class Svg2dPlot {
         return;
       }
 
+      // Direct 2D vector tip/origin handle drag in Cartesian mode (works in pan/any mode)
+      if (
+        this.#state.coordMode === "cartesian" &&
+        this.#state.vectors &&
+        this.#state.vectors.length > 0
+      ) {
+        const vHit = hitTestVectorHandle(
+          pos.x,
+          pos.y,
+          this.#state.vectors,
+          this.#transform,
+        );
+        if (vHit) {
+          event.preventDefault();
+          this.#svg.setPointerCapture(event.pointerId);
+          this.#activeVectorHandle = vHit;
+          this.#activeDrag = {
+            kind: "vectorHandle",
+            pointerId: event.pointerId,
+            startX: pos.x,
+            startY: pos.y,
+            startTransform: { ...this.#transform },
+            itemId: vHit.vectorId,
+            vectorPart: vHit.part,
+            moved: false,
+          };
+          this.#scheduleRender();
+          this.#updateCursor();
+          return;
+        }
+      }
+
       // Equilibrium selection click check
       const eqHit = this.#eqTargets.find(
         (t) => Math.hypot(pos.x - t.sx, pos.y - t.sy) <= t.radius,
@@ -3293,6 +3342,29 @@ export class Svg2dPlot {
           );
           return;
         }
+        if (
+          this.#activeDrag.kind === "vectorHandle" &&
+          this.#activeDrag.itemId &&
+          this.#activeDrag.vectorPart
+        ) {
+          const vec = this.#state.vectors?.find(
+            (v) => v.id === this.#activeDrag?.itemId,
+          );
+          if (vec) {
+            if (this.#activeDrag.vectorPart === "origin") {
+              this.#callbacks.onUpdateVector?.(vec.id, {
+                originX: Number(world.x.toFixed(4)),
+                originY: Number(world.y.toFixed(4)),
+              });
+            } else {
+              this.#callbacks.onUpdateVector?.(vec.id, {
+                vx: Number((world.x - vec.originX).toFixed(4)),
+                vy: Number((world.y - vec.originY).toFixed(4)),
+              });
+            }
+          }
+          return;
+        }
       }
 
       // Hover cursor feedback over draggable handles, equilibrium points, and scalar critical points
@@ -3304,6 +3376,30 @@ export class Svg2dPlot {
           this.#updateCursor();
         } else {
           const handle = this.#hitTestHandle(pos.x, pos.y);
+          if (
+            this.#state.coordMode === "cartesian" &&
+            this.#state.vectors &&
+            this.#state.vectors.length > 0 &&
+            !handle
+          ) {
+            const vHit = hitTestVectorHandle(
+              pos.x,
+              pos.y,
+              this.#state.vectors,
+              this.#transform,
+            );
+            const prevV = this.#hoveredVectorHandle;
+            if (
+              (prevV?.vectorId ?? null) !== (vHit?.vectorId ?? null) ||
+              (prevV?.part ?? null) !== (vHit?.part ?? null)
+            ) {
+              this.#hoveredVectorHandle = vHit;
+              this.#scheduleRender();
+            }
+          } else if (this.#hoveredVectorHandle !== null) {
+            this.#hoveredVectorHandle = null;
+            this.#scheduleRender();
+          }
           const eqHit = !handle
             ? (this.#eqTargets.find(
                 (t) => Math.hypot(pos.x - t.sx, pos.y - t.sy) <= t.radius,
@@ -3380,6 +3476,10 @@ export class Svg2dPlot {
       }
       const drag = this.#activeDrag;
       this.#activeDrag = null;
+      if (this.#activeVectorHandle !== null) {
+        this.#activeVectorHandle = null;
+        this.#scheduleRender();
+      }
       if (this.#svg.hasPointerCapture(event.pointerId)) {
         this.#svg.releasePointerCapture(event.pointerId);
       }
@@ -3605,8 +3705,149 @@ export class Svg2dPlot {
     this.#renderBivariateIntegrationOverlays();
     this.#renderBivariateInspectionPoints();
     this.#renderOdeHandlesAndEquilibria();
+    this.#renderVectors();
     this.#renderCrosshair();
     this.#renderAxisScaleIndicator();
+  }
+
+  #renderVectors() {
+    if (!this.#state || this.#state.coordMode !== "cartesian") return;
+    const vectors = this.#state.vectors;
+    if (!vectors || vectors.length === 0) return;
+
+    const system = resolveVectorSystem(vectors);
+    const bounds = getWorldBounds(this.#transform, this.#width, this.#height);
+    const worldPrims = buildVector2DScenePrimitives({
+      vectors,
+      resolved: system,
+      transform: this.#transform,
+      bounds,
+      theme: this.#palette,
+      angleUnit: this.#state.angleUnit,
+      hoveredHandle: this.#hoveredVectorHandle,
+      activeHandle: this.#activeVectorHandle,
+    });
+    const prims = projectVector2DPrimitivesToScreen(
+      worldPrims,
+      this.#transform,
+    );
+
+    const svgNS = "http://www.w3.org/2000/svg";
+    const mkEl = (
+      parent: Element,
+      tag: string,
+      attrs: Record<string, string>,
+    ) => {
+      const el = document.createElementNS(svgNS, tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        el.setAttribute(k, v);
+      }
+      parent.appendChild(el);
+      return el;
+    };
+
+    const g = mkEl(this.#handleGroup, "g", {
+      class: "svg-plot-vectors",
+      "pointer-events": "none",
+    });
+
+    // Filled / hatched triangles (parallelograms, angle sectors)
+    const hatchId = "vec2d-neg-hatch";
+    if (prims.triangles.some((v) => v.sign < 0)) {
+      const defs = mkEl(g, "defs", {});
+      const pat = mkEl(defs, "pattern", {
+        id: hatchId,
+        width: "8",
+        height: "8",
+        patternUnits: "userSpaceOnUse",
+        patternTransform: "rotate(45)",
+      });
+      mkEl(pat, "line", {
+        x1: "0",
+        y1: "0",
+        x2: "0",
+        y2: "8",
+        stroke: "rgba(0,0,0,0.35)",
+        "stroke-width": "1.6",
+      });
+    }
+    for (let i = 0; i + 2 < prims.triangles.length; i += 3) {
+      const a = prims.triangles[i];
+      const b = prims.triangles[i + 1];
+      const c = prims.triangles[i + 2];
+      const pts = `${a.x.toFixed(2)},${a.y.toFixed(2)} ${b.x.toFixed(2)},${b.y.toFixed(2)} ${c.x.toFixed(2)},${c.y.toFixed(2)}`;
+      mkEl(g, "polygon", {
+        points: pts,
+        fill: rgbaCss(a.color),
+        stroke: "none",
+      });
+      if (a.sign < 0) {
+        mkEl(g, "polygon", {
+          points: pts,
+          fill: `url(#${hatchId})`,
+          stroke: "none",
+        });
+      }
+    }
+
+    // Strokes (arrows, wings, guides, arcs, deformed grids)
+    for (const s of prims.strokes) {
+      const attrs: Record<string, string> = {
+        x1: s.x1.toFixed(2),
+        y1: s.y1.toFixed(2),
+        x2: s.x2.toFixed(2),
+        y2: s.y2.toFixed(2),
+        stroke: rgbaCss(s.color),
+        "stroke-width": (s.halfWidth * 2).toFixed(2),
+        "stroke-linecap": "round",
+      };
+      if (s.dashPeriod) {
+        const d = Math.max(2, s.dashPeriod * 0.6).toFixed(1);
+        const gap = Math.max(2, s.dashPeriod * 0.4).toFixed(1);
+        attrs["stroke-dasharray"] = `${d} ${gap}`;
+      }
+      mkEl(g, "line", attrs);
+    }
+
+    // Origin & tip handles / collapsed zero markers
+    for (const m of prims.markers) {
+      mkEl(g, "circle", {
+        cx: m.cx.toFixed(2),
+        cy: m.cy.toFixed(2),
+        r: m.radius.toFixed(2),
+        fill: rgbaCss(m.fill),
+        stroke: rgbaCss(m.stroke),
+        "stroke-width": m.strokeWidth.toFixed(2),
+      });
+    }
+
+    // Labels with crisp halo pill backgrounds
+    for (const l of prims.labels) {
+      const fontSize = l.fontSizePx ?? 11;
+      const anchor =
+        l.alignX === "left" ? "start" : l.alignX === "right" ? "end" : "middle";
+      const baseline =
+        l.alignY === "top"
+          ? "text-before-edge"
+          : l.alignY === "bottom"
+            ? "text-after-edge"
+            : "central";
+      const textEl = mkEl(g, "text", {
+        x: l.x.toFixed(2),
+        y: l.y.toFixed(2),
+        fill: rgbaCss(l.color),
+        "font-size": `${fontSize}`,
+        "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
+        "font-weight": "600",
+        "text-anchor": anchor,
+        "dominant-baseline": baseline,
+        "paint-order": "stroke",
+        stroke: rgbaCss(l.bg),
+        "stroke-width": "3.5",
+        "stroke-linejoin": "round",
+      });
+      textEl.textContent = l.text;
+    }
   }
 
   #renderCartesianGridAndAxes() {

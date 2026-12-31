@@ -392,6 +392,14 @@ import {
   type ParsedHigherOrderOde,
 } from "lib/graphing/higherOrderOdeEngine";
 import {
+  buildVector2DScenePrimitives,
+  hitTestVectorHandle,
+  makeDefaultVector2DItem,
+  projectVector2DPrimitivesToScreen,
+  resolveVectorSystem,
+  type Vector2DHandleHit,
+} from "lib/graphing/vector2dEngine";
+import {
   DARK_THEME_PALETTE,
   DEFAULT_CURVE_COLORS,
   LIGHT_THEME_PALETTE,
@@ -408,6 +416,7 @@ import {
   type ExtremumItem,
   type ExtremumPoint,
   type HeatmapGpuData,
+  type Vector2DItem,
   type HeatmapItem,
   type HigherOrderOdeInitialCondition,
   type HigherOrderOdeItem,
@@ -499,6 +508,12 @@ type DragState =
       pointerId: number;
       itemId: string;
       icId: string;
+    }
+  | {
+      kind: "vectorHandle";
+      pointerId: number;
+      vectorId: string;
+      part: "tip" | "origin";
     }
   | {
       kind: "complexVertex";
@@ -2865,6 +2880,10 @@ export default function Gpu2dPlotApp() {
     itemId: string;
     cpId: string;
   } | null>(null);
+  const [hoveredVectorHandle, setHoveredVectorHandle] =
+    useState<Vector2DHandleHit | null>(null);
+  const [activeVectorHandle, setActiveVectorHandle] =
+    useState<Vector2DHandleHit | null>(null);
   const [selectedBivariateIntHandle, setSelectedBivariateIntHandle] =
     useState<BivariateIntegrationHandle | null>(null);
   const [selectedOdeIC, setSelectedOdeIC] = useState<{
@@ -3293,6 +3312,16 @@ export default function Gpu2dPlotApp() {
         (v): v is DiscreteMapItem => v.kind === "discreteMap",
       ),
     [visualizations],
+  );
+
+  const vectorItems = useMemo(
+    () => visualizations.filter((v): v is Vector2DItem => v.kind === "vector"),
+    [visualizations],
+  );
+
+  const vectorSystem = useMemo(
+    () => resolveVectorSystem(vectorItems),
+    [vectorItems],
   );
 
   const discreteMapAnimCaps = useMemo(() => {
@@ -7681,6 +7710,28 @@ export default function Gpu2dPlotApp() {
         });
       }
 
+      if (coordSystem === "cartesian" && vectorItems.length > 0) {
+        const bounds = getWorldBounds(transform, width, height);
+        const worldPrims = buildVector2DScenePrimitives({
+          vectors: vectorItems,
+          resolved: vectorSystem,
+          transform,
+          bounds,
+          theme: palette,
+          angleUnit,
+          hoveredHandle: hoveredVectorHandle,
+          activeHandle: activeVectorHandle,
+        });
+        const screenPrims = projectVector2DPrimitivesToScreen(
+          worldPrims,
+          transform,
+        );
+        for (const t of screenPrims.triangles) integralTriangles.push(t);
+        for (const s of screenPrims.strokes) strokes.push(s);
+        for (const m of screenPrims.markers) markers.push(m);
+        for (const l of screenPrims.labels) labels.push(l);
+      }
+
       const scene: PlotSceneData = {
         transform,
         coordSystem,
@@ -7758,6 +7809,10 @@ export default function Gpu2dPlotApp() {
       discreteMapPeriodic,
       discreteMapAnimCaps,
       selectedPeriodicOrbit,
+      vectorItems,
+      vectorSystem,
+      hoveredVectorHandle,
+      activeVectorHandle,
       pointerScreen,
       activeCompiledComplex,
       activeComplexExprKey,
@@ -10744,6 +10799,17 @@ export default function Gpu2dPlotApp() {
       }
 
       if (coordSystem === "cartesian") {
+        if (!best && vectorItems.length > 0) {
+          const vHit = hitTestVectorHandle(sx, sy, vectorItems, transform);
+          if (vHit) {
+            best = {
+              kind: "vectorHandle",
+              pointerId: -1,
+              vectorId: vHit.vectorId,
+              part: vHit.part,
+            };
+          }
+        }
         for (const item of activeVisualizations) {
           if (!item.visible) continue;
           const ics =
@@ -10811,6 +10877,7 @@ export default function Gpu2dPlotApp() {
       coordSystem,
       angleUnit,
       activeVisualizations,
+      vectorItems,
       bivariateIntegrationOverlays,
       tangents,
       integrals,
@@ -11279,6 +11346,12 @@ export default function Gpu2dPlotApp() {
         setSelectedOdeIC({
           itemId: handleHit.itemId,
           icId: handleHit.icId,
+        });
+      } else if (handleHit.kind === "vectorHandle") {
+        setActiveVectorHandle({
+          vectorId: handleHit.vectorId,
+          part: handleHit.part,
+          distancePx: 0,
         });
       }
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -12370,6 +12443,21 @@ export default function Gpu2dPlotApp() {
       } else if (hoveredCriticalPoint2d !== null) {
         setHoveredCriticalPoint2d(null);
       }
+
+      if (
+        coordSystem === "cartesian" &&
+        vectorItems.length > 0 &&
+        !dragRef.current
+      ) {
+        const vHit = hitTestVectorHandle(pos.x, pos.y, vectorItems, transform);
+        setHoveredVectorHandle((prev) =>
+          prev?.vectorId === vHit?.vectorId && prev?.part === vHit?.part
+            ? prev
+            : vHit,
+        );
+      } else if (hoveredVectorHandle !== null && !dragRef.current) {
+        setHoveredVectorHandle(null);
+      }
     }
 
     const drag = dragRef.current;
@@ -12638,6 +12726,23 @@ export default function Gpu2dPlotApp() {
         });
         return changed ? next : prev;
       });
+    } else if (drag.kind === "vectorHandle") {
+      const w = screenToWorld(pos.x, pos.y, transform);
+      const wx = Number(w.x.toFixed(4));
+      const wy = Number(w.y.toFixed(4));
+      setVisualizations((prev) =>
+        prev.map((item) => {
+          if (item.id !== drag.vectorId || item.kind !== "vector") return item;
+          if (drag.part === "origin") {
+            if (item.originX === wx && item.originY === wy) return item;
+            return { ...item, originX: wx, originY: wy };
+          }
+          const nvx = Number((w.x - item.originX).toFixed(4));
+          const nvy = Number((w.y - item.originY).toFixed(4));
+          if (item.vx === nvx && item.vy === nvy) return item;
+          return { ...item, vx: nvx, vy: nvy };
+        }),
+      );
     }
   };
 
@@ -12913,6 +13018,9 @@ export default function Gpu2dPlotApp() {
     const downPos = pointerDownPosRef.current;
     dragRef.current = null;
     pointerDownPosRef.current = null;
+    if (activeVectorHandle !== null) {
+      setActiveVectorHandle(null);
+    }
     if (isDragging2d) {
       setIsDragging2d(false);
     }
@@ -13865,6 +13973,10 @@ export default function Gpu2dPlotApp() {
         );
         setSelectedOdeIC({ itemId: id, icId });
         return [...prev, item];
+      }
+      if (kind === "vector") {
+        const vCount = prev.filter((v) => v.kind === "vector").length;
+        return [...prev, makeDefaultVector2DItem(id, vCount)];
       }
       const item: QuiverFieldItem = {
         id,
@@ -15564,6 +15676,7 @@ export default function Gpu2dPlotApp() {
                 onAddHigherOrderOdeIC={(itemId) => addHigherOrderOdeIC(itemId)}
                 onUpdateHigherOrderOdeIC={updateHigherOrderOdeIC}
                 onRemoveHigherOrderOdeIC={removeHigherOrderOdeIC}
+                vectorSystem={vectorSystem}
                 params={params}
               />
             </>

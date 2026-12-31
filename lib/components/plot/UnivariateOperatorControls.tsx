@@ -10,8 +10,10 @@ import type {
   RealFunctionItem,
   UnivariateCalculusOperatorItem,
   UnivariateCalculusOperatorKind,
+  UnivariateOrderMode,
 } from "lib/graphing/types";
 import {
+  clampIntegerOperatorOrder,
   clampOperatorOrder,
   formatOperatorLabel,
   isIntegerOrder,
@@ -19,6 +21,7 @@ import {
   MAX_OPERATOR_ORDER,
   MIN_OPERATOR_ORDER,
   resizeIntegrationConstants,
+  resolveOperatorOrderMode,
   type CompiledUnivariateOperator,
 } from "lib/graphing/univariateCalculus";
 import {
@@ -57,10 +60,40 @@ export function UnivariateOperatorControls({
     onUpdateOperators(
       operators.map((op) => {
         if (op.id !== opId) return op;
+        const prevMode = resolveOperatorOrderMode(op);
         const merged: UnivariateCalculusOperatorItem = { ...op, ...patch };
-        if (patch.order !== undefined) {
-          merged.order = clampOperatorOrder(patch.order);
+        const nextMode = resolveOperatorOrderMode({
+          orderMode: merged.orderMode ?? prevMode,
+          order: merged.order,
+        });
+        merged.orderMode = nextMode;
+
+        if (patch.orderMode === "integer" && prevMode !== "integer") {
+          merged.order = clampIntegerOperatorOrder(merged.order);
+          if (merged.kind === "integral" && patch.direction === undefined) {
+            merged.direction = "both";
+          }
+        } else if (
+          patch.orderMode === "fractional" &&
+          prevMode !== "fractional"
+        ) {
+          if (isIntegerOrder(merged.order)) {
+            merged.order = clampOperatorOrder(
+              merged.order >= 1 ? merged.order - 0.5 : 0.5,
+            );
+          }
+          if (merged.direction === "both") {
+            merged.direction = "left";
+          }
+        } else if (patch.order !== undefined) {
+          merged.order =
+            nextMode === "integer"
+              ? clampIntegerOperatorOrder(patch.order)
+              : clampOperatorOrder(patch.order);
+        } else if (nextMode === "integer" && !isIntegerOrder(merged.order)) {
+          merged.order = clampIntegerOperatorOrder(merged.order);
         }
+
         const intOrd = isIntegerOrder(merged.order);
         if (intOrd) {
           merged.constants = resizeIntegrationConstants(
@@ -104,13 +137,14 @@ export function UnivariateOperatorControls({
 
       {operators.length === 0 ? (
         <p className="text-[10.5px] text-text/50">
-          Add integer or fractional Dⁿf(x) and Iⁿf(x) curves anchored at base
-          point a.
+          Add integer-order Dⁿf(x) and Iⁿf(x) curves, with optional fractional
+          calculus anchored at a.
         </p>
       ) : (
         <div className="divide-y divide-text/10 dark:divide-white/10 rounded-sm border border-text/12 dark:border-white/12 px-2">
           {operators.map((op) => {
             const compiled = operatorResults?.get(`${item.id}:${op.id}`);
+            const orderMode = resolveOperatorOrderMode(op);
             const intOrd = isIntegerOrder(op.order);
             const showFractionalDerivSettings =
               op.kind === "derivative" && !intOrd;
@@ -165,7 +199,8 @@ export function UnivariateOperatorControls({
                         {
                           value: "derivative",
                           label: "Dⁿ Deriv",
-                          title: "n-th derivative (integer or fractional)",
+                          title:
+                            "n-th derivative (integer by default, or fractional)",
                         },
                         {
                           value: "integral",
@@ -179,10 +214,39 @@ export function UnivariateOperatorControls({
                   <PlotNumField
                     label="Order n"
                     value={op.order}
-                    min={MIN_OPERATOR_ORDER}
+                    min={orderMode === "integer" ? 1 : MIN_OPERATOR_ORDER}
                     max={MAX_OPERATOR_ORDER}
-                    step={0.5}
+                    step={orderMode === "integer" ? 1 : 0.25}
                     onChange={(order) => handleUpdate(op.id, { order })}
+                  />
+                </div>
+
+                {/* Order type: Integer (default) vs Fractional (optional) */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] text-text/60 whitespace-nowrap">
+                    Order Type
+                  </span>
+                  <PlotSegmented<UnivariateOrderMode>
+                    size="xs"
+                    fullWidth={false}
+                    ariaLabel={`Order type for ${item.name}`}
+                    value={orderMode}
+                    onChange={(nextOrderMode) =>
+                      handleUpdate(op.id, { orderMode: nextOrderMode })
+                    }
+                    options={[
+                      {
+                        value: "integer",
+                        label: "Integer",
+                        title:
+                          "Integer order n with integer increments (1, 2, 3, ...)",
+                      },
+                      {
+                        value: "fractional",
+                        label: "Fractional",
+                        title: "Optional arbitrary real fractional order n > 0",
+                      },
+                    ]}
                   />
                 </div>
 

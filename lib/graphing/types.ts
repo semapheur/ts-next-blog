@@ -129,6 +129,8 @@ export interface RealFunctionOdeConfig {
 
 export type UnivariateCalculusOperatorKind = "derivative" | "integral";
 
+export type UnivariateOrderMode = "integer" | "fractional";
+
 export type FractionalDerivativeFramework = "caputo" | "riemann-liouville";
 
 export type OperatorDirection = "left" | "right" | "both";
@@ -138,6 +140,8 @@ export type OperatorLineStyle = "solid" | "dashed" | "dotted";
 export interface UnivariateCalculusOperatorItem {
   id: string;
   kind: UnivariateCalculusOperatorKind;
+  /** Order input mode: integer orders (step 1, default) or optional fractional orders. */
+  orderMode?: UnivariateOrderMode;
   /** Positive real order n > 0 (integer or fractional). */
   order: number;
   /** Fractional differentiation framework (used when kind === "derivative" and order is non-integer). */
@@ -532,6 +536,119 @@ export interface HigherOrderOdeItem {
   visible: boolean;
 }
 
+export type Vector2DLineStyle = "solid" | "dashed" | "dotted";
+
+export type Vector2DArithmeticKind = "addsub" | "dot" | "wedge";
+
+export type Vector2DAddSubConstruction = "head-to-tail" | "parallelogram";
+
+export type Vector2DProjectionDirection = "a-on-b" | "b-on-a";
+
+export interface Vector2DComponentsConfig {
+  enabled: boolean;
+  showArrows: boolean;
+  showGuides: boolean;
+  showLabels: boolean;
+  projectToAxes: boolean;
+}
+
+export interface Vector2DArithmeticOperand {
+  /** Canonical vector ref ID: "vec:<id>", "arith:<opId>", or "tx:<txId>:<srcRefId>". */
+  refId: string;
+  /** +1 for addition, -1 for subtraction (visualized as adding the negated vector). */
+  sign: 1 | -1;
+}
+
+export interface Vector2DArithmeticOp {
+  id: string;
+  kind: Vector2DArithmeticKind;
+  label: string;
+  visible: boolean;
+  color: string;
+  lineStyle: Vector2DLineStyle;
+  lineWidth: number;
+  /** Used by addsub (2+ operands, owner vector is usually first). */
+  operands: Vector2DArithmeticOperand[];
+  construction: Vector2DAddSubConstruction;
+  showOperands: boolean;
+  showGuides: boolean;
+  showResultant: boolean;
+  showResultantReadout: boolean;
+  resultOriginX: number;
+  resultOriginY: number;
+  /** Used by dot & wedge products. */
+  firstRefId: string;
+  secondRefId: string;
+  commonOrigin: boolean;
+  commonOriginX: number;
+  commonOriginY: number;
+  /** Dot product visualization toggles. */
+  showAngleArc: boolean;
+  showProjection: boolean;
+  projectionDirection: Vector2DProjectionDirection;
+  showProjectionGuide: boolean;
+  showProjectionLength: boolean;
+  /** Wedge product visualization toggles. */
+  showParallelogram: boolean;
+  showOrientation: boolean;
+  showAbsArea: boolean;
+}
+
+export type Vector2DMatrixPreset =
+  "custom" | "rotation" | "scale" | "reflection" | "shear" | "projection";
+
+export interface Vector2DMatrixTransform {
+  id: string;
+  label: string;
+  visible: boolean;
+  /** 2x2 matrix entries in row-major order: [[m00, m01], [m10, m11]]. */
+  m00: number;
+  m01: number;
+  m10: number;
+  m11: number;
+  preset: Vector2DMatrixPreset;
+  /** Parameters powering configurable presets (angles stored in radians). */
+  angleRad: number;
+  scaleX: number;
+  scaleY: number;
+  shearX: number;
+  shearY: number;
+  reflectionAxis: "x" | "y" | "line";
+  projectionAxis: "x" | "y" | "line";
+  /** Target vector refs (defaults to [ownerRefId]). Supports chaining derived vectors. */
+  targetRefIds: string[];
+  /** When false (default), transforms vector components only and keeps original anchor. */
+  transformOrigin: boolean;
+  showOriginal: boolean;
+  showTransformed: boolean;
+  showBasis: boolean;
+  showGrid: boolean;
+  color: string;
+  lineStyle: Vector2DLineStyle;
+  lineWidth: number;
+}
+
+export interface Vector2DItem {
+  id: string;
+  kind: "vector";
+  name: string;
+  originX: number;
+  originY: number;
+  /** Vector components (vx, vy) in world coordinates. */
+  vx: number;
+  vy: number;
+  color: string;
+  visible: boolean;
+  lineWidth: number;
+  /** Default canvas display is arrow + name only; details are opt-in. */
+  showCoords: boolean;
+  showMagnitude: boolean;
+  showDirection: boolean;
+  components: Vector2DComponentsConfig;
+  arithmetic: Vector2DArithmeticOp[];
+  transformations: Vector2DMatrixTransform[];
+}
+
 export type VisualizationItem =
   | RealFunctionItem
   | ParametricCurveItem
@@ -539,7 +656,8 @@ export type VisualizationItem =
   | QuiverFieldItem
   | HeatmapItem
   | DiscreteMapItem
-  | HigherOrderOdeItem;
+  | HigherOrderOdeItem
+  | Vector2DItem;
 
 export type PolarVisualizationItem =
   | PolarFunctionItem
