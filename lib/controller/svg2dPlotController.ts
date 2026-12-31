@@ -141,8 +141,14 @@ import {
   type SnappingConfig,
   type TangentItem,
   type ThemePalette,
+  type UnivariateCalculusOperatorItem,
   type ViewTransform,
 } from "lib/graphing/types";
+import {
+  compileUnivariateOperator,
+  operatorLineSvgDashArray,
+  type CompiledUnivariateOperator,
+} from "lib/graphing/univariateCalculus";
 import type { CriticalPoint3D } from "lib/graphing/plot3dTypes";
 import {
   downloadBlob,
@@ -262,11 +268,17 @@ export interface SvgPlotCallbacks {
   ) => void;
 }
 
+export interface CompiledRealOperatorEntry {
+  op: UnivariateCalculusOperatorItem;
+  compiled: CompiledUnivariateOperator;
+}
+
 export interface CompiledRealEntry {
   item: RealFunctionItem;
   fn: ScalarEvaluator | null;
   tex: string;
   error: string | null;
+  operators: CompiledRealOperatorEntry[];
 }
 
 export interface CompiledPolarEntry {
@@ -630,11 +642,26 @@ export function compileSvgSceneItems(state: SvgSceneState) {
   const real: CompiledRealEntry[] = state.realFunctions
     .filter((item) => !item.ode?.enabled)
     .map((item) => {
-      const res = compileRealFunction(
-        item.expression,
-        scopeForExpr(item.expression, "real2d", pv),
+      const scope = scopeForExpr(item.expression, "real2d", pv);
+      const res = compileRealFunction(item.expression, scope);
+      const operators: CompiledRealOperatorEntry[] = (item.operators ?? []).map(
+        (op) => ({
+          op,
+          compiled: compileUnivariateOperator(
+            item.expression,
+            item.name,
+            op,
+            scope,
+          ),
+        }),
       );
-      return { item, fn: res.evaluator, tex: res.tex, error: res.error };
+      return {
+        item,
+        fn: res.evaluator,
+        tex: res.tex,
+        error: res.error,
+        operators,
+      };
     });
 
   const polar: CompiledPolarEntry[] = state.polarFunctions.map((item) => {
@@ -2672,14 +2699,38 @@ export class Svg2dPlot {
     let hit: SnapHit | null = null;
 
     if (this.#state.coordMode === "cartesian") {
-      const candidates = this.#compiled.real
-        .filter((e) => e.item.visible && e.fn)
-        .map((e) => ({
-          id: e.item.id,
-          evaluator: e.fn!,
-          color: e.item.color,
-          visible: e.item.visible,
-        }));
+      const candidates: Array<{
+        id: string;
+        evaluator: ScalarEvaluator;
+        color: string;
+        visible: boolean;
+        label?: string;
+      }> = [];
+      for (const e of this.#compiled.real) {
+        if (e.item.visible && e.fn) {
+          candidates.push({
+            id: e.item.id,
+            evaluator: e.fn,
+            color: e.item.color,
+            visible: true,
+          });
+        }
+        for (const opEntry of e.operators) {
+          if (
+            opEntry.op.visible &&
+            opEntry.compiled.ok &&
+            opEntry.compiled.evaluator
+          ) {
+            candidates.push({
+              id: `${e.item.id}:${opEntry.op.id}`,
+              evaluator: opEntry.compiled.evaluator,
+              color: opEntry.op.color,
+              visible: true,
+              label: opEntry.compiled.shortLabel,
+            });
+          }
+        }
+      }
       hit = findClosestSnapPoint(
         candidates,
         sx,
@@ -4542,26 +4593,66 @@ export class Svg2dPlot {
     entry: ReturnType<typeof compileSvgSceneItems>["real"][number],
     target: SVGGElement,
   ) {
-    if (!entry.item.visible || !entry.fn) return;
-    const segs = sampleRealFunction(
-      entry.fn,
-      this.#transform,
-      this.#width,
-      this.#height,
-      hexToRgba(entry.item.color, 1),
-      1.2,
-      1.5,
-    );
-    const d = segmentsToPathData(segs);
-    if (d) {
-      addChildElement(target, "path", {
-        d,
-        fill: "none",
-        stroke: entry.item.color,
-        "stroke-width": "2.2",
-        "stroke-linecap": "round",
-        "stroke-linejoin": "round",
-      });
+    if (entry.item.visible && entry.fn) {
+      const segs = sampleRealFunction(
+        entry.fn,
+        this.#transform,
+        this.#width,
+        this.#height,
+        hexToRgba(entry.item.color, 1),
+        1.2,
+        1.5,
+      );
+      const d = segmentsToPathData(segs);
+      if (d) {
+        addChildElement(target, "path", {
+          d,
+          fill: "none",
+          stroke: entry.item.color,
+          "stroke-width": "2.2",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        });
+      }
+    }
+
+    for (const opEntry of entry.operators) {
+      if (
+        !opEntry.op.visible ||
+        !opEntry.compiled.ok ||
+        !opEntry.compiled.evaluator
+      ) {
+        continue;
+      }
+      const opSegs = sampleRealFunction(
+        opEntry.compiled.evaluator,
+        this.#transform,
+        this.#width,
+        this.#height,
+        hexToRgba(opEntry.op.color, 1),
+        1.2,
+        1.5,
+      );
+      const dOp = segmentsToPathData(opSegs);
+      if (dOp) {
+        const dashArray = operatorLineSvgDashArray(opEntry.op.lineStyle);
+        const strokeWidth = Math.max(
+          0.8,
+          Number.isFinite(opEntry.op.lineWidth) ? opEntry.op.lineWidth : 1.75,
+        );
+        const attrs: Record<string, string> = {
+          d: dOp,
+          fill: "none",
+          stroke: opEntry.op.color,
+          "stroke-width": strokeWidth.toFixed(2),
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        };
+        if (dashArray) {
+          attrs["stroke-dasharray"] = dashArray;
+        }
+        addChildElement(target, "path", attrs);
+      }
     }
   }
 
@@ -6394,7 +6485,7 @@ export class Svg2dPlot {
 
     const showReadout = !snap || this.#state.snapping.showCoords;
     if (showReadout) {
-      const text =
+      const coordText =
         this.#state.coordMode === "polar"
           ? formatDualCoords(
               world.x,
@@ -6405,8 +6496,12 @@ export class Svg2dPlot {
                 : undefined,
             )
           : `(${formatValue(world.x, 3)}, ${formatValue(world.y, 3)})`;
+      const text =
+        snap?.label && this.#state.coordMode === "cartesian"
+          ? `${snap.label} · ${coordText}`
+          : coordText;
 
-      const alignRight = targetX > this.#width - 170;
+      const alignRight = targetX > this.#width - (snap?.label ? 220 : 170);
       const alignBottom = targetY > this.#height - 40;
       drawCallout(
         this.#crosshairGroup,

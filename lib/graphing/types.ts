@@ -127,6 +127,33 @@ export interface RealFunctionOdeConfig {
   initialConditions: OdeInitialCondition[];
 }
 
+export type UnivariateCalculusOperatorKind = "derivative" | "integral";
+
+export type FractionalDerivativeFramework = "caputo" | "riemann-liouville";
+
+export type OperatorDirection = "left" | "right" | "both";
+
+export type OperatorLineStyle = "solid" | "dashed" | "dotted";
+
+export interface UnivariateCalculusOperatorItem {
+  id: string;
+  kind: UnivariateCalculusOperatorKind;
+  /** Positive real order n > 0 (integer or fractional). */
+  order: number;
+  /** Fractional differentiation framework (used when kind === "derivative" and order is non-integer). */
+  framework: FractionalDerivativeFramework;
+  /** Integration base point a (used for fractional derivatives and all antiderivatives). */
+  basePoint: number;
+  /** Evaluation direction relative to base point a: left (x > a), right (x < a), or both (integer antiderivative only). */
+  direction: OperatorDirection;
+  /** Taylor integration constants c_k = F^(k)(a) for k = 0..n-1 on integer antiderivatives. */
+  constants: number[];
+  color: string;
+  visible: boolean;
+  lineStyle: OperatorLineStyle;
+  lineWidth: number;
+}
+
 export interface RealFunctionItem {
   id: string;
   kind: "function";
@@ -134,6 +161,8 @@ export interface RealFunctionItem {
   expression: string;
   /** Optional first-order ODE settings when expression represents y'(x) = f(x, y). */
   ode?: RealFunctionOdeConfig;
+  /** Optional derived higher-order / fractional differential & integral operator curves. */
+  operators?: UnivariateCalculusOperatorItem[];
   color: string;
   visible: boolean;
 }
@@ -653,6 +682,8 @@ export interface SnapHit {
   screenY: number;
   distancePx: number;
   color: string;
+  /** Optional human-readable curve/operator label shown in snap callouts. */
+  label?: string;
   /** Populated in polar mode so callouts can display both (r, θ) and (x, y). */
   r?: number;
   theta?: number;

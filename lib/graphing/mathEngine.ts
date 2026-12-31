@@ -606,6 +606,7 @@ export function sampleRealFunction(
   color: RGBA,
   halfWidth = 1.4,
   stepPx = 1.5,
+  dashPeriod?: number,
 ): StrokeSegmentInstance[] {
   const segments: StrokeSegmentInstance[] = [];
   if (
@@ -634,14 +635,18 @@ export function sampleRealFunction(
     if (segments.length >= maxSegments) return;
     const clipped = clipSegmentY(x0, sy0, x1, sy1, minY, maxY);
     if (!clipped) return;
-    segments.push({
+    const seg: StrokeSegmentInstance = {
       x1: clipped[0],
       y1: clipped[1],
       x2: clipped[2],
       y2: clipped[3],
       halfWidth,
       color,
-    });
+    };
+    if (dashPeriod !== undefined && dashPeriod > 0) {
+      seg.dashPeriod = dashPeriod;
+    }
+    segments.push(seg);
   };
 
   let evalsRemaining = maxEvalsPerInterval;
@@ -1554,6 +1559,7 @@ export function findClosestSnapPoint(
     evaluator: ScalarEvaluator;
     color: string;
     visible: boolean;
+    label?: string;
   }>,
   screenX: number,
   screenY: number,
@@ -1635,6 +1641,7 @@ export function findClosestSnapPoint(
         screenY: screenPt.y,
         distancePx: distPx,
         color: fn.color,
+        ...(fn.label ? { label: fn.label } : {}),
       };
     }
   }

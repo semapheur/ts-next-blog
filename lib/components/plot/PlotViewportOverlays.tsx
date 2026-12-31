@@ -64,3 +64,68 @@ export function PlotColormapLegendOverlay({
     </aside>
   );
 }
+
+export interface DerivedCurveLegendEntry {
+  id: string;
+  label: string;
+  color: string;
+  lineStyle: "solid" | "dashed" | "dotted";
+  detail?: string;
+}
+
+export function PlotDerivedCurveLegendOverlay({
+  entries,
+}: {
+  entries: DerivedCurveLegendEntry[];
+}) {
+  if (entries.length === 0) return null;
+
+  return (
+    <aside
+      aria-label="Derived calculus curves legend"
+      className="pointer-events-none absolute bottom-2.5 left-2.5 max-w-[min(22rem,calc(100%-1.5rem))] rounded-sm border border-text/15 dark:border-white/15 bg-primary/88 px-2.5 py-1.5 shadow-xs backdrop-blur-sm"
+    >
+      <div className="mb-1 border-b border-text/10 dark:border-white/10 pb-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-text/60">
+        Derived Operators
+      </div>
+      <ul className="space-y-0.5">
+        {entries.map((entry) => (
+          <li
+            key={entry.id}
+            className="flex items-center gap-2 font-mono text-[10.5px] tabular-nums text-text/85"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 18 6"
+              className="h-1.5 w-4.5 shrink-0"
+            >
+              <line
+                x1="0"
+                y1="3"
+                x2="18"
+                y2="3"
+                stroke={entry.color}
+                strokeWidth="2"
+                strokeDasharray={
+                  entry.lineStyle === "dashed"
+                    ? "5 3"
+                    : entry.lineStyle === "dotted"
+                      ? "2 2.5"
+                      : undefined
+                }
+                strokeLinecap="round"
+              />
+            </svg>
+            <span className="truncate font-medium">{entry.label}</span>
+            {entry.detail && (
+              <span className="shrink-0 text-[9.5px] text-text/55">
+                {entry.detail}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </aside>
+  );
+}
+

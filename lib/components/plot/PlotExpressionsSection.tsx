@@ -101,6 +101,7 @@ import type {
   RootPoint,
   StreamlineDirection,
   TangentItem,
+  UnivariateCalculusOperatorItem,
   VectorFieldCurlConfig,
   VectorFieldDivergenceConfig,
   VectorFieldDynamicalSystemConfig,
@@ -108,6 +109,8 @@ import type {
   VectorFieldScalarOverlayConfig,
   VisualizationItem,
 } from "lib/graphing/types";
+import type { CompiledUnivariateOperator } from "lib/graphing/univariateCalculus";
+import { UnivariateOperatorControls } from "./UnivariateOperatorControls";
 import {
   extractParametersFromExpression,
   extractParametersFromExpressions,
@@ -290,6 +293,7 @@ export interface RealFunctionCalculusProps {
   onRemoveRoot: (id: string) => void;
   onUpdateIntersection: (id: string, patch: Partial<IntersectionItem>) => void;
   onRemoveIntersection: (id: string) => void;
+  operatorResults?: Map<string, CompiledUnivariateOperator>;
 }
 
 interface SharedRowActions {
@@ -567,19 +571,27 @@ function RealFunctionCalculusControls({
   calc,
   onAddTangent,
   onAddIntegral,
+  onUpdateOperators,
 }: {
   item: Extract<Plot2dExprItem, { kind: "function" }>;
   calc: RealFunctionCalculusProps;
   onAddTangent?: (functionId: string) => void;
   onAddIntegral?: (functionId: string) => void;
+  onUpdateOperators: (next: UnivariateCalculusOperatorItem[]) => void;
 }) {
   const fnTangents = calc.tangents.filter((t) => t.functionId === item.id);
   const fnIntegrals = calc.integrals.filter((i) => i.functionId === item.id);
 
   return (
     <div className="flex flex-col gap-2.5 pl-6 pt-1.5 border-t border-text/10 dark:border-white/10">
+      <UnivariateOperatorControls
+        item={item}
+        operatorResults={calc.operatorResults}
+        onUpdateOperators={onUpdateOperators}
+      />
+
       {/* Tangents & Derivatives */}
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[10px] uppercase tracking-wider text-text/55">
             Tangents &amp; Derivatives ({fnTangents.length})
@@ -1325,6 +1337,7 @@ function SingleCurveRow({
       (x) =>
         (x.functionIdA === item.id || x.functionIdB === item.id) && x.enabled,
     ).length;
+    calcBadgeCount += item.operators?.length ?? 0;
   }
 
   const updateOde = (patch: Partial<RealFunctionOdeConfig>) => {
@@ -1649,6 +1662,7 @@ function SingleCurveRow({
             calc={realCalculus}
             onAddTangent={onAddTangent}
             onAddIntegral={onAddIntegral}
+            onUpdateOperators={(operators) => actions.onUpdate({ operators })}
           />
         )}
     </ExpressionRowShell>

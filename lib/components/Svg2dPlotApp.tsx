@@ -17,7 +17,12 @@ import PlotExpressionsSection, {
 } from "lib/components/plot/PlotExpressionsSection";
 import PlotTopToolbar from "lib/components/plot/PlotTopToolbar";
 import { PlotSegmented } from "lib/components/plot/PlotUiPrimitives";
-import { PlotColormapLegendOverlay } from "lib/components/plot/PlotViewportOverlays";
+import {
+  PlotColormapLegendOverlay,
+  PlotDerivedCurveLegendOverlay,
+  type DerivedCurveLegendEntry,
+} from "lib/components/plot/PlotViewportOverlays";
+import type { CompiledUnivariateOperator } from "lib/graphing/univariateCalculus";
 import { MathKeyboardProvider } from "lib/components/math/MathKeyboardContext";
 import MathKeyboardTray from "lib/components/math/MathKeyboardTray";
 import PlotWorkspaceShell from "lib/components/plot/PlotWorkspaceShell";
@@ -487,8 +492,32 @@ export default function InteractiveSvgPlotApp() {
   // Build map shapes expected by unified PlotExpressionsSection
   const compiledMaps = useMemo(() => {
     const realMap = new Map<string, CompiledExprEntry>();
+    const operatorMap = new Map<string, CompiledUnivariateOperator>();
+    const derivedCurveLegends: DerivedCurveLegendEntry[] = [];
     for (const c of compiled.real) {
       realMap.set(c.item.id, { tex: c.tex, error: c.error });
+      for (const opEntry of c.operators) {
+        const key = `${c.item.id}:${opEntry.op.id}`;
+        operatorMap.set(key, opEntry.compiled);
+        if (
+          opEntry.op.visible &&
+          opEntry.compiled.ok &&
+          opEntry.compiled.evaluator
+        ) {
+          derivedCurveLegends.push({
+            id: key,
+            label: opEntry.compiled.label,
+            color: opEntry.op.color,
+            lineStyle: opEntry.op.lineStyle,
+            detail:
+              opEntry.compiled.effectiveDirection === "right"
+                ? "x < a"
+                : opEntry.compiled.effectiveDirection === "left"
+                  ? "x > a"
+                  : undefined,
+          });
+        }
+      }
     }
     const polarMap = new Map<string, CompiledExprEntry>();
     for (const c of compiled.polar) {
@@ -524,7 +553,15 @@ export default function InteractiveSvgPlotApp() {
         error: c.error,
       });
     }
-    return { realMap, polarMap, paramMap, scalarMap, quiverMap };
+    return {
+      realMap,
+      operatorMap,
+      derivedCurveLegends,
+      polarMap,
+      paramMap,
+      scalarMap,
+      quiverMap,
+    };
   }, [compiled]);
 
   const inspectionResults = useMemo(() => {
@@ -2406,6 +2443,7 @@ export default function InteractiveSvgPlotApp() {
                         setIntersections((prev) =>
                           prev.filter((x) => x.id !== id),
                         ),
+                      operatorResults: compiledMaps.operatorMap,
                     }
                   : undefined
               }
@@ -2556,7 +2594,14 @@ export default function InteractiveSvgPlotApp() {
           <>
             <div ref={wrapRef} className="size-full" />
             {showColormapLegend && (
-              <PlotColormapLegendOverlay legends={colormapLegends} />
+              <>
+                <PlotColormapLegendOverlay legends={colormapLegends} />
+                {coordMode === "cartesian" && (
+                  <PlotDerivedCurveLegendOverlay
+                    entries={compiledMaps.derivedCurveLegends}
+                  />
+                )}
+              </>
             )}
           </>
         }
