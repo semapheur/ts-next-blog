@@ -196,7 +196,8 @@ export default function PolarControlsPanel({
     if (
       kind === "discreteMap" ||
       kind === "higherOrderOde" ||
-      kind === "vector"
+      kind === "vector" ||
+      kind === "nonlinearSystem"
     ) {
       return;
     }

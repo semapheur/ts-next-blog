@@ -41,45 +41,16 @@ export function EquilibriumShapeIcon({
       className="shrink-0"
     >
       {category === "stable" && (
-        <circle
-          cx="6"
-          cy="6"
-          r="4.2"
-          fill={color}
-          stroke="currentColor"
-          strokeWidth="0.6"
-          strokeOpacity="0.2"
-        />
+        <circle cx="6" cy="6" r="4.2" fill={color} stroke="currentColor" strokeWidth="0.6" strokeOpacity="0.2" />
       )}
       {category === "unstable" && (
-        <circle
-          cx="6"
-          cy="6"
-          r="4.1"
-          fill="none"
-          stroke={color}
-          strokeWidth="2.1"
-        />
+        <circle cx="6" cy="6" r="4.1" fill="none" stroke={color} strokeWidth="2.1" />
       )}
       {category === "saddle" && (
-        <polygon
-          points="6,1.3 10.7,6 6,10.7 1.3,6"
-          fill={color}
-          fillOpacity="0.2"
-          stroke={color}
-          strokeWidth="1.8"
-        />
+        <polygon points="6,1.3 10.7,6 6,10.7 1.3,6" fill={color} fillOpacity="0.2" stroke={color} strokeWidth="1.8" />
       )}
       {category === "nonhyperbolic" && (
-        <rect
-          x="2.1"
-          y="2.1"
-          width="7.8"
-          height="7.8"
-          fill="none"
-          stroke={color}
-          strokeWidth="1.9"
-        />
+        <rect x="2.1" y="2.1" width="7.8" height="7.8" fill="none" stroke={color} strokeWidth="1.9" />
       )}
     </svg>
   );
@@ -274,9 +245,7 @@ export function OdeInitialConditionsSection({
               selectedIC?.itemId === itemId && selectedIC?.icId === ic.id;
             const res = results?.get(`${itemId}:${ic.id}`);
             const dir = ic.direction ?? defaultDirection;
-            const termText = res
-              ? formatTerminationNote(res.termination)
-              : null;
+            const termText = res ? formatTerminationNote(res.termination) : null;
             const isWarning =
               res &&
               (res.termination === "singularity" ||
@@ -304,7 +273,9 @@ export function OdeInitialConditionsSection({
                     <button
                       type="button"
                       onClick={() =>
-                        onSelectIC?.(isSel ? null : { itemId, icId: ic.id })
+                        onSelectIC?.(
+                          isSel ? null : { itemId, icId: ic.id },
+                        )
                       }
                       className="flex min-w-0 items-center gap-1.5 text-left cursor-pointer"
                     >

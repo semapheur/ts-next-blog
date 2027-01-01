@@ -22,6 +22,8 @@ import {
   getWorldBounds,
   niceGridUnit,
   sampleParametricCurve,
+  buildContourSegmentsWithRange,
+  buildHeatmapTexture,
   sampleQuiverVectors,
   sampleRealFunction,
   scaleTransformAxisAtPoint,
@@ -112,6 +114,15 @@ import {
   resolveVectorSystem,
   type Vector2DHandleHit,
 } from "lib/graphing/vector2dEngine";
+import {
+  buildCombinedResidualEvaluator,
+  buildNonlinearSystemCurveSets,
+  buildNonlinearSystemScenePrimitives,
+  hitTestNonlinearSolution,
+  projectNonlinearPrimitivesToScreen,
+  type NonlinearSolutionHit,
+  type NonlinearSystemResult,
+} from "lib/graphing/nonlinearSystemEngine";
 import { getRampDef, makeRamp, type RampId } from "lib/graphing/ramp";
 import {
   DARK_THEME_PALETTE,
@@ -127,6 +138,7 @@ import {
   type ExtremumPoint,
   type FillTriangleVertex,
   type HigherOrderOdeItem,
+  type NonlinearSystemItem,
   type Vector2DItem,
   type InflectionItem,
   type InflectionPoint,
@@ -216,6 +228,8 @@ export interface SvgSceneState {
   discreteMapAnimations?: Record<string, number>;
   higherOrderOdes?: HigherOrderOdeItem[];
   vectors?: Vector2DItem[];
+  nonlinearSystems?: NonlinearSystemItem[];
+  nonlinearResults?: Map<string, NonlinearSystemResult>;
   tangents: TangentItem[];
   polarTangents: PolarTangentItem[];
   integrals: IntegralItem[];
@@ -282,6 +296,8 @@ export interface SvgPlotCallbacks {
     vectorId: string,
     patch: Partial<Pick<Vector2DItem, "originX" | "originY" | "vx" | "vy">>,
   ) => void;
+  onHoverNonlinearSolution?: (hit: NonlinearSolutionHit | null) => void;
+  onTogglePinNonlinearSolution?: (systemId: string, solutionId: string) => void;
 }
 
 export interface CompiledRealOperatorEntry {
@@ -2248,6 +2264,7 @@ export class Svg2dPlot {
   #eqTargets: EquilibriumTarget[] = [];
   #hoveredEquilibrium: { itemId: string; eqIndex: number } | null = null;
   #hoveredVectorHandle: Vector2DHandleHit | null = null;
+  #hoveredNonlinearHit: NonlinearSolutionHit | null = null;
   #activeVectorHandle: Vector2DHandleHit | null = null;
   #discretePeriodicTargets: Array<{
     itemId: string;
@@ -2955,6 +2972,29 @@ export class Svg2dPlot {
         }
       }
 
+      if (
+        this.#state.coordMode === "cartesian" &&
+        this.#state.nonlinearSystems &&
+        this.#state.nonlinearSystems.length > 0 &&
+        this.#state.nonlinearResults
+      ) {
+        const nlHit = hitTestNonlinearSolution(
+          pos.x,
+          pos.y,
+          this.#state.nonlinearSystems,
+          this.#state.nonlinearResults,
+          this.#transform,
+        );
+        if (nlHit) {
+          event.preventDefault();
+          this.#callbacks.onTogglePinNonlinearSolution?.(
+            nlHit.systemId,
+            nlHit.solutionId,
+          );
+          return;
+        }
+      }
+
       // Equilibrium selection click check
       const eqHit = this.#eqTargets.find(
         (t) => Math.hypot(pos.x - t.sx, pos.y - t.sy) <= t.radius,
@@ -3400,6 +3440,37 @@ export class Svg2dPlot {
             this.#hoveredVectorHandle = null;
             this.#scheduleRender();
           }
+
+          if (
+            this.#state.coordMode === "cartesian" &&
+            this.#state.nonlinearSystems &&
+            this.#state.nonlinearSystems.length > 0 &&
+            this.#state.nonlinearResults &&
+            !handle
+          ) {
+            const nlHit = hitTestNonlinearSolution(
+              pos.x,
+              pos.y,
+              this.#state.nonlinearSystems,
+              this.#state.nonlinearResults,
+              this.#transform,
+            );
+            const prevNl = this.#hoveredNonlinearHit;
+            const changed =
+              (prevNl?.systemId ?? null) !== (nlHit?.systemId ?? null) ||
+              (prevNl?.solutionId ?? null) !== (nlHit?.solutionId ?? null) ||
+              Math.abs((prevNl?.screenX ?? 0) - (nlHit?.screenX ?? 0)) > 0.5 ||
+              Math.abs((prevNl?.screenY ?? 0) - (nlHit?.screenY ?? 0)) > 0.5;
+            if (changed) {
+              this.#hoveredNonlinearHit = nlHit;
+              this.#callbacks.onHoverNonlinearSolution?.(nlHit);
+              this.#scheduleRender();
+            }
+          } else if (this.#hoveredNonlinearHit !== null) {
+            this.#hoveredNonlinearHit = null;
+            this.#callbacks.onHoverNonlinearSolution?.(null);
+            this.#scheduleRender();
+          }
           const eqHit = !handle
             ? (this.#eqTargets.find(
                 (t) => Math.hypot(pos.x - t.sx, pos.y - t.sy) <= t.radius,
@@ -3706,6 +3777,7 @@ export class Svg2dPlot {
     this.#renderBivariateInspectionPoints();
     this.#renderOdeHandlesAndEquilibria();
     this.#renderVectors();
+    this.#renderNonlinearSystems();
     this.#renderCrosshair();
     this.#renderAxisScaleIndicator();
   }
@@ -3847,6 +3919,206 @@ export class Svg2dPlot {
         "stroke-linejoin": "round",
       });
       textEl.textContent = l.text;
+    }
+  }
+
+  #renderNonlinearSystems() {
+    if (!this.#state || this.#state.coordMode !== "cartesian") return;
+    const systems = this.#state.nonlinearSystems;
+    if (!systems || systems.length === 0) return;
+    const results =
+      this.#state.nonlinearResults ?? new Map<string, NonlinearSystemResult>();
+    const bounds = getWorldBounds(this.#transform, this.#width, this.#height);
+    const isDark = this.#palette === DARK_THEME_PALETTE;
+    const isDragging = this.#activeDrag !== null;
+    const curveCols = isDragging ? 68 : 120;
+    const curveRows = isDragging ? 52 : 90;
+
+    const mkEl = (
+      parent: Element,
+      tag: string,
+      attrs: Record<string, string>,
+    ): SVGElement => {
+      const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      parent.appendChild(el);
+      return el;
+    };
+
+    const g = mkEl(this.#overlayGroup, "g", {
+      class: "nonlinear-systems-layer",
+    });
+
+    for (const sys of systems) {
+      if (!sys.visible) continue;
+      const vis = sys.visualization;
+
+      // Optional residual norm heatmap / contour field (CPU-sampled SVG parity)
+      if (vis.showResidualHeatmap || vis.showResidualContours) {
+        const evalR = buildCombinedResidualEvaluator(
+          sys,
+          this.#state.paramValues,
+          vis.residualLogScale,
+        );
+        if (evalR) {
+          if (vis.showResidualHeatmap && typeof document !== "undefined") {
+            const hmW = isDragging ? 64 : 108;
+            const hmH = isDragging ? 46 : 74;
+            const hm = buildHeatmapTexture(
+              evalR,
+              bounds,
+              hmW,
+              hmH,
+              vis.residualColormap,
+              vis.residualOpacity,
+            );
+            const canvas = document.createElement("canvas");
+            canvas.width = hm.width;
+            canvas.height = hm.height;
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              const imgData = ctx.createImageData(hm.width, hm.height);
+              imgData.data.set(hm.data);
+              ctx.putImageData(imgData, 0, 0);
+              mkEl(g, "image", {
+                href: canvas.toDataURL(),
+                x: "0",
+                y: "0",
+                width: `${this.#width}`,
+                height: `${this.#height}`,
+                preserveAspectRatio: "none",
+                opacity: vis.residualOpacity.toFixed(2),
+                "pointer-events": "none",
+              });
+            }
+          }
+          if (vis.showResidualContours) {
+            const built = buildContourSegmentsWithRange(
+              evalR,
+              this.#transform,
+              this.#width,
+              this.#height,
+              vis.residualContourLevels,
+              hexToRgba(vis.highlightColor, 0.72),
+              0.7,
+              undefined,
+              undefined,
+              { rampId: vis.residualColormap },
+            );
+            if (built) {
+              for (const s of built.segments) {
+                mkEl(g, "line", {
+                  x1: s.x1.toFixed(1),
+                  y1: s.y1.toFixed(1),
+                  x2: s.x2.toFixed(1),
+                  y2: s.y2.toFixed(1),
+                  stroke: rgbaCss(s.color),
+                  "stroke-width": (s.halfWidth * 2).toFixed(2),
+                  "stroke-linecap": "round",
+                });
+              }
+            }
+          }
+        }
+      }
+
+      const curveSets = buildNonlinearSystemCurveSets(
+        sys,
+        bounds,
+        this.#state.paramValues,
+        curveCols,
+        curveRows,
+      );
+      const worldPrims = buildNonlinearSystemScenePrimitives(
+        sys,
+        results.get(sys.id),
+        curveSets,
+        {
+          hoveredSolutionId:
+            this.#hoveredNonlinearHit?.systemId === sys.id
+              ? this.#hoveredNonlinearHit.solutionId
+              : null,
+          pinnedSolutionId: sys.pinnedSolutionId,
+          labelBg: this.#palette.labelBg,
+          labelText: this.#palette.labelText,
+          isDark,
+        },
+      );
+      const prims = projectNonlinearPrimitivesToScreen(
+        worldPrims,
+        this.#transform,
+      );
+
+      for (const s of prims.strokes) {
+        const attrs: Record<string, string> = {
+          x1: s.x1.toFixed(2),
+          y1: s.y1.toFixed(2),
+          x2: s.x2.toFixed(2),
+          y2: s.y2.toFixed(2),
+          stroke: rgbaCss(s.color),
+          "stroke-width": (s.halfWidth * 2).toFixed(2),
+          "stroke-linecap": "round",
+        };
+        if (s.dashPeriod && s.dashPeriod > 0) {
+          attrs["stroke-dasharray"] =
+            s.dashPeriod <= 4
+              ? "2 3.5"
+              : `${s.dashPeriod} ${s.dashPeriod * 0.6}`;
+        }
+        mkEl(g, "line", attrs);
+      }
+
+      for (const m of prims.markers) {
+        const fill = rgbaCss(m.fill);
+        const stroke = rgbaCss(m.stroke);
+        const sw = m.strokeWidth.toFixed(2);
+        const r = m.radius;
+        if (m.shape === 1) {
+          // Diamond (singular / tangential)
+          const pts = [
+            `${m.cx.toFixed(2)},${(m.cy - r).toFixed(2)}`,
+            `${(m.cx + r).toFixed(2)},${m.cy.toFixed(2)}`,
+            `${m.cx.toFixed(2)},${(m.cy + r).toFixed(2)}`,
+            `${(m.cx - r).toFixed(2)},${m.cy.toFixed(2)}`,
+          ].join(" ");
+          mkEl(g, "polygon", { points: pts, fill, stroke, "stroke-width": sw });
+        } else if (m.shape === 2) {
+          // Triangle (near-minimum)
+          const pts = [
+            `${m.cx.toFixed(2)},${(m.cy - r * 1.15).toFixed(2)}`,
+            `${(m.cx + r * 1.05).toFixed(2)},${(m.cy + r * 0.85).toFixed(2)}`,
+            `${(m.cx - r * 1.05).toFixed(2)},${(m.cy + r * 0.85).toFixed(2)}`,
+          ].join(" ");
+          mkEl(g, "polygon", { points: pts, fill, stroke, "stroke-width": sw });
+        } else {
+          mkEl(g, "circle", {
+            cx: m.cx.toFixed(2),
+            cy: m.cy.toFixed(2),
+            r: r.toFixed(2),
+            fill,
+            stroke,
+            "stroke-width": sw,
+          });
+        }
+      }
+
+      for (const l of prims.labels) {
+        const textEl = mkEl(g, "text", {
+          x: l.x.toFixed(2),
+          y: l.y.toFixed(2),
+          fill: rgbaCss(l.color),
+          "font-size": `${l.fontSizePx ?? 11}`,
+          "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
+          "font-weight": "600",
+          "text-anchor": "start",
+          "dominant-baseline": "text-after-edge",
+          "paint-order": "stroke",
+          stroke: rgbaCss(l.bg),
+          "stroke-width": "3.5",
+          "stroke-linejoin": "round",
+        });
+        textEl.textContent = l.text;
+      }
     }
   }
 

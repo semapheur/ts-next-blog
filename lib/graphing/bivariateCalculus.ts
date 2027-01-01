@@ -123,8 +123,8 @@ export function isBivariateDiffEnabled(item: {
   if (item.diffEnabled !== undefined) return item.diffEnabled;
   return Boolean(
     item.gradientField?.enabled ||
-    item.detectCriticalPoints ||
-    (item.inspectionPoints?.length ?? 0) > 0,
+      item.detectCriticalPoints ||
+      (item.inspectionPoints?.length ?? 0) > 0,
   );
 }
 
@@ -210,11 +210,7 @@ export function evaluateBivariateDiff(
   const fx = (fpx - fmx) / (2 * h1);
   const fy = (fpy - fmy) / (2 * h1);
   const gradNorm = Math.hypot(fx, fy);
-  if (
-    !Number.isFinite(fx) ||
-    !Number.isFinite(fy) ||
-    !Number.isFinite(gradNorm)
-  ) {
+  if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(gradNorm)) {
     return invalid("Gradient overflow or singularity");
   }
 
@@ -311,12 +307,7 @@ export function createDivergenceEvaluator(
     const pxm = pFn(x - h, y);
     const qyp = qFn(x, y + h);
     const qym = qFn(x, y - h);
-    if (
-      !Number.isFinite(pxp) ||
-      !Number.isFinite(pxm) ||
-      !Number.isFinite(qyp) ||
-      !Number.isFinite(qym)
-    ) {
+    if (!Number.isFinite(pxp) || !Number.isFinite(pxm) || !Number.isFinite(qyp) || !Number.isFinite(qym)) {
       return Number.NaN;
     }
     const div = (pxp - pxm + (qyp - qym)) / (2 * h);
@@ -339,12 +330,7 @@ export function createCurlEvaluator(
     const qxm = qFn(x - h, y);
     const pyp = pFn(x, y + h);
     const pym = pFn(x, y - h);
-    if (
-      !Number.isFinite(qxp) ||
-      !Number.isFinite(qxm) ||
-      !Number.isFinite(pyp) ||
-      !Number.isFinite(pym)
-    ) {
+    if (!Number.isFinite(qxp) || !Number.isFinite(qxm) || !Number.isFinite(pyp) || !Number.isFinite(pym)) {
       return Number.NaN;
     }
     const curl = (qxp - qxm - (pyp - pym)) / (2 * h);

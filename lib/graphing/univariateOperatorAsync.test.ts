@@ -209,10 +209,7 @@ test("progressive updates emit partial Pass 1 before complete Pass 2, and cancel
     (e): e is Extract<OperatorWorkerResponse, { type: "result" }> =>
       e.type === "result" && e.requestId === 1,
   );
-  assert.ok(
-    req1Results.length >= 2,
-    "Expected Pass 1 progressive + Pass 2 complete",
-  );
+  assert.ok(req1Results.length >= 2, "Expected Pass 1 progressive + Pass 2 complete");
   assert.equal(req1Results[0].status, "progressive");
   assert.equal(req1Results[0].isPartial, true);
   assert.equal(req1Results[req1Results.length - 1].status, "complete");
@@ -338,10 +335,7 @@ test("compileSvgSceneItems respects asyncOperatorResults without invoking synchr
     polarExtrema: [],
     asyncOperatorResults: pendingMap,
   });
-  assert.equal(
-    pendingCompiled.real[0].operators[0].compiled.status,
-    "computing",
-  );
+  assert.equal(pendingCompiled.real[0].operators[0].compiled.status, "computing");
   assert.equal(pendingCompiled.real[0].operators[0].compiled.evaluator, null);
 
   // Populated slot returns exact async evaluator
@@ -396,10 +390,7 @@ test("compileSvgSceneItems respects asyncOperatorResults without invoking synchr
     asyncOperatorResults: pendingMap,
   });
   assert.equal(readyCompiled.real[0].operators[0].compiled.status, "complete");
-  assert.equal(
-    readyCompiled.real[0].operators[0].compiled.evaluator?.(2.5),
-    6.5,
-  );
+  assert.equal(readyCompiled.real[0].operators[0].compiled.evaluator?.(2.5), 6.5);
 });
 
 test("benchmark: main-thread sampled interpolant queries complete sub-millisecond vs worker quadrature", async () => {

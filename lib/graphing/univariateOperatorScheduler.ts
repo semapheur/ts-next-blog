@@ -58,11 +58,7 @@ function hashSlot(slotId: string): number {
   return h >>> 0;
 }
 
-function countSamplesInRange(
-  xs: Float64Array,
-  xMin: number,
-  xMax: number,
-): number {
+function countSamplesInRange(xs: Float64Array, xMin: number, xMax: number): number {
   if (xs.length === 0) return 0;
   let lo = 0;
   let hi = xs.length;
@@ -91,14 +87,9 @@ export class UnivariateOperatorScheduler {
   private nextRequestId = 1;
   private latestRequestBySlot = new Map<string, number>();
   private latestSpecBySlot = new Map<string, string>();
-  private debounceTimersBySlot = new Map<
-    string,
-    ReturnType<typeof setTimeout>
-  >();
+  private debounceTimersBySlot = new Map<string, ReturnType<typeof setTimeout>>();
   private cacheBySlot = new Map<string, CachedOperatorSampleEntry>();
-  private listeners = new Set<
-    (results: Map<string, CompiledUnivariateOperator>) => void
-  >();
+  private listeners = new Set<(results: Map<string, CompiledUnivariateOperator>) => void>();
   private directResolvers = new Map<
     number,
     {
@@ -130,9 +121,7 @@ export class UnivariateOperatorScheduler {
     return out;
   }
 
-  public getCachedSamples(
-    slotId: string,
-  ): CachedOperatorSampleEntry | undefined {
+  public getCachedSamples(slotId: string): CachedOperatorSampleEntry | undefined {
     return this.cacheBySlot.get(slotId);
   }
 
@@ -164,10 +153,7 @@ export class UnivariateOperatorScheduler {
             this.handleWorkerResponse(ev.data);
           };
           worker.onerror = (err) => {
-            console.warn(
-              "Univariate operator worker error:",
-              err?.message ?? err,
-            );
+            console.warn("Univariate operator worker error:", err?.message ?? err);
           };
           channels.push({
             postMessage: (msg) => worker.postMessage(msg),
@@ -295,9 +281,7 @@ export class UnivariateOperatorScheduler {
           tex: labels.tex,
           isInteger: intOrd,
           effectiveDirection:
-            intOrd && task.op.kind === "derivative"
-              ? "full"
-              : task.op.direction,
+            intOrd && task.op.kind === "derivative" ? "full" : task.op.direction,
           basePointValues: [],
           usedSymbolic: false,
           error: null,
@@ -340,10 +324,7 @@ export class UnivariateOperatorScheduler {
         const coversBounds =
           existing.xMin <= domain.xMin + 1e-9 &&
           existing.xMax >= domain.xMax - 1e-9;
-        const minDense = Math.max(
-          96,
-          Math.round(domain.viewportWidthPx * 0.24),
-        );
+        const minDense = Math.max(96, Math.round(domain.viewportWidthPx * 0.24));
         const inViewSamples = coversBounds
           ? countSamplesInRange(existing.xs, domain.xMin, domain.xMax)
           : 0;
@@ -450,9 +431,7 @@ export class UnivariateOperatorScheduler {
       const pending = this.directResolvers.get(msg.requestId);
       if (pending) {
         this.directResolvers.delete(msg.requestId);
-        pending.reject(
-          new Error("Operator calculation superseded or cancelled"),
-        );
+        pending.reject(new Error("Operator calculation superseded or cancelled"));
       }
       return;
     }
@@ -551,8 +530,7 @@ export class UnivariateOperatorScheduler {
       prev.specKey === specKey &&
       !prev.compiled.isPartial &&
       prev.xs.length > 0 &&
-      prev.xs.length + xs.length <=
-        OPERATOR_COMPUTE_LIMITS.maxCachedPointsPerSpec
+      prev.xs.length + xs.length <= OPERATOR_COMPUTE_LIMITS.maxCachedPointsPerSpec
     ) {
       const merged = mergeSortedSamples(prev.xs, prev.ys, xs, ys);
       finalXs = merged.xs;

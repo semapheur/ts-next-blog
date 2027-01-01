@@ -38,11 +38,7 @@ interface GpuDeviceLike {
     finish(): unknown;
   };
   queue: {
-    writeBuffer(
-      buf: GpuBufferLike,
-      offset: number,
-      data: ArrayBufferView,
-    ): void;
+    writeBuffer(buf: GpuBufferLike, offset: number, data: ArrayBufferView): void;
     submit(cmds: unknown[]): void;
   };
   pushErrorScope?(filter: "validation" | "out-of-memory"): void;
@@ -78,8 +74,7 @@ const pipelineCache = new Map<string, GpuPipelineLike>();
 
 export function isWebGpuComputeAvailable(): boolean {
   if (typeof navigator === "undefined") return false;
-  const gpu = (navigator as unknown as { gpu?: { requestAdapter?: unknown } })
-    .gpu;
+  const gpu = (navigator as unknown as { gpu?: { requestAdapter?: unknown } }).gpu;
   return Boolean(gpu && typeof gpu.requestAdapter === "function");
 }
 
@@ -128,10 +123,7 @@ function fmtWgslFloat(n: number): string | null {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function translateNode1DWgsl(
-  node: any,
-  params: Record<string, number>,
-): string | null {
+function translateNode1DWgsl(node: any, params: Record<string, number>): string | null {
   if (!node) return null;
 
   if (node.isParenthesisNode) {
@@ -321,11 +313,7 @@ export function compileOperatorGpuPlan(
 ): OperatorGpuComputePlan | null {
   const trimmed = expression.trim();
   if (!trimmed) return null;
-  if (
-    !Number.isFinite(op.order) ||
-    op.order <= 0 ||
-    op.order > MAX_GPU_SUPPORTED_ORDER
-  ) {
+  if (!Number.isFinite(op.order) || op.order <= 0 || op.order > MAX_GPU_SUPPORTED_ORDER) {
     return null;
   }
   if (!Number.isFinite(op.basePoint)) return null;
@@ -428,10 +416,7 @@ export function compileOperatorGpuPlan(
   };
 }
 
-function buildOperatorWgslShader(
-  wgslBaseExpr: string,
-  wgslDerivExpr: string,
-): string {
+function buildOperatorWgslShader(wgslBaseExpr: string, wgslDerivExpr: string): string {
   return /* wgsl */ `
 struct OperatorUniforms {
   count: u32,
@@ -817,11 +802,7 @@ export async function evaluateOperatorOnWebGpu(
   if (xs.length === 0 || options.signal?.aborted) return null;
 
   // For RL fractional derivative, require valid base point f^(k)(a) values
-  if (
-    plan.kind === "derivative" &&
-    !plan.isInteger &&
-    plan.frameworkMode === 1
-  ) {
+  if (plan.kind === "derivative" && !plan.isInteger && plan.frameworkMode === 1) {
     if (!options.baseDerivs || options.baseDerivs.length < plan.m) return null;
     for (let k = 0; k < plan.m; k++) {
       const v = options.baseDerivs[k];
@@ -843,10 +824,7 @@ export async function evaluateOperatorOnWebGpu(
     let pipeline = pipelineCache.get(plan.shaderKey);
     if (!pipeline) {
       device.pushErrorScope?.("validation");
-      const code = buildOperatorWgslShader(
-        plan.wgslBaseExpr,
-        plan.wgslDerivExpr,
-      );
+      const code = buildOperatorWgslShader(plan.wgslBaseExpr, plan.wgslDerivExpr);
       const module = device.createShaderModule({ code });
       const created = (await device.createComputePipelineAsync({
         layout: "auto",

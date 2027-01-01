@@ -400,6 +400,18 @@ import {
   type Vector2DHandleHit,
 } from "lib/graphing/vector2dEngine";
 import {
+  buildCombinedResidualEvaluator,
+  buildCombinedResidualGpuExpr,
+  buildNonlinearSystemCurveSets,
+  buildNonlinearSystemScenePrimitives,
+  hitTestNonlinearSolution,
+  makeDefaultNonlinearSystemItem,
+  projectNonlinearPrimitivesToScreen,
+  type NonlinearSolutionHit,
+} from "lib/graphing/nonlinearSystemEngine";
+import { useNonlinearSystemsAsync } from "lib/graphing/useNonlinearSystemAsync";
+import { NonlinearSolutionTooltip } from "lib/components/plot/NonlinearSolutionTooltip";
+import {
   DARK_THEME_PALETTE,
   DEFAULT_CURVE_COLORS,
   LIGHT_THEME_PALETTE,
@@ -426,6 +438,7 @@ import {
   type InteractionMode,
   type IntersectionItem,
   type IntersectionPoint,
+  type NonlinearSystemItem,
   type OdeInitialCondition,
   type ParametricCurveItem,
   type PlotSceneData,
@@ -2884,6 +2897,8 @@ export default function Gpu2dPlotApp() {
     useState<Vector2DHandleHit | null>(null);
   const [activeVectorHandle, setActiveVectorHandle] =
     useState<Vector2DHandleHit | null>(null);
+  const [hoveredNonlinearHit, setHoveredNonlinearHit] =
+    useState<NonlinearSolutionHit | null>(null);
   const [selectedBivariateIntHandle, setSelectedBivariateIntHandle] =
     useState<BivariateIntegrationHandle | null>(null);
   const [selectedOdeIC, setSelectedOdeIC] = useState<{
@@ -3698,6 +3713,24 @@ export default function Gpu2dPlotApp() {
     xMax: odeViewBounds.xMax,
     ySpanHint: odeViewBounds.yMax - odeViewBounds.yMin,
     viewportWidthPx: canvasSize.width,
+    paramValues: params.values,
+  });
+
+  const nonlinearSystems = useMemo(
+    () =>
+      visualizations.filter(
+        (v): v is NonlinearSystemItem => v.kind === "nonlinearSystem",
+      ),
+    [visualizations],
+  );
+
+  const {
+    results: nonlinearResults,
+    resolveSystemNow: resolveNonlinearSystemNow,
+  } = useNonlinearSystemsAsync({
+    active: coordSystem === "cartesian",
+    systems: nonlinearSystems,
+    viewportBounds: odeViewBounds,
     paramValues: params.values,
   });
 
@@ -5218,6 +5251,95 @@ export default function Gpu2dPlotApp() {
             }
           }
         }
+      } else if (item.kind === "nonlinearSystem") {
+        const vis = item.visualization;
+        if (vis.showResidualHeatmap || vis.showResidualContours) {
+          const evalR = buildCombinedResidualEvaluator(
+            item,
+            params.values,
+            vis.residualLogScale,
+          );
+          if (evalR) {
+            const rampId = normalizeRampId(vis.residualColormap);
+            if (vis.showResidualHeatmap && !heatmap) {
+              const hm = buildHeatmapTexture(
+                evalR,
+                bounds,
+                124,
+                82,
+                vis.residualColormap,
+                vis.residualOpacity,
+              );
+              heatmap = {
+                width: hm.width,
+                height: hm.height,
+                data: hm.data,
+                opacity: vis.residualOpacity,
+                colormap: vis.residualColormap,
+              };
+              if (
+                Number.isFinite(hm.min) &&
+                Number.isFinite(hm.max) &&
+                hm.max >= hm.min
+              ) {
+                colormapLegends.push({
+                  id: `${item.id}:res`,
+                  name: `${item.name} residual`,
+                  kind: "heatmap",
+                  codomainLabel: vis.residualLogScale
+                    ? "log₁₀(1+‖F‖₂)"
+                    : "‖F‖₂",
+                  rampId,
+                  min: hm.min,
+                  max: hm.max,
+                });
+              }
+            }
+            if (vis.showResidualContours) {
+              const gpuExpr = buildCombinedResidualGpuExpr(
+                item,
+                vis.residualLogScale,
+              );
+              const gpuCompiled = gpuExpr
+                ? compileScalarFieldToGpu(gpuExpr, params.values)
+                : null;
+              if (gpuCompiled) {
+                const range = estimateScalarRange(evalR, bounds);
+                if (range) {
+                  contourLayers.push({
+                    id: `${item.id}:res-cnt`,
+                    exprKey: gpuCompiled.exprKey,
+                    wgslExpr: gpuCompiled.wgslExpr,
+                    glslExpr: gpuCompiled.glslExpr,
+                    min: range.min,
+                    max: range.max,
+                    levels: vis.residualContourLevels,
+                    halfWidth: 0.75,
+                    color: hexToRgba(vis.highlightColor, 0.78),
+                    useColormap: true,
+                    rampId,
+                  });
+                }
+              } else {
+                const built = buildContourSegmentsWithRange(
+                  evalR,
+                  transform,
+                  width,
+                  height,
+                  vis.residualContourLevels,
+                  hexToRgba(vis.highlightColor, 0.78),
+                  0.75,
+                  undefined,
+                  undefined,
+                  { rampId },
+                );
+                if (built) {
+                  for (const s of built.segments) strokes.push(s);
+                }
+              }
+            }
+          }
+        }
       }
     }
 
@@ -5239,6 +5361,7 @@ export default function Gpu2dPlotApp() {
     canvasSize,
     discreteMapPeriodic,
     isDragging2d,
+    params.values,
   ]);
 
   const legendById = useMemo(() => {
@@ -7732,6 +7855,44 @@ export default function Gpu2dPlotApp() {
         for (const l of screenPrims.labels) labels.push(l);
       }
 
+      if (coordSystem === "cartesian" && nonlinearSystems.length > 0) {
+        const bounds = getWorldBounds(transform, width, height);
+        const curveCols = isDragging2d ? 72 : 128;
+        const curveRows = isDragging2d ? 54 : 96;
+        for (const sys of nonlinearSystems) {
+          if (!sys.visible) continue;
+          const curveSets = buildNonlinearSystemCurveSets(
+            sys,
+            bounds,
+            params.values,
+            curveCols,
+            curveRows,
+          );
+          const worldPrims = buildNonlinearSystemScenePrimitives(
+            sys,
+            nonlinearResults.get(sys.id),
+            curveSets,
+            {
+              hoveredSolutionId:
+                hoveredNonlinearHit?.systemId === sys.id
+                  ? hoveredNonlinearHit.solutionId
+                  : null,
+              pinnedSolutionId: sys.pinnedSolutionId,
+              labelBg: palette.labelBg,
+              labelText: palette.labelText,
+              isDark: themeMode === "dark",
+            },
+          );
+          const screenPrims = projectNonlinearPrimitivesToScreen(
+            worldPrims,
+            transform,
+          );
+          for (const s of screenPrims.strokes) strokes.push(s);
+          for (const m of screenPrims.markers) markers.push(m);
+          for (const l of screenPrims.labels) labels.push(l);
+        }
+      }
+
       const scene: PlotSceneData = {
         transform,
         coordSystem,
@@ -7813,6 +7974,11 @@ export default function Gpu2dPlotApp() {
       vectorSystem,
       hoveredVectorHandle,
       activeVectorHandle,
+      nonlinearSystems,
+      nonlinearResults,
+      hoveredNonlinearHit,
+      isDragging2d,
+      params.values,
       pointerScreen,
       activeCompiledComplex,
       activeComplexExprKey,
@@ -12458,6 +12624,30 @@ export default function Gpu2dPlotApp() {
       } else if (hoveredVectorHandle !== null && !dragRef.current) {
         setHoveredVectorHandle(null);
       }
+
+      if (
+        coordSystem === "cartesian" &&
+        nonlinearSystems.length > 0 &&
+        !dragRef.current
+      ) {
+        const nlHit = hitTestNonlinearSolution(
+          pos.x,
+          pos.y,
+          nonlinearSystems,
+          nonlinearResults,
+          transform,
+        );
+        setHoveredNonlinearHit((prev) =>
+          prev?.systemId === nlHit?.systemId &&
+          prev?.solutionId === nlHit?.solutionId &&
+          Math.abs((prev?.screenX ?? 0) - (nlHit?.screenX ?? 0)) < 0.5 &&
+          Math.abs((prev?.screenY ?? 0) - (nlHit?.screenY ?? 0)) < 0.5
+            ? prev
+            : nlHit,
+        );
+      } else if (hoveredNonlinearHit !== null && !dragRef.current) {
+        setHoveredNonlinearHit(null);
+      }
     }
 
     const drag = dragRef.current;
@@ -13033,6 +13223,33 @@ export default function Gpu2dPlotApp() {
     if (!drag || drag.kind !== "pan" || !downPos) return;
     const movedPx = Math.hypot(pos.x - downPos.x, pos.y - downPos.y);
     if (movedPx > 5) return;
+
+    // Short click on a nonlinear solution marker pins/unpins inspection
+    if (coordSystem === "cartesian" && nonlinearSystems.length > 0) {
+      const nlHit = hitTestNonlinearSolution(
+        pos.x,
+        pos.y,
+        nonlinearSystems,
+        nonlinearResults,
+        transform,
+      );
+      if (nlHit) {
+        setVisualizations((prev) =>
+          prev.map((item) =>
+            item.id === nlHit.systemId && item.kind === "nonlinearSystem"
+              ? {
+                  ...item,
+                  pinnedSolutionId:
+                    item.pinnedSolutionId === nlHit.solutionId
+                      ? null
+                      : nlHit.solutionId,
+                }
+              : item,
+          ),
+        );
+        return;
+      }
+    }
 
     // Short click in Complex mode
     if (coordSystem === "complex") {
@@ -13977,6 +14194,10 @@ export default function Gpu2dPlotApp() {
       if (kind === "vector") {
         const vCount = prev.filter((v) => v.kind === "vector").length;
         return [...prev, makeDefaultVector2DItem(id, vCount)];
+      }
+      if (kind === "nonlinearSystem") {
+        const nCount = prev.filter((v) => v.kind === "nonlinearSystem").length;
+        return [...prev, makeDefaultNonlinearSystemItem(id, nCount)];
       }
       const item: QuiverFieldItem = {
         id,
@@ -15677,6 +15898,9 @@ export default function Gpu2dPlotApp() {
                 onUpdateHigherOrderOdeIC={updateHigherOrderOdeIC}
                 onRemoveHigherOrderOdeIC={removeHigherOrderOdeIC}
                 vectorSystem={vectorSystem}
+                nonlinearResults={nonlinearResults}
+                onResolveNonlinearSystem={resolveNonlinearSystemNow}
+                nonlinearParamValues={params.values}
                 params={params}
               />
             </>
@@ -15711,6 +15935,21 @@ export default function Gpu2dPlotApp() {
               }}
               className={`block h-full w-full touch-none select-none ${cursorClass}`}
             />
+
+            {!is3DViewport &&
+              coordSystem === "cartesian" &&
+              hoveredNonlinearHit && (
+                <NonlinearSolutionTooltip
+                  hit={hoveredNonlinearHit}
+                  containerWidth={canvasSize.width}
+                  containerHeight={canvasSize.height}
+                  isPinned={
+                    nonlinearSystems.find(
+                      (s) => s.id === hoveredNonlinearHit.systemId,
+                    )?.pinnedSolutionId === hoveredNonlinearHit.solutionId
+                  }
+                />
+              )}
 
             {/* 2D Ctrl (Scale X/Y or Re/Im) Axis Scaling Indicator Overlay */}
             {!is3DViewport &&

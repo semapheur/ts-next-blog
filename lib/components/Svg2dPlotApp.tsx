@@ -24,6 +24,12 @@ import {
 } from "lib/components/plot/PlotViewportOverlays";
 import type { CompiledUnivariateOperator } from "lib/graphing/univariateCalculus";
 import { useUnivariateOperatorsAsync } from "lib/graphing/useUnivariateOperatorAsync";
+import {
+  makeDefaultNonlinearSystemItem,
+  type NonlinearSolutionHit,
+} from "lib/graphing/nonlinearSystemEngine";
+import { useNonlinearSystemsAsync } from "lib/graphing/useNonlinearSystemAsync";
+import { NonlinearSolutionTooltip } from "lib/components/plot/NonlinearSolutionTooltip";
 import { MathKeyboardProvider } from "lib/components/math/MathKeyboardContext";
 import MathKeyboardTray from "lib/components/math/MathKeyboardTray";
 import PlotWorkspaceShell from "lib/components/plot/PlotWorkspaceShell";
@@ -113,6 +119,7 @@ import {
   type ExtremumItem,
   type HigherOrderOdeInitialCondition,
   type HigherOrderOdeItem,
+  type NonlinearSystemItem,
   type Vector2DItem,
   type InflectionItem,
   type IntegralItem,
@@ -272,6 +279,11 @@ export default function InteractiveSvgPlotApp() {
   );
   const [vectors, setVectors] = useState<Vector2DItem[]>([]);
   const vectorSystem = useMemo(() => resolveVectorSystem(vectors), [vectors]);
+  const [nonlinearSystems, setNonlinearSystems] = useState<
+    NonlinearSystemItem[]
+  >([]);
+  const [hoveredNonlinearHit, setHoveredNonlinearHit] =
+    useState<NonlinearSolutionHit | null>(null);
   const [discreteMapAnimations, setDiscreteMapAnimations] = useState<
     Record<string, { playing: boolean; step: number }>
   >({});
@@ -428,14 +440,26 @@ export default function InteractiveSvgPlotApp() {
       return {
         bounds: { xMin: -8, xMax: 8, yMin: -6, yMax: 6 },
         widthPx: 800,
+        heightPx: 600,
       };
     }
     const size = ctrl.getViewportSize();
     return {
       bounds: getWorldBounds(ctrl.getTransform(), size.width, size.height),
       widthPx: Math.max(240, Math.round(size.width || 800)),
+      heightPx: Math.max(200, Math.round(size.height || 600)),
     };
   }, [viewTick]);
+
+  const {
+    results: nonlinearResults,
+    resolveSystemNow: resolveNonlinearSystemNow,
+  } = useNonlinearSystemsAsync({
+    active: coordMode === "cartesian",
+    systems: nonlinearSystems,
+    viewportBounds: svgViewportSnapshot.bounds,
+    paramValues: params.values,
+  });
 
   const asyncOperatorResults = useUnivariateOperatorsAsync({
     active: coordMode === "cartesian",
@@ -465,6 +489,8 @@ export default function InteractiveSvgPlotApp() {
       discreteMapAnimations: discreteMapAnimCaps,
       higherOrderOdes,
       vectors,
+      nonlinearSystems,
+      nonlinearResults,
       tangents,
       polarTangents,
       integrals,
@@ -501,6 +527,8 @@ export default function InteractiveSvgPlotApp() {
       discreteMapAnimCaps,
       higherOrderOdes,
       vectors,
+      nonlinearSystems,
+      nonlinearResults,
       tangents,
       polarTangents,
       integrals,
@@ -1611,6 +1639,29 @@ export default function InteractiveSvgPlotApp() {
         prev.map((v) => (v.id === vectorId ? { ...v, ...patch } : v)),
       );
     },
+    onHoverNonlinearSolution: (hit: NonlinearSolutionHit | null) => {
+      setHoveredNonlinearHit((prev) =>
+        prev?.systemId === hit?.systemId &&
+        prev?.solutionId === hit?.solutionId &&
+        Math.abs((prev?.screenX ?? 0) - (hit?.screenX ?? 0)) < 0.5 &&
+        Math.abs((prev?.screenY ?? 0) - (hit?.screenY ?? 0)) < 0.5
+          ? prev
+          : hit,
+      );
+    },
+    onTogglePinNonlinearSolution: (systemId: string, solutionId: string) => {
+      setNonlinearSystems((prev) =>
+        prev.map((s) =>
+          s.id === systemId
+            ? {
+                ...s,
+                pinnedSolutionId:
+                  s.pinnedSolutionId === solutionId ? null : solutionId,
+              }
+            : s,
+        ),
+      );
+    },
   };
 
   // Mount / unmount imperative SVG controller
@@ -1651,6 +1702,13 @@ export default function InteractiveSvgPlotApp() {
         callbacksRef.current.onDragIntegrationHandle?.(handle, x, y),
       onUpdateVector: (vectorId, patch) =>
         callbacksRef.current.onUpdateVector?.(vectorId, patch),
+      onHoverNonlinearSolution: (hit) =>
+        callbacksRef.current.onHoverNonlinearSolution?.(hit),
+      onTogglePinNonlinearSolution: (systemId, solutionId) =>
+        callbacksRef.current.onTogglePinNonlinearSolution?.(
+          systemId,
+          solutionId,
+        ),
     });
     controllerRef.current = ctrl;
     return () => {
@@ -1828,7 +1886,8 @@ export default function InteractiveSvgPlotApp() {
     quiverFields.length +
     discreteMaps.length +
     higherOrderOdes.length +
-    vectors.length;
+    vectors.length +
+    nonlinearSystems.length;
 
   const addPlot = useCallback(
     (kind: Plot2dAddKind, options?: Plot2dAddOptions) => {
@@ -2038,6 +2097,16 @@ export default function InteractiveSvgPlotApp() {
         setItemOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
         return;
       }
+      if (kind === "nonlinearSystem") {
+        const id = makeId("nlsys");
+        setNonlinearSystems((prev) => [
+          ...prev,
+          makeDefaultNonlinearSystemItem(id, prev.length),
+        ]);
+        setExpandedIds((prev) => new Set(prev).add(id));
+        setItemOrder((prev) => (prev.includes(id) ? prev : [...prev, id]));
+        return;
+      }
     },
     [angleUnit, coordMode, params, totalPlots],
   );
@@ -2100,6 +2169,13 @@ export default function InteractiveSvgPlotApp() {
             )
           : prev,
       );
+      setNonlinearSystems((prev) =>
+        prev.some((s) => s.id === id)
+          ? prev.map((s) =>
+              s.id === id ? ({ ...s, ...patch } as NonlinearSystemItem) : s,
+            )
+          : prev,
+      );
     },
     [],
   );
@@ -2127,6 +2203,7 @@ export default function InteractiveSvgPlotApp() {
     setDiscreteMaps((prev) => prev.filter((m) => m.id !== id));
     setHigherOrderOdes((prev) => prev.filter((h) => h.id !== id));
     setVectors((prev) => prev.filter((v) => v.id !== id));
+    setNonlinearSystems((prev) => prev.filter((s) => s.id !== id));
     setDiscreteMapAnimations((prev) => {
       if (!(id in prev)) return prev;
       const next = { ...prev };
@@ -2150,7 +2227,13 @@ export default function InteractiveSvgPlotApp() {
   const exprItems: Plot2dExprItem[] = useMemo(() => {
     const base: Plot2dExprItem[] = [
       ...(coordMode === "cartesian"
-        ? [...realFunctions, ...higherOrderOdes, ...discreteMaps, ...vectors]
+        ? [
+            ...realFunctions,
+            ...higherOrderOdes,
+            ...discreteMaps,
+            ...vectors,
+            ...nonlinearSystems,
+          ]
         : polarFunctions),
       ...parametricCurves,
       ...contourPlots,
@@ -2171,6 +2254,7 @@ export default function InteractiveSvgPlotApp() {
     discreteMaps,
     higherOrderOdes,
     vectors,
+    nonlinearSystems,
     itemOrder,
   ]);
 
@@ -2573,6 +2657,9 @@ export default function InteractiveSvgPlotApp() {
               selectedPeriodicOrbit={selectedPeriodicOrbit}
               onSelectPeriodicOrbit={setSelectedPeriodicOrbit}
               vectorSystem={vectorSystem}
+              nonlinearResults={nonlinearResults}
+              onResolveNonlinearSystem={resolveNonlinearSystemNow}
+              nonlinearParamValues={params.values}
               params={params}
             />
 
@@ -2669,6 +2756,18 @@ export default function InteractiveSvgPlotApp() {
         viewport={
           <>
             <div ref={wrapRef} className="size-full" />
+            {coordMode === "cartesian" && hoveredNonlinearHit && (
+              <NonlinearSolutionTooltip
+                hit={hoveredNonlinearHit}
+                containerWidth={svgViewportSnapshot.widthPx}
+                containerHeight={svgViewportSnapshot.heightPx}
+                isPinned={
+                  nonlinearSystems.find(
+                    (s) => s.id === hoveredNonlinearHit.systemId,
+                  )?.pinnedSolutionId === hoveredNonlinearHit.solutionId
+                }
+              />
+            )}
             {showColormapLegend && (
               <>
                 <PlotColormapLegendOverlay legends={colormapLegends} />

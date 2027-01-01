@@ -432,8 +432,7 @@ export function PlotAddMenu<T extends string>({
           className="absolute right-0 top-full z-40 mt-1 w-56 rounded-sm border border-text/25 dark:border-white/25 bg-primary p-1 shadow-lg"
         >
           {options.map((opt) => {
-            const hasToggle =
-              optionToggle && optionToggle.targetKind === opt.kind;
+            const hasToggle = optionToggle && optionToggle.targetKind === opt.kind;
             if (!hasToggle) {
               return (
                 <button

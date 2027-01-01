@@ -157,3 +157,4 @@ export function PlotDerivedCurveLegendOverlay({
     </aside>
   );
 }
+

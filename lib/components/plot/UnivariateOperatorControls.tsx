@@ -137,8 +137,7 @@ export function UnivariateOperatorControls({
 
       {operators.length === 0 ? (
         <p className="text-[10.5px] text-text/50">
-          Add integer-order Dⁿf(x) and Iⁿf(x) curves, with optional fractional
-          calculus anchored at a.
+          Add integer-order Dⁿf(x) and Iⁿf(x) curves, with optional fractional calculus anchored at a.
         </p>
       ) : (
         <div className="divide-y divide-text/10 dark:divide-white/10 rounded-sm border border-text/12 dark:border-white/12 px-2">
@@ -151,9 +150,7 @@ export function UnivariateOperatorControls({
             const showBaseAndDir = op.kind === "integral" || !intOrd;
             const showConstants = op.kind === "integral" && intOrd;
             const labels = compiled ?? formatOperatorLabel(item.name, op);
-            const lineWidth = Number.isFinite(op.lineWidth)
-              ? op.lineWidth
-              : 1.75;
+            const lineWidth = Number.isFinite(op.lineWidth) ? op.lineWidth : 1.75;
 
             return (
               <div key={op.id} className="py-2 space-y-2">
@@ -199,14 +196,12 @@ export function UnivariateOperatorControls({
                         {
                           value: "derivative",
                           label: "Dⁿ Deriv",
-                          title:
-                            "n-th derivative (integer by default, or fractional)",
+                          title: "n-th derivative (integer by default, or fractional)",
                         },
                         {
                           value: "integral",
                           label: "Iⁿ Integ",
-                          title:
-                            "n-th antiderivative or RL fractional integral",
+                          title: "n-th antiderivative or RL fractional integral",
                         },
                       ]}
                     />
@@ -238,8 +233,7 @@ export function UnivariateOperatorControls({
                       {
                         value: "integer",
                         label: "Integer",
-                        title:
-                          "Integer order n with integer increments (1, 2, 3, ...)",
+                        title: "Integer order n with integer increments (1, 2, 3, ...)",
                       },
                       {
                         value: "fractional",
@@ -330,14 +324,12 @@ export function UnivariateOperatorControls({
                                 {
                                   value: "left",
                                   label: "Left (x > a)",
-                                  title:
-                                    "Left-sided operator anchored at a (x > a)",
+                                  title: "Left-sided operator anchored at a (x > a)",
                                 },
                                 {
                                   value: "right",
                                   label: "Right (x < a)",
-                                  title:
-                                    "Right-sided operator anchored at a (x < a)",
+                                  title: "Right-sided operator anchored at a (x < a)",
                                 },
                               ]
                         }
@@ -403,9 +395,7 @@ export function UnivariateOperatorControls({
                       step={0.1}
                       value={lineWidth}
                       defaultValue={1.75}
-                      onValueChange={(v) =>
-                        handleUpdate(op.id, { lineWidth: v })
-                      }
+                      onValueChange={(v) => handleUpdate(op.id, { lineWidth: v })}
                     />
                   </div>
                 </div>

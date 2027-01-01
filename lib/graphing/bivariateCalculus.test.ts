@@ -13,16 +13,8 @@ import {
   resolveScalarDisplayRange,
 } from "./bivariateCalculus";
 
-function approx(
-  actual: number | null,
-  expected: number,
-  eps = 1e-3,
-  msg?: string,
-) {
-  assert.ok(
-    actual !== null && Number.isFinite(actual),
-    `${msg ?? "value"} should be finite, got ${actual}`,
-  );
+function approx(actual: number | null, expected: number, eps = 1e-3, msg?: string) {
+  assert.ok(actual !== null && Number.isFinite(actual), `${msg ?? "value"} should be finite, got ${actual}`);
   assert.ok(
     Math.abs(actual - expected) <= eps,
     `${msg ?? "value"}: expected ${expected} ± ${eps}, got ${actual}`,
@@ -343,12 +335,7 @@ describe("computeInspectArrowScreen", () => {
     // Anisotropic scale tilts direction identically to screen coords
     const aniso = computeInspectArrowScreen(0, 0, 1, 1, 100, 50);
     assert.ok(aniso !== null);
-    approx(
-      (aniso.x2 - aniso.x1) / -(aniso.y2 - aniso.y1),
-      2,
-      1e-6,
-      "aniso ratio",
-    );
+    approx((aniso.x2 - aniso.x1) / -(aniso.y2 - aniso.y1), 2, 1e-6, "aniso ratio");
   });
 
   it("returns null for zero, tiny, or non-finite vectors", () => {
@@ -396,9 +383,7 @@ describe("isBivariateDiffEnabled", () => {
         diffEnabled: false,
         detectCriticalPoints: true,
         gradientField: { enabled: true } as never,
-        inspectionPoints: [
-          { id: "p1", label: "P₁", x: 0, y: 0, color: "#000", visible: true },
-        ],
+        inspectionPoints: [{ id: "p1", label: "P₁", x: 0, y: 0, color: "#000", visible: true }],
       }),
       false,
     );
@@ -421,11 +406,10 @@ describe("isBivariateDiffEnabled", () => {
     );
     assert.equal(
       isBivariateDiffEnabled({
-        inspectionPoints: [
-          { id: "p1", label: "P₁", x: 0, y: 0, color: "#000", visible: true },
-        ],
+        inspectionPoints: [{ id: "p1", label: "P₁", x: 0, y: 0, color: "#000", visible: true }],
       }),
       true,
     );
   });
 });
+

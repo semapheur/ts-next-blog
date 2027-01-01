@@ -1,101 +1,97 @@
-import { parse } from "mathjs";
-import type { Scalar2DEvaluator } from "./mathEngine";
-import type { ContourGpuLayer, ViewTransform, WorldBounds } from "./types";
+import { parse } from "mathjs"
+import type { Scalar2DEvaluator } from "./mathEngine"
+import type { ContourGpuLayer, ViewTransform, WorldBounds } from "./types"
 
 // ============================================================================
 // Scalar 2D Expression -> WGSL / GLSL Translator (for GPU Anti-Moiré Contours)
 // ============================================================================
 
 export interface CompiledGpuScalarExpr {
-  exprKey: string;
-  wgslExpr: string;
-  glslExpr: string;
+  exprKey: string
+  wgslExpr: string
+  glslExpr: string
 }
 
 function fmtFloat(n: number): string | null {
-  if (!Number.isFinite(n)) return null;
-  if (Object.is(n, -0) || n === 0) return "0.0";
-  const s = n.toString();
+  if (!Number.isFinite(n)) return null
+  if (Object.is(n, -0) || n === 0) return "0.0"
+  const s = n.toString()
   if (/[.eE]/.test(s)) {
     if (!s.includes(".") && /[eE]/.test(s)) {
-      return s.replace(/([eE])/, ".0$1");
+      return s.replace(/([eE])/, ".0$1")
     }
-    return s;
+    return s
   }
-  return `${s}.0`;
+  return `${s}.0`
 }
 
-type Lang = "wgsl" | "glsl";
+type Lang = "wgsl" | "glsl"
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function translateNode(
-  node: any,
-  lang: Lang,
-  params: Record<string, number>,
-): string | null {
-  if (!node) return null;
+function translateNode(node: any, lang: Lang, params: Record<string, number>): string | null {
+  if (!node) return null
 
   if (node.isParenthesisNode) {
-    const inner = translateNode(node.content, lang, params);
-    return inner ? `(${inner})` : null;
+    const inner = translateNode(node.content, lang, params)
+    return inner ? `(${inner})` : null
   }
 
   if (node.isConstantNode) {
-    const val = Number(node.value);
-    return fmtFloat(val);
+    const val = Number(node.value)
+    return fmtFloat(val)
   }
 
   if (node.isSymbolNode) {
-    const name = String(node.name);
-    if (name === "x") return "x";
-    if (name === "y") return "y";
-    if (name === "pi" || name === "PI") return "3.141592653589793";
-    if (name === "e" || name === "E") return "2.718281828459045";
-    if (name === "tau" || name === "TAU") return "6.283185307179586";
-    if (name === "phi" || name === "PHI") return "1.618033988749895";
+    const name = String(node.name)
+    if (name === "x") return "x"
+    if (name === "y") return "y"
+    if (name === "pi" || name === "PI") return "3.141592653589793"
+    if (name === "e" || name === "E") return "2.718281828459045"
+    if (name === "tau" || name === "TAU") return "6.283185307179586"
+    if (name === "phi" || name === "PHI") return "1.618033988749895"
     if (Object.prototype.hasOwnProperty.call(params, name)) {
-      const lit = fmtFloat(params[name]);
-      return lit ? `(${lit})` : null;
+      const lit = fmtFloat(params[name])
+      return lit ? `(${lit})` : null
     }
-    return null;
+    return null
   }
 
   if (node.isOperatorNode) {
-    const op = String(node.op);
-    const args: unknown[] = node.args ?? [];
+    const op = String(node.op)
+    const args: unknown[] = node.args ?? []
     if (args.length === 1) {
-      const a = translateNode(args[0], lang, params);
-      if (!a) return null;
-      if (op === "+") return `(${a})`;
-      if (op === "-") return `(-(${a}))`;
-      return null;
+      const a = translateNode(args[0], lang, params)
+      if (!a) return null
+      if (op === "+") return `(${a})`
+      if (op === "-") return `(-(${a}))`
+      return null
     }
     if (args.length === 2) {
-      const a = translateNode(args[0], lang, params);
-      const b = translateNode(args[1], lang, params);
-      if (!a || !b) return null;
+      const a = translateNode(args[0], lang, params)
+      const b = translateNode(args[1], lang, params)
+      if (!a || !b) return null
       if (op === "+" || op === "-" || op === "*" || op === "/") {
-        return `((${a}) ${op} (${b}))`;
+        return `((${a}) ${op} (${b}))`
       }
-      if (op === "^") return `s_pow(${a}, ${b})`;
-      if (op === "%") return `s_mod(${a}, ${b})`;
-      return null;
+      if (op === "^") return `s_pow(${a}, ${b})`
+      if (op === "%") return `s_mod(${a}, ${b})`
+      return null
     }
-    return null;
+    return null
   }
 
   if (node.isFunctionNode) {
-    const name = String(node.fn?.name ?? "").toLowerCase();
-    const rawArgs: unknown[] = node.args ?? [];
-    const args: string[] = [];
+    const name = String(node.fn?.name ?? "").toLowerCase()
+    const rawArgs: unknown[] = node.args ?? []
+    const args: string[] = []
     for (const arg of rawArgs) {
-      const t = translateNode(arg, lang, params);
-      if (!t) return null;
-      args.push(t);
+      const t = translateNode(arg, lang, params)
+      if (!t) return null
+      args.push(t)
     }
 
     if (args.length === 1) {
-      const a = args[0];
+      const a = args[0]
       switch (name) {
         case "sin":
         case "cos":
@@ -108,69 +104,69 @@ function translateNode(
         case "floor":
         case "ceil":
         case "round":
-          return `${name}(${a})`;
+          return `${name}(${a})`
         case "sign":
-          return `s_sign(${a})`;
+          return `s_sign(${a})`
         case "asin":
-          return `asin(clamp(${a}, -1.0, 1.0))`;
+          return `asin(clamp(${a}, -1.0, 1.0))`
         case "acos":
-          return `acos(clamp(${a}, -1.0, 1.0))`;
+          return `acos(clamp(${a}, -1.0, 1.0))`
         case "atan":
-          return `atan(${a})`;
+          return `atan(${a})`
         case "asinh":
-          return `s_asinh(${a})`;
+          return `s_asinh(${a})`
         case "acosh":
-          return `s_acosh(${a})`;
+          return `s_acosh(${a})`
         case "atanh":
-          return `s_atanh(${a})`;
+          return `s_atanh(${a})`
         case "expm1":
-          return `(exp(${a}) - 1.0)`;
+          return `(exp(${a}) - 1.0)`
         case "log":
         case "ln":
-          return `s_log(${a})`;
+          return `s_log(${a})`
         case "log2":
-          return `s_log2(${a})`;
+          return `s_log2(${a})`
         case "log10":
-          return `(s_log(${a}) * 0.4342944819032518)`;
+          return `(s_log(${a}) * 0.4342944819032518)`
         case "sqrt":
-          return `s_sqrt(${a})`;
+          return `s_sqrt(${a})`
         case "cbrt":
-          return `s_cbrt(${a})`;
+          return `s_cbrt(${a})`
         default:
-          return null;
+          return null
       }
     }
 
     if (args.length === 2) {
-      const [a, b] = args;
+      const [a, b] = args
       switch (name) {
         case "atan2":
-          return lang === "wgsl" ? `atan2(${a}, ${b})` : `s_atan2(${a}, ${b})`;
+          return lang === "wgsl" ? `atan2(${a}, ${b})` : `s_atan2(${a}, ${b})`
         case "mod":
-          return `s_mod(${a}, ${b})`;
+          return `s_mod(${a}, ${b})`
         case "min":
-          return `min(${a}, ${b})`;
+          return `min(${a}, ${b})`
         case "max":
-          return `max(${a}, ${b})`;
+          return `max(${a}, ${b})`
         case "pow":
-          return `s_pow(${a}, ${b})`;
+          return `s_pow(${a}, ${b})`
         case "hypot":
-          return `length(${lang === "wgsl" ? "vec2f" : "vec2"}(${a}, ${b}))`;
+          return `length(${lang === "wgsl" ? "vec2f" : "vec2"}(${a}, ${b}))`
         case "log":
-          return `(s_log(${a}) / s_log(${b}))`;
+          return `(s_log(${a}) / s_log(${b}))`
         default:
-          return null;
+          return null
       }
     }
 
     if (args.length === 3 && name === "clamp") {
-      return `clamp(${args[0]}, ${args[1]}, ${args[2]})`;
+      return `clamp(${args[0]}, ${args[1]}, ${args[2]})`
     }
 
-    return null;
+    return null
   }
 
-  return null;
+  return null
 }
 
 /**
@@ -182,32 +178,32 @@ export function compileScalarFieldToGpu(
   expression: string,
   paramValues?: Record<string, number>,
 ): CompiledGpuScalarExpr | null {
-  const trimmed = expression.trim();
-  if (!trimmed) return null;
-  const scope: Record<string, number> = {};
+  const trimmed = expression.trim()
+  if (!trimmed) return null
+  const scope: Record<string, number> = {}
   if (paramValues) {
     for (const key of Object.keys(paramValues).sort()) {
-      const v = paramValues[key];
-      if (Number.isFinite(v)) scope[key] = v;
+      const v = paramValues[key]
+      if (Number.isFinite(v)) scope[key] = v
     }
   }
-  let ast: unknown;
+  let ast: unknown
   try {
-    ast = parse(trimmed);
+    ast = parse(trimmed)
   } catch {
-    return null;
+    return null
   }
-  const wgslExpr = translateNode(ast, "wgsl", scope);
-  const glslExpr = translateNode(ast, "glsl", scope);
-  if (!wgslExpr || !glslExpr) return null;
+  const wgslExpr = translateNode(ast, "wgsl", scope)
+  const glslExpr = translateNode(ast, "glsl", scope)
+  if (!wgslExpr || !glslExpr) return null
   const paramKey = Object.entries(scope)
     .map(([k, v]) => `${k}=${v}`)
-    .join(",");
+    .join(",")
   return {
     exprKey: paramKey ? `${trimmed}@@${paramKey}` : trimmed,
     wgslExpr,
     glslExpr,
-  };
+  }
 }
 
 /**
@@ -228,35 +224,35 @@ export function estimateScalarRange(
     bounds.xMax <= bounds.xMin ||
     bounds.yMax <= bounds.yMin
   ) {
-    return null;
+    return null
   }
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-  const dx = bounds.xMax - bounds.xMin;
-  const dy = bounds.yMax - bounds.yMin;
+  let min = Number.POSITIVE_INFINITY
+  let max = Number.NEGATIVE_INFINITY
+  const dx = bounds.xMax - bounds.xMin
+  const dy = bounds.yMax - bounds.yMin
   for (let r = 0; r <= rows; r++) {
-    const wy = bounds.yMax - (dy * r) / rows;
+    const wy = bounds.yMax - (dy * r) / rows
     for (let c = 0; c <= cols; c++) {
-      const wx = bounds.xMin + (dx * c) / cols;
-      const z = fn(wx, wy);
+      const wx = bounds.xMin + (dx * c) / cols
+      const z = fn(wx, wy)
       if (Number.isFinite(z) && Math.abs(z) < 1e15) {
-        if (z < min) min = z;
-        if (z > max) max = z;
+        if (z < min) min = z
+        if (z > max) max = z
       }
     }
   }
   if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) {
-    return null;
+    return null
   }
-  return { min, max };
+  return { min, max }
 }
 
 // ============================================================================
 // Uniform Packing (64 bytes = 4 × vec4f)
 // ============================================================================
 
-export const CONTOUR_UNIFORM_FLOATS = 16;
-export const CONTOUR_UNIFORM_BYTES = CONTOUR_UNIFORM_FLOATS * 4;
+export const CONTOUR_UNIFORM_FLOATS = 16
+export const CONTOUR_UNIFORM_BYTES = CONTOUR_UNIFORM_FLOATS * 4
 
 export function packContourUniforms(
   layer: ContourGpuLayer,
@@ -265,24 +261,24 @@ export function packContourUniforms(
   cssHeight: number,
   dpr = 1,
 ): Float32Array {
-  const u = new Float32Array(CONTOUR_UNIFORM_FLOATS);
-  u[0] = Math.max(1, cssWidth);
-  u[1] = Math.max(1, cssHeight);
-  u[2] = Math.max(1e-9, transform.scaleX);
-  u[3] = Math.max(1e-9, transform.scaleY);
-  u[4] = transform.offsetX;
-  u[5] = transform.offsetY;
-  u[6] = layer.min;
-  u[7] = layer.max;
-  u[8] = Math.max(2, Math.min(28, Math.round(layer.levels)));
-  u[9] = Math.max(0.5, layer.halfWidth);
-  u[10] = layer.useColormap ? 1 : 0;
-  u[11] = Math.max(1, dpr);
-  u[12] = layer.color[0];
-  u[13] = layer.color[1];
-  u[14] = layer.color[2];
-  u[15] = layer.color[3];
-  return u;
+  const u = new Float32Array(CONTOUR_UNIFORM_FLOATS)
+  u[0] = Math.max(1, cssWidth)
+  u[1] = Math.max(1, cssHeight)
+  u[2] = Math.max(1e-9, transform.scaleX)
+  u[3] = Math.max(1e-9, transform.scaleY)
+  u[4] = transform.offsetX
+  u[5] = transform.offsetY
+  u[6] = layer.min
+  u[7] = layer.max
+  u[8] = Math.max(2, Math.min(28, Math.round(layer.levels)))
+  u[9] = Math.max(0.5, layer.halfWidth)
+  u[10] = layer.useColormap ? 1 : 0
+  u[11] = Math.max(1, dpr)
+  u[12] = layer.color[0]
+  u[13] = layer.color[1]
+  u[14] = layer.color[2]
+  u[15] = layer.color[3]
+  return u
 }
 
 // ============================================================================
@@ -493,7 +489,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   let rgb = select(u.color.rgb, sampledRamp, u.style.z > 0.5);
   return vec4f(rgb, alpha);
 }
-`;
+`
 }
 
 export const CONTOUR_GLSL_VS = `#version 300 es
@@ -504,7 +500,7 @@ void main() {
   gl_Position = vec4(a_position, 0.0, 1.0);
   v_uv = vec2((a_position.x + 1.0) * 0.5, (1.0 - a_position.y) * 0.5);
 }
-`;
+`
 
 export function buildContourGlslFragment(glslExpr: string): string {
   return `#version 300 es
@@ -672,5 +668,5 @@ void main() {
   vec3 rgb = style.z > 0.5 ? sampledRamp : baseColor.rgb;
   fragColor = vec4(rgb, alpha);
 }
-`;
+`
 }

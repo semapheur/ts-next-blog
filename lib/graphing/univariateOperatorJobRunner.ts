@@ -51,10 +51,7 @@ export class UnivariateWorkerRuntime {
   private activeSlotRequest = new Map<string, number>();
   private compiledCache = new Map<string, CompiledUnivariateOperator>();
   private pointCache = new Map<string, Map<number, number>>();
-  private emit: (
-    msg: OperatorWorkerResponse,
-    transfer?: Transferable[],
-  ) => void;
+  private emit: (msg: OperatorWorkerResponse, transfer?: Transferable[]) => void;
 
   constructor(
     emit: (msg: OperatorWorkerResponse, transfer?: Transferable[]) => void,
@@ -115,15 +112,9 @@ export class UnivariateWorkerRuntime {
       this.compiledCache.set(cacheKey, hit);
       return hit;
     }
-    const compiled = compileUnivariateOperator(
-      expression,
-      fnName,
-      op,
-      paramValues,
-      {
-        subIntervals,
-      },
-    );
+    const compiled = compileUnivariateOperator(expression, fnName, op, paramValues, {
+      subIntervals,
+    });
     if (this.compiledCache.size >= OPERATOR_COMPUTE_LIMITS.maxCachedSpecs * 2) {
       const oldest = this.compiledCache.keys().next().value;
       if (oldest !== undefined) this.compiledCache.delete(oldest);
@@ -316,10 +307,7 @@ export class UnivariateWorkerRuntime {
             curXs,
             curYs,
             req.ySpanHint,
-            Math.min(
-              120,
-              OPERATOR_COMPUTE_LIMITS.maxTotalPoints - curXs.length,
-            ),
+            Math.min(120, OPERATOR_COMPUTE_LIMITS.maxTotalPoints - curXs.length),
           );
           if (refineXs.length > 0) {
             const refineYs = await evaluateOperatorOnWebGpu(plan, refineXs, {
@@ -335,12 +323,7 @@ export class UnivariateWorkerRuntime {
               return;
             }
             if (refineYs) {
-              const merged = mergeSortedSamples(
-                curXs,
-                curYs,
-                refineXs,
-                refineYs,
-              );
+              const merged = mergeSortedSamples(curXs, curYs, refineXs, refineYs);
               curXs = merged.xs;
               curYs = merged.ys;
             }
