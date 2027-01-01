@@ -35,6 +35,16 @@ import {
   packComplexUniforms,
 } from "lib/graphing/complexShaders";
 import {
+  buildComplexFractal3DGlslFragment,
+  buildComplexFractal3DWgslShader,
+  buildComplexFractalGlslFragment,
+  buildComplexFractalWgslShader,
+  COMPLEX_FRACTAL_UNIFORM_BYTES,
+  packComplexFractal3DUniforms,
+  packComplexFractalUniforms,
+} from "lib/graphing/complexFractalShaders";
+import type { ComplexFractalShaderPayload } from "lib/graphing/complexTypes";
+import {
   buildContourGlslFragment,
   buildContourWgslShader,
   CONTOUR_GLSL_VS,
@@ -118,7 +128,7 @@ function packBgUniforms(
   majorX: number,
   majorY: number,
 ): Float32Array {
-  const buf = new Float32Array(40); // 160 bytes (aligned to 16 bytes)
+  const buf = new Float32Array(44); // 176 bytes (aligned to 16 bytes)
   buf[0] = cssWidth;
   buf[1] = cssHeight;
   buf[2] = scene.transform.scaleX;
@@ -143,6 +153,14 @@ function packBgUniforms(
   buf[36] = scene.heatmap ? 1 : 0;
   buf[37] = scene.coordSystem === "polar" ? 1 : 0;
   buf[38] = scene.angleUnit === "deg" ? 1 : 0;
+  const hmBounds = scene.heatmap?.bounds;
+  buf[39] = hmBounds ? 1 : 0;
+  if (hmBounds) {
+    buf[40] = hmBounds.xMin;
+    buf[41] = hmBounds.xMax;
+    buf[42] = hmBounds.yMin;
+    buf[43] = hmBounds.yMax;
+  }
   return buf;
 }
 
@@ -569,7 +587,7 @@ class WebGPUBackend implements GpuBackend {
     );
 
     this.#bgUniformBuffer = dev.createBuffer({
-      size: 160,
+      size: 176,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.#screenUniformBuffer = dev.createBuffer({
@@ -577,7 +595,7 @@ class WebGPUBackend implements GpuBackend {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.#complexUniformBuffer = dev.createBuffer({
-      size: COMPLEX_UNIFORM_BYTES,
+      size: Math.max(COMPLEX_UNIFORM_BYTES, COMPLEX_FRACTAL_UNIFORM_BYTES),
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.#complexBindGroupLayout = dev.createBindGroupLayout({
@@ -850,7 +868,7 @@ class WebGPUBackend implements GpuBackend {
     ];
     this.#surf3dVertexBuffers = surf3dVertexBuffers;
     this.#complex3dUniformBuffer = dev.createBuffer({
-      size: COMPLEX_UNIFORM_BYTES,
+      size: Math.max(COMPLEX_UNIFORM_BYTES, COMPLEX_FRACTAL_UNIFORM_BYTES),
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     const complex3dBgl = dev.createBindGroupLayout({
@@ -1220,7 +1238,9 @@ class WebGPUBackend implements GpuBackend {
         !this.#complexPipeline
       ) {
         try {
-          const code = buildComplexWgslShader(complexDomain.wgslExpr);
+          const code = complexDomain.fractal
+            ? buildComplexFractalWgslShader(complexDomain.fractal)
+            : buildComplexWgslShader(complexDomain.wgslExpr);
           const mod = dev.createShaderModule({ code });
           const layout = dev.createPipelineLayout({
             label: "complex-domain-layout",
@@ -1245,15 +1265,25 @@ class WebGPUBackend implements GpuBackend {
       dev.queue.writeBuffer(
         this.#complexUniformBuffer,
         0,
-        packComplexUniforms(
-          scene,
-          cssWidth,
-          cssHeight,
-          majorX,
-          majorY,
-          complexDomain.config,
-          complexDomain.knownNonHolomorphic,
-        ),
+        complexDomain.fractal
+          ? packComplexFractalUniforms(
+              scene,
+              cssWidth,
+              cssHeight,
+              majorX,
+              majorY,
+              complexDomain.fractal,
+              complexDomain.config,
+            )
+          : packComplexUniforms(
+              scene,
+              cssWidth,
+              cssHeight,
+              majorX,
+              majorY,
+              complexDomain.config,
+              complexDomain.knownNonHolomorphic,
+            ),
       );
     } else {
       dev.queue.writeBuffer(
@@ -1407,7 +1437,11 @@ class WebGPUBackend implements GpuBackend {
     this.#depthSize = { width, height };
   }
 
-  #ensureComplex3dPipelines(exprKey: string, wgslExpr: string): boolean {
+  #ensureComplex3dPipelines(
+    exprKey: string,
+    wgslExpr: string,
+    fractal?: ComplexFractalShaderPayload,
+  ): boolean {
     if (
       this.#complex3dExprKey === exprKey &&
       this.#complex3dOpaquePipeline &&
@@ -1418,7 +1452,9 @@ class WebGPUBackend implements GpuBackend {
     try {
       const dev = this.#device;
       const mod = dev.createShaderModule({
-        code: buildComplex3DWgslShader(wgslExpr),
+        code: fractal
+          ? buildComplexFractal3DWgslShader(fractal)
+          : buildComplex3DWgslShader(wgslExpr),
       });
       const blend = {
         color: {
@@ -1497,22 +1533,37 @@ class WebGPUBackend implements GpuBackend {
     let useComplex3d = false;
     if (scene.complexSurface) {
       const cs = scene.complexSurface;
-      useComplex3d = this.#ensureComplex3dPipelines(cs.exprKey, cs.wgslExpr);
+      useComplex3d = this.#ensureComplex3dPipelines(
+        cs.exprKey,
+        cs.wgslExpr,
+        cs.fractal,
+      );
       if (useComplex3d) {
         const spanX = Math.max(0.5, scene.bounds.xMax - scene.bounds.xMin);
         const spanY = Math.max(0.5, scene.bounds.yMax - scene.bounds.yMin);
         const majorX = niceGridUnit(spanX / 6);
         const majorY = niceGridUnit(spanY / 6);
-        const cu = packComplex3DUniforms(
-          cs.config,
-          cs.knownNonHolomorphic,
-          majorX,
-          majorY,
-          cs.opacity,
-          cs.clampCeiling,
-          scene.bounds.zMin,
-          scene.bounds.zMax,
-        );
+        const cu = cs.fractal
+          ? packComplexFractal3DUniforms(
+              cs.fractal,
+              cs.config,
+              majorX,
+              majorY,
+              cs.opacity,
+              cs.clampCeiling,
+              scene.bounds.zMin,
+              scene.bounds.zMax,
+            )
+          : packComplex3DUniforms(
+              cs.config,
+              cs.knownNonHolomorphic,
+              majorX,
+              majorY,
+              cs.opacity,
+              cs.clampCeiling,
+              scene.bounds.zMin,
+              scene.bounds.zMax,
+            );
         dev.queue.writeBuffer(this.#complex3dUniformBuffer, 0, cu);
       }
     }
@@ -2382,11 +2433,10 @@ class WebGL2Backend implements GpuBackend {
         this.#complexExprKey !== complexDomain.exprKey ||
         !this.#complexProg
       ) {
-        const fs = makeShader(
-          gl,
-          gl.FRAGMENT_SHADER,
-          buildComplexGlslFragment(complexDomain.glslExpr),
-        );
+        const fsCode = complexDomain.fractal
+          ? buildComplexFractalGlslFragment(complexDomain.fractal)
+          : buildComplexGlslFragment(complexDomain.glslExpr);
+        const fs = makeShader(gl, gl.FRAGMENT_SHADER, fsCode);
         const vs = makeShader(gl, gl.VERTEX_SHADER, COMPLEX_GLSL_VS);
         if (vs && fs) {
           const nextProg = makeProgram(gl, vs, fs);
@@ -2404,15 +2454,25 @@ class WebGL2Backend implements GpuBackend {
         if (this.#complexDataLoc) {
           gl.uniform4fv(
             this.#complexDataLoc,
-            packComplexUniforms(
-              scene,
-              cssWidth,
-              cssHeight,
-              majorX,
-              majorY,
-              complexDomain.config,
-              complexDomain.knownNonHolomorphic,
-            ),
+            complexDomain.fractal
+              ? packComplexFractalUniforms(
+                  scene,
+                  cssWidth,
+                  cssHeight,
+                  majorX,
+                  majorY,
+                  complexDomain.fractal,
+                  complexDomain.config,
+                )
+              : packComplexUniforms(
+                  scene,
+                  cssWidth,
+                  cssHeight,
+                  majorX,
+                  majorY,
+                  complexDomain.config,
+                  complexDomain.knownNonHolomorphic,
+                ),
           );
         }
         gl.drawArrays(gl.TRIANGLES, 0, 6);
@@ -2471,12 +2531,20 @@ class WebGL2Backend implements GpuBackend {
         gl.getUniformLocation(this.#bgProg, "u_borderColor"),
         scene.theme.borderLine,
       );
+      const hmBounds = scene.heatmap?.bounds;
       gl.uniform4f(
         gl.getUniformLocation(this.#bgProg, "u_heatmapParams"),
         scene.heatmap ? 1 : 0,
         isPolar ? 1 : 0,
         scene.angleUnit === "deg" ? 1 : 0,
-        0,
+        hmBounds ? 1 : 0,
+      );
+      gl.uniform4f(
+        gl.getUniformLocation(this.#bgProg, "u_heatmapBounds"),
+        hmBounds ? hmBounds.xMin : 0,
+        hmBounds ? hmBounds.xMax : 1,
+        hmBounds ? hmBounds.yMin : 0,
+        hmBounds ? hmBounds.yMax : 1,
       );
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.#heatmapTex);
@@ -2599,7 +2667,11 @@ class WebGL2Backend implements GpuBackend {
     gl.bindVertexArray(null);
   }
 
-  #ensureComplex3dProgram(exprKey: string, glslExpr: string): boolean {
+  #ensureComplex3dProgram(
+    exprKey: string,
+    glslExpr: string,
+    fractal?: ComplexFractalShaderPayload,
+  ): boolean {
     if (this.#complex3dExprKey === exprKey && this.#complex3dProg) {
       return true;
     }
@@ -2617,11 +2689,10 @@ class WebGL2Backend implements GpuBackend {
       this.#complex3dTransVao = null;
     }
     const vs = makeShader(gl, gl.VERTEX_SHADER, GLSL_COMPLEX_3D_VS);
-    const fs = makeShader(
-      gl,
-      gl.FRAGMENT_SHADER,
-      buildComplex3DGlslFragment(glslExpr),
-    );
+    const fsCode = fractal
+      ? buildComplexFractal3DGlslFragment(fractal)
+      : buildComplex3DGlslFragment(glslExpr);
+    const fs = makeShader(gl, gl.FRAGMENT_SHADER, fsCode);
     if (!vs || !fs) return false;
     const prog = makeProgram(gl, vs, fs);
     if (!prog) return false;
@@ -2772,20 +2843,35 @@ class WebGL2Backend implements GpuBackend {
     let useComplex3d = false;
     if (scene.complexSurface) {
       const cs = scene.complexSurface;
-      useComplex3d = this.#ensureComplex3dProgram(cs.exprKey, cs.glslExpr);
+      useComplex3d = this.#ensureComplex3dProgram(
+        cs.exprKey,
+        cs.glslExpr,
+        cs.fractal,
+      );
       if (useComplex3d) {
         const spanX = Math.max(0.5, scene.bounds.xMax - scene.bounds.xMin);
         const spanY = Math.max(0.5, scene.bounds.yMax - scene.bounds.yMin);
-        complex3dUniforms = packComplex3DUniforms(
-          cs.config,
-          cs.knownNonHolomorphic,
-          niceGridUnit(spanX / 6),
-          niceGridUnit(spanY / 6),
-          cs.opacity,
-          cs.clampCeiling,
-          scene.bounds.zMin,
-          scene.bounds.zMax,
-        );
+        complex3dUniforms = cs.fractal
+          ? packComplexFractal3DUniforms(
+              cs.fractal,
+              cs.config,
+              niceGridUnit(spanX / 6),
+              niceGridUnit(spanY / 6),
+              cs.opacity,
+              cs.clampCeiling,
+              scene.bounds.zMin,
+              scene.bounds.zMax,
+            )
+          : packComplex3DUniforms(
+              cs.config,
+              cs.knownNonHolomorphic,
+              niceGridUnit(spanX / 6),
+              niceGridUnit(spanY / 6),
+              cs.opacity,
+              cs.clampCeiling,
+              scene.bounds.zMin,
+              scene.bounds.zMax,
+            );
       }
     }
 

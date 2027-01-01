@@ -7,6 +7,7 @@ import {
   type MathSequence,
   type PathSegment,
 } from "./mathAst";
+import { isGreekLetter, isUppercaseGreekLetter } from "./mathCatalog";
 
 // ============================================================================
 // Canvas 2D Math Layout Engine & Renderer
@@ -103,7 +104,15 @@ function getDisplayAtom(atom: { value: string; kind: string }): {
   italic: boolean;
 } {
   const mapped = DISPLAY_MAP[atom.value] ?? atom.value;
-  const italic = atom.kind === "letter" || atom.value === "theta" || atom.value === "phi" || atom.value === "rho";
+  if (mapped === "π" || isUppercaseGreekLetter(mapped)) {
+    return { text: mapped, italic: false };
+  }
+  const italic =
+    atom.kind === "letter" ||
+    isGreekLetter(mapped) ||
+    atom.value === "theta" ||
+    atom.value === "phi" ||
+    atom.value === "rho";
   return { text: mapped, italic };
 }
 

@@ -35,11 +35,7 @@ export const DEFAULT_PARAM_CONFIG: ParameterConfig = {
 function normalizeForParse(raw: string): string {
   return raw
     .trim()
-    .replaceAll("θ", "theta")
-    .replaceAll("φ", "phi")
-    .replaceAll("ρ", "rho")
     .replaceAll("π", "pi")
-    .replaceAll("τ", "tau")
     .replaceAll("−", "-")
     .replaceAll("×", "*")
     .replaceAll("÷", "/");

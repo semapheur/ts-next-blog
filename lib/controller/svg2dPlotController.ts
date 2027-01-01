@@ -226,6 +226,8 @@ export interface SvgSceneState {
   quiverFields: SvgQuiverFieldItem[];
   discreteMaps?: DiscreteMapItem[];
   discreteMapAnimations?: Record<string, number>;
+  discreteMapClouds?: Record<string, Array<{ x: number; y: number }>>;
+  discreteMapPeriodic?: Record<string, PeriodicOrbitAnalysis[]>;
   higherOrderOdes?: HigherOrderOdeItem[];
   vectors?: Vector2DItem[];
   nonlinearSystems?: NonlinearSystemItem[];
@@ -2427,6 +2429,13 @@ export class Svg2dPlot {
   public resetView() {
     this.#resetContourSettle();
     this.#transform = this.#createDefaultTransform(this.#width, this.#height);
+    this.#callbacks.onViewChange?.({ ...this.#transform });
+    this.#scheduleRender();
+  }
+
+  public setTransform(transform: ViewTransform) {
+    this.#resetContourSettle();
+    this.#transform = { ...transform };
     this.#callbacks.onViewChange?.({ ...this.#transform });
     this.#scheduleRender();
   }
@@ -5024,19 +5033,22 @@ export class Svg2dPlot {
 
     // 1. Strange attractor point cloud (SVG omits density heatmaps per backend design)
     if (entry.item.attractor?.enabled) {
-      const cloud = sampleDiscreteAttractor(
-        entry.xFn,
-        entry.yFn,
-        entry.item.initialConditions,
-        bounds,
-        Math.min(4500, entry.item.attractor.iterations),
-        entry.item.attractor.transient,
-        entry.item.escapeRadius,
-        4500,
-      );
-      if (cloud.points.length > 0) {
+      const precomputedCloud = this.#state?.discreteMapClouds?.[entry.item.id];
+      const cloudPoints = precomputedCloud
+        ? precomputedCloud
+        : sampleDiscreteAttractor(
+            entry.xFn,
+            entry.yFn,
+            entry.item.initialConditions,
+            bounds,
+            Math.min(4500, entry.item.attractor.iterations),
+            entry.item.attractor.transient,
+            entry.item.escapeRadius,
+            4500,
+          ).points;
+      if (cloudPoints.length > 0) {
         const parts: string[] = [];
-        for (const pt of cloud.points) {
+        for (const pt of cloudPoints) {
           const s = worldToScreen(pt.x, pt.y, this.#transform);
           if (
             s.x < -8 ||
@@ -6306,14 +6318,18 @@ export class Svg2dPlot {
       ) {
         continue;
       }
-      const orbits = findPeriodicOrbits(
-        entry.xFn,
-        entry.yFn,
-        bounds,
-        entry.item.periodic.maxPeriod,
-        entry.item.escapeRadius,
-        entry.item.initialConditions.map((ic) => ({ x: ic.x, y: ic.y })),
-      );
+      const precomputedPeriodic =
+        this.#state.discreteMapPeriodic?.[entry.item.id];
+      const orbits = precomputedPeriodic
+        ? precomputedPeriodic
+        : findPeriodicOrbits(
+            entry.xFn,
+            entry.yFn,
+            bounds,
+            entry.item.periodic.maxPeriod,
+            entry.item.escapeRadius,
+            entry.item.initialConditions.map((ic) => ({ x: ic.x, y: ic.y })),
+          );
       for (const po of orbits) {
         const color = DISCRETE_STABILITY_COLORS[po.category];
         const isSel =

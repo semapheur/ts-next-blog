@@ -34,7 +34,10 @@ import { MathKeyboardProvider } from "lib/components/math/MathKeyboardContext";
 import MathKeyboardTray from "lib/components/math/MathKeyboardTray";
 import PlotWorkspaceShell from "lib/components/plot/PlotWorkspaceShell";
 import type { PlotExportFormat } from "lib/graphing/plotExport";
-import { useExpressionParameters } from "lib/mathEditor/mathParameters";
+import {
+  extractParametersFromExpressions,
+  useExpressionParameters,
+} from "lib/mathEditor/mathParameters";
 import {
   compileSvgSceneItems,
   computeSvgCalculusSummary,
@@ -87,15 +90,17 @@ import {
   type OdeIntegrationResult,
 } from "lib/graphing/odeEngine";
 import {
+  DEFAULT_DISCRETE_ATTRACTOR,
+  DEFAULT_DISCRETE_PERIODIC,
   HENON_DEFAULT_PARAMETERS,
-  computeDiscreteLyapunov,
-  findPeriodicOrbits,
   iterateDiscreteOrbit,
   makeDefaultDiscreteMapItem,
+  type DiscreteAttractorPreset2D,
   type DiscreteLyapunovResult,
   type DiscreteOrbitResult,
   type PeriodicOrbitAnalysis,
 } from "lib/graphing/discreteMapEngine";
+import { useDiscreteMapJobs } from "lib/graphing/useDiscreteMapJobs";
 import {
   clampOdeOrder,
   clampPhaseAxes,
@@ -472,6 +477,24 @@ export default function InteractiveSvgPlotApp() {
     paramValues: params.values,
   });
 
+  const discreteJobs = useDiscreteMapJobs();
+
+  const discreteMapCloudsRecord = useMemo(() => {
+    const out: Record<string, Array<{ x: number; y: number }>> = {};
+    for (const [id, res] of discreteJobs.resultsByItem.entries()) {
+      if (res.attractorCloud) out[id] = res.attractorCloud.points;
+    }
+    return out;
+  }, [discreteJobs.resultsByItem]);
+
+  const discreteMapPeriodicRecord = useMemo(() => {
+    const out: Record<string, PeriodicOrbitAnalysis[]> = {};
+    for (const [id, res] of discreteJobs.resultsByItem.entries()) {
+      if (res.periodic) out[id] = res.periodic;
+    }
+    return out;
+  }, [discreteJobs.resultsByItem]);
+
   const sceneState: SvgSceneState = useMemo(
     () => ({
       coordMode,
@@ -487,6 +510,8 @@ export default function InteractiveSvgPlotApp() {
       quiverFields,
       discreteMaps,
       discreteMapAnimations: discreteMapAnimCaps,
+      discreteMapClouds: discreteMapCloudsRecord,
+      discreteMapPeriodic: discreteMapPeriodicRecord,
       higherOrderOdes,
       vectors,
       nonlinearSystems,
@@ -525,6 +550,8 @@ export default function InteractiveSvgPlotApp() {
       quiverFields,
       discreteMaps,
       discreteMapAnimCaps,
+      discreteMapCloudsRecord,
+      discreteMapPeriodicRecord,
       higherOrderOdes,
       vectors,
       nonlinearSystems,
@@ -817,57 +844,148 @@ export default function InteractiveSvgPlotApp() {
     return map;
   }, [coordMode, compiled.discreteMaps, discreteMapAnimCaps]);
 
+  useEffect(() => {
+    const keepIds = new Set(discreteMaps.map((m) => m.id));
+    discreteJobs.clearItemResults(keepIds);
+  }, [discreteMaps, discreteJobs.clearItemResults]);
+
+  useEffect(() => {
+    if (coordMode !== "cartesian") return;
+    if (discreteMaps.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      const b = svgViewportSnapshot.bounds;
+      const roundB = (n: number) => Number(n.toFixed(4));
+      const boundsKey = `${roundB(b.xMin)}_${roundB(b.xMax)}_${roundB(b.yMin)}_${roundB(b.yMax)}`;
+
+      for (const entry of compiled.discreteMaps) {
+        const item = entry.item;
+        if (!item.visible || !entry.xFn || !entry.yFn) continue;
+
+        const usedNames = extractParametersFromExpressions([
+          { expr: item.xExpr, context: "scalar2d" },
+          { expr: item.yExpr, context: "scalar2d" },
+        ]);
+        const mapParams: Record<string, number> = {};
+        for (const name of usedNames) {
+          if (Object.prototype.hasOwnProperty.call(params.values, name)) {
+            mapParams[name] = params.values[name];
+          }
+        }
+        const paramsKey = JSON.stringify(mapParams);
+        const icKey = item.initialConditions
+          .map(
+            (ic) =>
+              `${ic.visible ? 1 : 0}:${ic.x.toFixed(5)},${ic.y.toFixed(5)}`,
+          )
+          .join("|");
+
+        const attr = { ...DEFAULT_DISCRETE_ATTRACTOR, ...item.attractor };
+        const periodicCfg = { ...DEFAULT_DISCRETE_PERIODIC, ...item.periodic };
+
+        if (attr.enabled) {
+          const iterations = Math.min(4500, attr.iterations);
+          const sig = `${item.xExpr}|${item.yExpr}|${paramsKey}|${icKey}|${boundsKey}|${iterations}|${attr.transient}|${item.escapeRadius}|0`;
+          discreteJobs.runJob(
+            {
+              kind: "attractor",
+              itemId: item.id,
+              xExpr: item.xExpr,
+              yExpr: item.yExpr,
+              params: mapParams,
+              initialConditions: item.initialConditions,
+              bounds: b,
+              iterations,
+              transient: attr.transient,
+              escapeRadius: item.escapeRadius,
+              maxPointsCap: 4500,
+              buildHeatmap: false,
+              heatmapWidth: 0,
+              heatmapHeight: 0,
+              rampId: attr.rampId,
+              heatmapOpacity: attr.heatmapOpacity,
+            },
+            sig,
+          );
+        }
+
+        if (periodicCfg.enabled) {
+          const extraSeeds = item.initialConditions.map((c) => ({
+            x: c.x,
+            y: c.y,
+          }));
+          const sig = `${item.xExpr}|${item.yExpr}|${paramsKey}|${boundsKey}|${periodicCfg.maxPeriod}|${item.escapeRadius}|${icKey}`;
+          discreteJobs.runJob(
+            {
+              kind: "periodic",
+              itemId: item.id,
+              xExpr: item.xExpr,
+              yExpr: item.yExpr,
+              params: mapParams,
+              bounds: b,
+              maxPeriod: periodicCfg.maxPeriod,
+              escapeRadius: item.escapeRadius,
+              extraSeeds,
+            },
+            sig,
+          );
+        }
+
+        if (item.showLyapunov) {
+          const seed = item.initialConditions.find((c) => c.visible) ??
+            item.initialConditions[0] ?? { x: 0.1, y: 0.1 };
+          const sampleSteps = Math.max(400, item.iterations);
+          const sig = `${item.xExpr}|${item.yExpr}|${paramsKey}|${seed.x.toFixed(5)},${seed.y.toFixed(5)}|${item.transient}|${sampleSteps}|${item.escapeRadius}`;
+          discreteJobs.runJob(
+            {
+              kind: "lyapunov",
+              itemId: item.id,
+              xExpr: item.xExpr,
+              yExpr: item.yExpr,
+              params: mapParams,
+              x0: seed.x,
+              y0: seed.y,
+              transient: item.transient,
+              sampleSteps,
+              escapeRadius: item.escapeRadius,
+            },
+            sig,
+          );
+        }
+      }
+    }, 120);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    coordMode,
+    discreteMaps,
+    compiled.discreteMaps,
+    params.values,
+    svgViewportSnapshot.bounds,
+    discreteJobs.runJob,
+  ]);
+
   const discreteMapLyapunovs = useMemo(() => {
     const map = new Map<string, DiscreteLyapunovResult>();
     if (coordMode !== "cartesian") return map;
     for (const entry of compiled.discreteMaps) {
-      if (!entry.xFn || !entry.yFn || !entry.item.showLyapunov) continue;
-      const seed = entry.item.initialConditions.find((c) => c.visible) ??
-        entry.item.initialConditions[0] ?? { x: 0.1, y: 0.1 };
-      map.set(
-        entry.item.id,
-        computeDiscreteLyapunov(
-          entry.xFn,
-          entry.yFn,
-          seed.x,
-          seed.y,
-          entry.item.transient,
-          Math.max(400, entry.item.iterations),
-          entry.item.escapeRadius,
-        ),
-      );
+      if (!entry.item.showLyapunov) continue;
+      const res = discreteJobs.resultsByItem.get(entry.item.id)?.lyapunov;
+      if (res) map.set(entry.item.id, res);
     }
     return map;
-  }, [coordMode, compiled.discreteMaps]);
+  }, [coordMode, compiled.discreteMaps, discreteJobs.resultsByItem]);
 
   const discreteMapPeriodic = useMemo(() => {
     const map = new Map<string, PeriodicOrbitAnalysis[]>();
     if (coordMode !== "cartesian") return map;
-    const ctrl = controllerRef.current;
-    const bounds = ctrl
-      ? getWorldBounds(
-          ctrl.getTransform(),
-          ctrl.getViewportSize().width,
-          ctrl.getViewportSize().height,
-        )
-      : { xMin: -8, xMax: 8, yMin: -6, yMax: 6 };
     for (const entry of compiled.discreteMaps) {
-      if (!entry.xFn || !entry.yFn || !entry.item.periodic?.enabled) continue;
-      map.set(
-        entry.item.id,
-        findPeriodicOrbits(
-          entry.xFn,
-          entry.yFn,
-          bounds,
-          entry.item.periodic.maxPeriod,
-          entry.item.escapeRadius,
-          entry.item.initialConditions.map((c) => ({ x: c.x, y: c.y })),
-        ),
-      );
+      if (!entry.item.periodic?.enabled) continue;
+      const res = discreteJobs.resultsByItem.get(entry.item.id)?.periodic;
+      if (res) map.set(entry.item.id, res);
     }
     return map;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [coordMode, compiled.discreteMaps, viewTick]);
+  }, [coordMode, compiled.discreteMaps, discreteJobs.resultsByItem]);
 
   const addInspectionPoint = useCallback(
     (functionId: string, x?: number, y?: number) => {
@@ -1354,6 +1472,77 @@ export default function InteractiveSvgPlotApp() {
       }));
     },
     [discreteMaps],
+  );
+
+  const handleApplyDiscretePreset = useCallback(
+    (itemId: string, preset: DiscreteAttractorPreset2D) => {
+      for (const [k, cfg] of Object.entries(preset.params)) {
+        params.setConfig(k, {
+          value: cfg.value,
+          min: cfg.min,
+          max: cfg.max,
+          step: cfg.step,
+        });
+      }
+      setDiscreteMaps((prev) =>
+        prev.map((item) => {
+          if (item.id !== itemId) return item;
+          const attr = { ...DEFAULT_DISCRETE_ATTRACTOR, ...item.attractor };
+          return {
+            ...item,
+            name: preset.name,
+            xExpr: preset.xExpr,
+            yExpr: preset.yExpr,
+            escapeRadius: preset.escapeRadius,
+            iterations: preset.orbitIterations,
+            transient: 0,
+            attractor: {
+              ...attr,
+              enabled: true,
+              iterations: preset.attractorIterations,
+              transient: preset.attractorTransient,
+              ...(preset.renderMode ? { renderMode: preset.renderMode } : {}),
+            },
+            initialConditions: [
+              {
+                id: `${itemId}-ic-preset-${Date.now()}`,
+                label: "C₁",
+                x: preset.ic.x,
+                y: preset.ic.y,
+                color: "#06b6d4",
+                visible: true,
+              },
+            ],
+          };
+        }),
+      );
+      setDiscreteMapAnimations((prev) => {
+        if (!(itemId in prev)) return prev;
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      });
+      const ctrl = controllerRef.current;
+      if (ctrl) {
+        const b = preset.bounds;
+        const { width, height } = ctrl.getViewportSize();
+        const w = Math.max(120, width);
+        const h = Math.max(120, height);
+        const spanX = Math.max(1e-3, b.xMax - b.xMin);
+        const spanY = Math.max(1e-3, b.yMax - b.yMin);
+        const pad = 1.12;
+        const scale = Math.min(w / (spanX * pad), h / (spanY * pad));
+        const cx = (b.xMin + b.xMax) * 0.5;
+        const cy = (b.yMin + b.yMax) * 0.5;
+        ctrl.setTransform({
+          scaleX: scale,
+          scaleY: scale,
+          offsetX: w * 0.5 - cx * scale,
+          offsetY: h * 0.5 + cy * scale,
+        });
+      }
+    },
+    [params],
   );
 
   // Store latest handlers in ref so the controller always invokes fresh state setters
@@ -2649,6 +2838,7 @@ export default function InteractiveSvgPlotApp() {
               discreteMapOrbits={discreteMapOrbits}
               discreteMapLyapunovs={discreteMapLyapunovs}
               discreteMapPeriodic={discreteMapPeriodic}
+              onApplyDiscretePreset={handleApplyDiscretePreset}
               discreteMapAnimations={discreteMapAnimMap}
               onToggleDiscreteAnimation={handleToggleDiscreteAnimation}
               onStepDiscreteAnimation={handleStepDiscreteAnimation}

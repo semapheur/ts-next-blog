@@ -1,177 +1,268 @@
+import type { RampId } from "./ramp";
+
 export interface Complex {
-  re: number
-  im: number
+  re: number;
+  im: number;
 }
 
-export type ComplexColorSpace = "oklch" | "hsl" | "hsv"
+export type ComplexWorkspaceMode = "domain" | "fractal";
 
-export type ComplexModulusMode = "off" | "continuous" | "bands"
+export type ComplexFractalCategory = "mandelbrot" | "julia" | "rootFinding";
 
-export type ComplexDomainGridMode = "none" | "cartesian" | "polar"
+export type ComplexFractalPlaneRole = "parameter" | "dynamical" | "rootFinding";
+
+export type ComplexFractalMethod = "escapeTime" | "newton" | "nova" | "halley";
+
+export type ComplexFractalInteriorMode = "black" | "slate" | "finalArg";
+
+export type ComplexFractalRootColorMode = "basinHue" | "rampByRoot";
+
+export type ComplexFractalHeightMode =
+  "smoothEscape" | "logEscape" | "convergence" | "basin";
+
+export interface ComplexViewportBounds {
+  xMin: number;
+  xMax: number;
+  yMin: number;
+  yMax: number;
+}
+
+export interface ComplexFractalConfig {
+  presetId: string | null;
+  category: ComplexFractalCategory;
+  planeRole: ComplexFractalPlaneRole;
+  method: ComplexFractalMethod;
+  /** Iteration expression z_{n+1}(z, c, p, z_prev) for escape-time, or target f(z) for Newton/Nova/Halley. */
+  formula: string;
+  /** Optional explicit f'(z) expression for root-finding; falls back to complex central differences when empty. */
+  derivFormula: string;
+  /** Optional explicit f''(z) expression for Halley's method; falls back to complex central differences when empty. */
+  secondDerivFormula: string;
+  /** Fixed constant c (dynamical Julia / Nova) or perturbation when usePixelAsC is false. */
+  c: Complex;
+  /** Complex memory/exponent parameter p (Phoenix z_{n-1} multiplier or Multibrot exponent p.re). */
+  p: Complex;
+  /** Relaxation / step factor a for Newton & Nova methods. */
+  relaxation: Complex;
+  /** Initial state z_0 when planeRole is "parameter" (e.g., 0 for Mandelbrot, 1 for Nova). */
+  z0: Complex;
+  /** When true, pixel coordinate z sets parameter c and iteration starts at z0; when false, z0 = pixel coordinate. */
+  usePixelAsC: boolean;
+  /** Whether z_prev (z_{n-1}) is tracked for two-step recurrences like Phoenix. */
+  usesPrevState: boolean;
+  maxIterations: number;
+  escapeRadius: number;
+  convergenceTolerance: number;
+  colorRamp: RampId;
+  reverseRamp: boolean;
+  colorCycles: number;
+  smoothColoring: boolean;
+  interiorMode: ComplexFractalInteriorMode;
+  rootColorMode: ComplexFractalRootColorMode;
+  convergenceShading: boolean;
+  convergenceStrength: number;
+  heightMode: ComplexFractalHeightMode;
+  recommendedViewport: ComplexViewportBounds;
+}
+
+export interface ComplexFractalPreset {
+  id: string;
+  category: ComplexFractalCategory;
+  name: string;
+  formulaLabel: string;
+  description: string;
+  characteristics: string;
+  config: Omit<
+    ComplexFractalConfig,
+    | "presetId"
+    | "colorRamp"
+    | "reverseRamp"
+    | "colorCycles"
+    | "smoothColoring"
+    | "interiorMode"
+    | "rootColorMode"
+    | "convergenceShading"
+    | "convergenceStrength"
+    | "heightMode"
+  >;
+  suggestedRamp?: RampId;
+}
+
+export interface ComplexFractalShaderPayload {
+  method: ComplexFractalMethod;
+  usePixelAsC: boolean;
+  usesPrevState: boolean;
+  hasExplicitDeriv: boolean;
+  hasExplicitSecondDeriv: boolean;
+  stepWgsl: string;
+  stepGlsl: string;
+  derivWgsl: string;
+  derivGlsl: string;
+  secondDerivWgsl: string;
+  secondDerivGlsl: string;
+  config: ComplexFractalConfig;
+}
+
+export type ComplexColorSpace = "oklch" | "hsl" | "hsv";
+
+export type ComplexModulusMode = "off" | "continuous" | "bands";
+
+export type ComplexDomainGridMode = "none" | "cartesian" | "polar";
 
 export type ComplexTransformedPattern =
-  | "none"
-  | "cartesian"
-  | "polar"
-  | "checkerboard"
+  "none" | "cartesian" | "polar" | "checkerboard";
 
-export type ComplexCheckerStyle = "lightness" | "saturation"
+export type ComplexCheckerStyle = "lightness" | "saturation";
 
-export type ComplexConformalityOverlayMode = "mask" | "scale" | "rotation"
+export type ComplexConformalityOverlayMode = "mask" | "scale" | "rotation";
 
-export type ComplexContourTool =
-  | "select"
-  | "polyline"
-  | "polygon"
-  | "circle"
+export type ComplexContourTool = "select" | "polyline" | "polygon" | "circle";
 
-export type ComplexContourKind = "polyline" | "polygon" | "circle"
+export type ComplexContourKind = "polyline" | "polygon" | "circle";
 
-export type ComplexContourOrientation = "ccw" | "cw"
+export type ComplexContourOrientation = "ccw" | "cw";
 
 export type ComplexFeatureKind =
-  | "zero"
-  | "pole"
-  | "critical"
-  | "singularity"
-  | "branch"
+  "zero" | "pole" | "critical" | "singularity" | "branch";
 
-export type ComplexFeatureConfidence = "verified" | "estimated" | "uncertain"
+export type ComplexFeatureConfidence = "verified" | "estimated" | "uncertain";
 
 export interface ComplexFunctionMeta {
-  usesNonHolomorphic: boolean
-  nonHolomorphicOps: string[]
-  branchSources: string[]
-  hasDivision: boolean
+  usesNonHolomorphic: boolean;
+  nonHolomorphicOps: string[];
+  branchSources: string[];
+  hasDivision: boolean;
 }
 
 export interface ComplexRenderConfig {
-  colorSpace: ComplexColorSpace
-  hueRotationDeg: number
-  invertHue: boolean
-  showHueLegend: boolean
-  oklchLightness: number
-  oklchChroma: number
-  modulusMode: ComplexModulusMode
-  bandFrequency: number
-  modulusContrast: number
-  modulusIntensity: number
-  invertModulus: boolean
-  showModulusContours: boolean
-  modulusContourSpacing: number
-  showArgumentContours: boolean
-  argumentContourDivisions: number
-  domainGrid: ComplexDomainGridMode
-  transformedPattern: ComplexTransformedPattern
-  gridSpacing: number
-  polarRadialLog: boolean
-  polarAngularDivisions: number
-  checkerStyle: ComplexCheckerStyle
-  patternDensity: number
-  patternContrast: number
-  patternOpacity: number
-  derivativeModulation: boolean
-  derivLowThreshold: number
-  derivHighThreshold: number
-  derivStrength: number
-  derivSmoothness: number
-  conformalityEnabled: boolean
-  conformalityMode: ComplexConformalityOverlayMode
-  conformalityThreshold: number
-  conformalityOpacity: number
-  crTolerance: number
+  colorSpace: ComplexColorSpace;
+  hueRotationDeg: number;
+  invertHue: boolean;
+  showHueLegend: boolean;
+  oklchLightness: number;
+  oklchChroma: number;
+  modulusMode: ComplexModulusMode;
+  bandFrequency: number;
+  modulusContrast: number;
+  modulusIntensity: number;
+  invertModulus: boolean;
+  showModulusContours: boolean;
+  modulusContourSpacing: number;
+  showArgumentContours: boolean;
+  argumentContourDivisions: number;
+  domainGrid: ComplexDomainGridMode;
+  transformedPattern: ComplexTransformedPattern;
+  gridSpacing: number;
+  polarRadialLog: boolean;
+  polarAngularDivisions: number;
+  checkerStyle: ComplexCheckerStyle;
+  patternDensity: number;
+  patternContrast: number;
+  patternOpacity: number;
+  derivativeModulation: boolean;
+  derivLowThreshold: number;
+  derivHighThreshold: number;
+  derivStrength: number;
+  derivSmoothness: number;
+  conformalityEnabled: boolean;
+  conformalityMode: ComplexConformalityOverlayMode;
+  conformalityThreshold: number;
+  conformalityOpacity: number;
+  crTolerance: number;
 }
 
 export interface ComplexDomainScenePayload {
-  /** Cache key identifying the compiled complex expression. */
-  exprKey: string
-  wgslExpr: string
-  glslExpr: string
-  config: ComplexRenderConfig
+  /** Cache key identifying the compiled complex expression or fractal shader. */
+  exprKey: string;
+  wgslExpr: string;
+  glslExpr: string;
+  config: ComplexRenderConfig;
   /** 1 if the AST contains explicitly non-holomorphic primitives (conj, re, im, abs, arg). */
-  knownNonHolomorphic: boolean
+  knownNonHolomorphic: boolean;
+  /** Present when Complex workspace is rendering in Fractal mode instead of standard Domain Coloring. */
+  fractal?: ComplexFractalShaderPayload;
 }
 
 export interface ComplexPinPoint {
-  id: string
-  label: string
-  z: Complex
+  id: string;
+  label: string;
+  z: Complex;
 }
 
 export interface ComplexFeature {
-  id: string
-  kind: ComplexFeatureKind
-  z: Complex
-  order: number | null
-  confidence: ComplexFeatureConfidence
-  valueAbs: number
-  windingNumber: number | null
-  note: string
+  id: string;
+  kind: ComplexFeatureKind;
+  z: Complex;
+  order: number | null;
+  confidence: ComplexFeatureConfidence;
+  valueAbs: number;
+  windingNumber: number | null;
+  note: string;
 }
 
 export interface ComplexFeatureConfig {
-  showZeros: boolean
-  showPoles: boolean
-  showCritical: boolean
-  showSingularities: boolean
-  tolerance: number
-  gridResolution: number
-  maxFeatures: number
+  showZeros: boolean;
+  showPoles: boolean;
+  showCritical: boolean;
+  showSingularities: boolean;
+  tolerance: number;
+  gridResolution: number;
+  maxFeatures: number;
 }
 
 export interface ComplexInspectionConfig {
-  precision: number
-  showDerivative: boolean
-  showPolar: boolean
+  precision: number;
+  showDerivative: boolean;
+  showPolar: boolean;
 }
 
 export interface ComplexContourItem {
-  id: string
-  name: string
-  kind: ComplexContourKind
+  id: string;
+  name: string;
+  kind: ComplexContourKind;
   /** Used for polyline and polygon contours (complex data coords). */
-  vertices: Complex[]
+  vertices: Complex[];
   /** Used for circle contours. */
-  center: Complex
-  radius: number
-  orientation: ComplexContourOrientation
-  color: string
-  visible: boolean
+  center: Complex;
+  radius: number;
+  orientation: ComplexContourOrientation;
+  color: string;
+  visible: boolean;
 }
 
 export interface ComplexIntegrationConfig {
-  absTolerance: number
-  relTolerance: number
-  maxDepth: number
-  computeClosedAnalysis: boolean
+  absTolerance: number;
+  relTolerance: number;
+  maxDepth: number;
+  computeClosedAnalysis: boolean;
 }
 
 export interface ComplexContourResult {
-  valid: boolean
-  converged: boolean
-  value: Complex | null
-  errorEstimate: number | null
-  subdivisions: number
-  evaluations: number
-  warnings: string[]
-  nearSingularity: boolean
-  singularityPoint: Complex | null
-  deltaArg: number | null
-  windingNumber: number | null
-  argumentPrincipleNote: string | null
-  residueEstimate: Complex | null
-  residueComparisonError: number | null
-  residueNote: string | null
+  valid: boolean;
+  converged: boolean;
+  value: Complex | null;
+  errorEstimate: number | null;
+  subdivisions: number;
+  evaluations: number;
+  warnings: string[];
+  nearSingularity: boolean;
+  singularityPoint: Complex | null;
+  deltaArg: number | null;
+  windingNumber: number | null;
+  argumentPrincipleNote: string | null;
+  residueEstimate: Complex | null;
+  residueComparisonError: number | null;
+  residueNote: string | null;
 }
 
 export interface ComplexPreset {
-  id: string
-  label: string
-  expression: string
-  description: string
+  id: string;
+  label: string;
+  expression: string;
+  description: string;
 }
 
-export const DEFAULT_COMPLEX_EXPRESSION = "(z^2 - 1) / (z^2 + 1)"
+export const DEFAULT_COMPLEX_EXPRESSION = "(z^2 - 1) / (z^2 + 1)";
 
 export const DEFAULT_COMPLEX_PRESETS: ComplexPreset[] = [
   {
@@ -222,7 +313,7 @@ export const DEFAULT_COMPLEX_PRESETS: ComplexPreset[] = [
     expression: "conj(z) * z",
     description: "Non-holomorphic real-valued field |z|²",
   },
-]
+];
 
 export const DEFAULT_COMPLEX_RENDER_CONFIG: ComplexRenderConfig = {
   colorSpace: "oklch",
@@ -259,7 +350,7 @@ export const DEFAULT_COMPLEX_RENDER_CONFIG: ComplexRenderConfig = {
   conformalityThreshold: 0.08,
   conformalityOpacity: 0.55,
   crTolerance: 0.05,
-}
+};
 
 export const DEFAULT_COMPLEX_FEATURE_CONFIG: ComplexFeatureConfig = {
   showZeros: false,
@@ -269,17 +360,17 @@ export const DEFAULT_COMPLEX_FEATURE_CONFIG: ComplexFeatureConfig = {
   tolerance: 1e-5,
   gridResolution: 22,
   maxFeatures: 24,
-}
+};
 
 export const DEFAULT_COMPLEX_INSPECTION_CONFIG: ComplexInspectionConfig = {
   precision: 4,
   showDerivative: true,
   showPolar: true,
-}
+};
 
 export const DEFAULT_COMPLEX_INTEGRATION_CONFIG: ComplexIntegrationConfig = {
   absTolerance: 1e-5,
   relTolerance: 1e-4,
   maxDepth: 11,
   computeClosedAnalysis: true,
-}
+};

@@ -1,5 +1,5 @@
 import { parse, type MathNode } from "mathjs";
-import type { MathTemplateSpec } from "./mathCatalog";
+import { isGreekLetter, type MathTemplateSpec } from "./mathCatalog";
 
 // ============================================================================
 // Visual Mathematical AST (Immutable Tree)
@@ -120,8 +120,10 @@ export function makeAtom(value: string, kind?: MathAtomNode["kind"]): MathAtomNo
   if (!kind) {
     if (value === ",") inferred = "comma";
     else if (/^[0-9.]$/.test(value)) inferred = "number";
-    else if (/^[+\-*/^!]$/.test(value)) inferred = "operator";
-    else if (value.length > 1 || /^[θφρπτ]$/.test(value)) inferred = "symbol";
+    else if (/^[+\-*/^!\\]$/.test(value)) inferred = "operator";
+    else if (value === "π") inferred = "symbol";
+    else if (isGreekLetter(value)) inferred = "letter";
+    else if (value.length > 1) inferred = "symbol";
     else inferred = "letter";
   }
   return { id: nextMathNodeId("a"), type: "atom", value, kind: inferred };
@@ -1077,10 +1079,64 @@ export function getIdentifierPrefixBeforeCursor(
     }
   }
   if (parts.length === 0) return { prefix: "", length: 0 };
+  // If preceded by a backslash, this is a LaTeX command rather than a math function identifier.
+  if (start > 0) {
+    const prev = seq.children[start - 1];
+    if (prev.type === "atom" && prev.value === "\\") {
+      return { prefix: "", length: 0 };
+    }
+  }
   const prefix = parts.reverse().join("");
-  // Must start with a letter
+  // Must start with an ASCII letter (Greek letters are treated as standalone parameters)
   if (!/^[a-zA-Z]/.test(prefix)) return { prefix: "", length: 0 };
   return { prefix, length: parts.length };
+}
+
+/** Detects a LaTeX-like command immediately before the cursor (e.g. `\alpha`, `\sigma`, `\`). */
+export function getLatexCommandBeforeCursor(
+  root: MathSequence,
+  cursor: MathCursor,
+): { command: string; length: number } | null {
+  const seq = getSequenceAtPath(root, cursor.path);
+  if (!seq || isPlaceholderOnlySequence(seq)) return null;
+  let start = cursor.index;
+  const parts: string[] = [];
+  while (start > 0) {
+    const node = seq.children[start - 1];
+    if (node.type === "atom" && node.value === "\\") {
+      const command = parts.reverse().join("");
+      return { command, length: parts.length + 1 };
+    }
+    if (node.type === "atom" && /^[a-zA-Z]$/.test(node.value)) {
+      parts.push(node.value);
+      start--;
+    } else {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Replaces a LaTeX-like command (`\alpha`, `\beta`, etc.) before the cursor with a Greek character atom. */
+export function replaceLatexCommandAtCursor(
+  root: MathSequence,
+  cursor: MathCursor,
+  commandLength: number,
+  symbol: string,
+): { root: MathSequence; cursor: MathCursor } {
+  const c = clampCursor(root, cursor);
+  const start = Math.max(0, c.index - commandLength);
+  const stripped = updateSequenceAtPath(root, c.path, (seq) => {
+    const next = [...seq.children.slice(0, start), ...seq.children.slice(c.index)];
+    return {
+      ...seq,
+      children: next.length === 0 && c.path.length > 0 ? [makePlaceholder()] : next,
+    };
+  });
+  const atomKind: MathAtomNode["kind"] = symbol === "π" ? "symbol" : "letter";
+  return insertNodesIntoSeq(stripped, { path: c.path, index: start }, [
+    makeAtom(symbol, atomKind),
+  ]);
 }
 
 export function deleteBackwardAtCursor(
@@ -1251,8 +1307,8 @@ export function serializeSequenceToMathJs(seq: MathSequence): string {
 function wrapIfNeededForPow(seq: MathSequence): string {
   const raw = serializeSequenceToMathJs(seq).trim();
   if (!raw) return "";
-  // Single number/identifier/parens/functionCall needs no extra parens
-  if (/^[a-zA-Z0-9_.]+$/.test(raw)) return raw;
+  // Single number/identifier (including Greek letters)/parens/functionCall needs no extra parens
+  if (/^[\p{L}\p{N}_.]+$/u.test(raw)) return raw;
   if (seq.children.length === 1 && (seq.children[0].type === "parens" || seq.children[0].type === "functionCall")) {
     return raw;
   }
@@ -1262,7 +1318,7 @@ function wrapIfNeededForPow(seq: MathSequence): string {
 function wrapIfNeededForFrac(seq: MathSequence): string {
   const raw = serializeSequenceToMathJs(seq).trim();
   if (!raw) return "";
-  if (/^[a-zA-Z0-9_.]+$/.test(raw)) return raw;
+  if (/^[\p{L}\p{N}_.]+$/u.test(raw)) return raw;
   if (seq.children.length === 1 && (seq.children[0].type === "parens" || seq.children[0].type === "functionCall")) {
     return raw;
   }
@@ -1274,11 +1330,7 @@ function serializeNodeToMathJs(node: MathExprNode): string {
     case "placeholder":
       return "";
     case "atom": {
-      if (node.value === "θ") return "theta";
-      if (node.value === "φ") return "phi";
-      if (node.value === "ρ") return "rho";
       if (node.value === "π") return "pi";
-      if (node.value === "τ") return "tau";
       if (node.value === "−") return "-";
       if (node.value === "×") return "*";
       if (node.value === "÷") return "/";
@@ -1294,7 +1346,7 @@ function serializeNodeToMathJs(node: MathExprNode): string {
       const base = wrapIfNeededForPow(node.base);
       const expRaw = serializeSequenceToMathJs(node.exponent).trim();
       const exp = expRaw
-        ? /^[a-zA-Z0-9_.]+$/.test(expRaw)
+        ? /^[\p{L}\p{N}_.]+$/u.test(expRaw)
           ? expRaw
           : `(${expRaw})`
         : "?";

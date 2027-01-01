@@ -1,5 +1,4 @@
-// WGSL (WebGPU) and GLSL ES 3.00 (WebGL2) shader suites for the single-canvas
-// GeoGebra-style GPU graphing engine.
+// WGSL (WebGPU) and GLSL ES 3.00 (WebGL2) shader suites for interactive mathematical graphing canvas
 
 export const WGSL_BG_GRID = /* wgsl */ `
 struct Uniforms {
@@ -14,7 +13,8 @@ struct Uniforms {
   axisColor: vec4f,
   crosshairColor: vec4f,
   borderColor: vec4f,
-  heatmapParams: vec4f, // x = enabled (0/1), y = coordSystem (0 cart, 1 polar), z = angleUnit (0 rad, 1 deg)
+  heatmapParams: vec4f, // x = enabled (0/1), y = coordSystem (0 cart, 1 polar), z = angleUnit (0 rad, 1 deg), w = hasWorldBounds (0/1)
+  heatmapBounds: vec4f, // xMin, xMax, yMin, yMax when heatmapParams.w > 0.5
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -66,8 +66,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   var color = u.bgColor;
 
   if (u.heatmapParams.x > 0.5) {
-    let hm = textureSample(uHeatmap, uSampler, in.uv);
-    color = blendOver(color, hm);
+    if (u.heatmapParams.w > 0.5) {
+      let hu = (wx - u.heatmapBounds.x) / max(1e-6, u.heatmapBounds.y - u.heatmapBounds.x);
+      let hv = (u.heatmapBounds.w - wy) / max(1e-6, u.heatmapBounds.w - u.heatmapBounds.z);
+      if (hu >= 0.0 && hu <= 1.0 && hv >= 0.0 && hv <= 1.0) {
+        let hm = textureSampleLevel(uHeatmap, uSampler, vec2f(hu, hv), 0.0);
+        color = blendOver(color, hm);
+      }
+    } else {
+      let hm = textureSampleLevel(uHeatmap, uSampler, in.uv, 0.0);
+      color = blendOver(color, hm);
+    }
   }
 
   if (u.heatmapParams.y > 0.5) {
@@ -185,7 +194,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 
   return color;
 }
-`
+`;
 
 export const WGSL_FILL = /* wgsl */ `
 struct ScreenUniforms {
@@ -232,7 +241,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   }
   return vec4f(in.color.rgb, alpha);
 }
-`
+`;
 
 export const WGSL_STROKE = /* wgsl */ `
 struct ScreenUniforms {
@@ -304,7 +313,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   }
   return vec4f(in.color.rgb, alpha);
 }
-`
+`;
 
 export const WGSL_MARKER = /* wgsl */ `
 struct ScreenUniforms {
@@ -404,7 +413,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   let a = mix(in.stroke.a, in.fill.a, fillMask) * outerMask;
   return vec4f(rgb, a);
 }
-`
+`;
 
 export const WGSL_BOX = /* wgsl */ `
 struct ScreenUniforms {
@@ -444,7 +453,7 @@ fn vs_main(in: VsIn, @builtin(vertex_index) vIdx: u32) -> VsOut {
 fn fs_main(in: VsOut) -> @location(0) vec4f {
   return in.color;
 }
-`
+`;
 
 export const WGSL_TEXT = /* wgsl */ `
 struct ScreenUniforms {
@@ -490,7 +499,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   let mask = textureSample(uAtlas, uSampler, in.uv).a;
   return vec4f(in.color.rgb, in.color.a * mask);
 }
-`
+`;
 
 // ============================================================================
 // GLSL ES 3.00 (WebGL2 fallback) Shaders
@@ -503,7 +512,7 @@ void main() {
   gl_Position = vec4(a_position, 0.0, 1.0);
   v_uv = vec2((a_position.x + 1.0) * 0.5, (1.0 - a_position.y) * 0.5);
 }
-`
+`;
 
 export const GLSL_BG_FS = `#version 300 es
 precision highp float;
@@ -521,7 +530,8 @@ uniform vec4 u_majorColor;
 uniform vec4 u_axisColor;
 uniform vec4 u_crosshairColor;
 uniform vec4 u_borderColor;
-uniform vec4 u_heatmapParams; // x = hasHeatmap, y = coordSystem (0 cart, 1 polar), z = angleUnit (0 rad, 1 deg)
+uniform vec4 u_heatmapParams; // x = hasHeatmap, y = coordSystem (0 cart, 1 polar), z = angleUnit (0 rad, 1 deg), w = hasWorldBounds (0/1)
+uniform vec4 u_heatmapBounds; // xMin, xMax, yMin, yMax when u_heatmapParams.w > 0.5
 uniform sampler2D u_heatmap;
 
 float gridLine(float worldCoord, float spacing, float pxPerUnit, float halfWidthPx) {
@@ -549,8 +559,17 @@ void main() {
   vec4 color = u_bgColor;
 
   if (u_heatmapParams.x > 0.5) {
-    vec4 hm = texture(u_heatmap, v_uv);
-    color = blendOver(color, hm);
+    if (u_heatmapParams.w > 0.5) {
+      float hu = (wx - u_heatmapBounds.x) / max(1e-6, u_heatmapBounds.y - u_heatmapBounds.x);
+      float hv = (u_heatmapBounds.w - wy) / max(1e-6, u_heatmapBounds.w - u_heatmapBounds.z);
+      if (hu >= 0.0 && hu <= 1.0 && hv >= 0.0 && hv <= 1.0) {
+        vec4 hm = textureLod(u_heatmap, vec2(hu, hv), 0.0);
+        color = blendOver(color, hm);
+      }
+    } else {
+      vec4 hm = textureLod(u_heatmap, v_uv, 0.0);
+      color = blendOver(color, hm);
+    }
   }
 
   if (u_heatmapParams.y > 0.5) {
@@ -664,7 +683,7 @@ void main() {
 
   fragColor = color;
 }
-`
+`;
 
 export const GLSL_FILL_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -684,7 +703,7 @@ void main() {
   v_sign = a_sign;
   v_color = a_color;
 }
-`
+`;
 
 export const GLSL_FILL_FS = `#version 300 es
 precision highp float;
@@ -702,7 +721,7 @@ void main() {
   }
   fragColor = vec4(v_color.rgb, alpha);
 }
-`
+`;
 
 export const GLSL_STROKE_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -739,7 +758,7 @@ void main() {
   v_dashPeriod = a_dashPeriod;
   v_color = a_color;
 }
-`
+`;
 
 export const GLSL_STROKE_FS = `#version 300 es
 precision highp float;
@@ -762,7 +781,7 @@ void main() {
   }
   fragColor = vec4(v_color.rgb, alpha);
 }
-`
+`;
 
 export const GLSL_MARKER_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -795,7 +814,7 @@ void main() {
   v_stroke = a_stroke;
   v_shape = a_shape;
 }
-`
+`;
 
 export const GLSL_MARKER_FS = `#version 300 es
 precision highp float;
@@ -849,7 +868,7 @@ void main() {
   float a = mix(v_stroke.a, v_fill.a, fillMask) * outerMask;
   fragColor = vec4(rgb, a);
 }
-`
+`;
 
 export const GLSL_BOX_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -866,7 +885,7 @@ void main() {
   gl_Position = vec4(ndc, 0.0, 1.0);
   v_color = a_color;
 }
-`
+`;
 
 export const GLSL_BOX_FS = `#version 300 es
 precision highp float;
@@ -875,7 +894,7 @@ out vec4 fragColor;
 void main() {
   fragColor = v_color;
 }
-`
+`;
 
 export const GLSL_TEXT_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -895,7 +914,7 @@ void main() {
   v_uv = mix(a_uvRect.xy, a_uvRect.zw, a_corner);
   v_color = a_color;
 }
-`
+`;
 
 export const GLSL_TEXT_FS = `#version 300 es
 precision highp float;
@@ -907,4 +926,4 @@ void main() {
   float mask = texture(u_atlas, v_uv).a;
   fragColor = vec4(v_color.rgb, v_color.a * mask);
 }
-`
+`;

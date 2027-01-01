@@ -92,15 +92,50 @@ import {
   renderSurfaceDiffPointOverlay,
   renderSurfaceLineIntegralOverlay,
   renderVectorFieldDiffPointsOverlay,
+  renderVectorFieldDynamicalSystemOverlay,
   renderVectorFieldLineIntegralOverlay,
   resolveSelectedHandleWorldPos,
   type CalculusOverlayCollectors,
 } from "lib/graphing/plot3dCalculusGeometry";
 import {
+  computeOde3DFlowArrows,
+  extractNullsurfaceMesh3D,
+  findEquilibria3D,
+  integrateDynamicSystem3D,
+  makeDefaultVectorFieldDynamicalSystem3D,
+  type EquilibriumAnalysis3D,
+  type Ode3DFlowArrow,
+  type Ode3DIntegrationResult,
+} from "lib/graphing/plot3dOdeEngine";
+import {
+  VectorFieldDynamicalSystemSection3D,
+  type Dynamics3DTrayView,
+} from "lib/components/plot/Plot3DDynamicalSystemControls";
+import { Plot3DDynamicsTray } from "lib/components/plot/Plot3DDynamicsTray";
+import {
+  buildPoincareBasis,
+  computeInvariantManifolds3D,
+  computeLocalStretchingRates,
+  extractPoincareCrossingsFromPoints,
+  makeDefaultBifurcation3D,
+  makeDefaultManifolds3D,
+  makeDefaultPoincare3D,
+  type InvariantManifolds3DResult,
+  type PoincareCrossing3D,
+  type StrangeAttractorPreset3D,
+} from "lib/graphing/plot3dDynamicsEngine";
+import {
+  usePlot3dDynamicsJobs,
+  type Dynamics3DItemResults,
+} from "lib/graphing/usePlot3dDynamicsJobs";
+import type { Dynamics3DWorkerJob } from "lib/graphing/plot3dDynamicsWorkerProtocol";
+import {
   buildGizmoMesh3D,
+  buildPointPlaneCrosshairs3D,
   computeGizmoScale,
   dragRayOnPlane,
   evaluateSurfaceTangents3D,
+  isPointerInGizmoArea,
   pickGizmoHandle,
   projectPointOntoCurve3D,
   projectPointOntoParametricSurface3D,
@@ -118,6 +153,7 @@ import {
 import {
   buildAxesAndGrid3D,
   buildComplex3DSurfaceGeometry,
+  buildComplexFractal3DSurfaceGeometry,
   buildExplicitSurfaceGeometry,
   buildParametricCurveGeometry,
   buildParametricSurfaceGeometry,
@@ -231,6 +267,17 @@ import {
   type CompiledComplexExpression,
 } from "lib/graphing/complexEngine";
 import {
+  buildFractalScenePayload,
+  compileComplexFractal,
+  DEFAULT_COMPLEX_FRACTAL_CONFIG,
+  evaluateFractal3DHeight,
+  evaluateFractalPoint,
+  FRACTAL_RESERVED_SYMBOLS,
+  getFractalPresetById,
+  makeFractalConfigFromPreset,
+  type CompiledComplexFractal,
+} from "lib/graphing/complexFractals";
+import {
   DEFAULT_COMPLEX_EXPRESSION,
   DEFAULT_COMPLEX_FEATURE_CONFIG,
   DEFAULT_COMPLEX_INSPECTION_CONFIG,
@@ -242,10 +289,13 @@ import {
   type ComplexContourTool,
   type ComplexFeature,
   type ComplexFeatureConfig,
+  type ComplexFractalConfig,
   type ComplexInspectionConfig,
   type ComplexIntegrationConfig,
   type ComplexPinPoint,
   type ComplexRenderConfig,
+  type ComplexViewportBounds,
+  type ComplexWorkspaceMode,
 } from "lib/graphing/complexTypes";
 import {
   compileScalarFieldToGpu,
@@ -366,19 +416,19 @@ import {
   DISCRETE_STABILITY_COLORS,
   DISCRETE_STABILITY_SHAPES,
   HENON_DEFAULT_PARAMETERS,
-  buildAttractorDensityHeatmap,
-  buildBasinTexture,
-  computeDiscreteLyapunov,
-  findPeriodicOrbits,
   formatDiscreteMultiplierReadout,
   iterateDiscreteOrbit,
   makeDefaultDiscreteMapItem,
-  sampleDiscreteAttractor,
   type BasinLegendEntry,
+  type DiscreteAttractorPreset2D,
   type DiscreteLyapunovResult,
   type DiscreteOrbitResult,
   type PeriodicOrbitAnalysis,
 } from "lib/graphing/discreteMapEngine";
+import {
+  useDiscreteMapJobs,
+  type DiscreteMapJobStatus,
+} from "lib/graphing/useDiscreteMapJobs";
 import {
   clampOdeOrder,
   clampPhaseAxes,
@@ -969,7 +1019,8 @@ function isInspectionPointHandle3D(handle: SelectedHandle3D): boolean {
   return (
     handle.kind === "surfaceDiffPoint" ||
     handle.kind === "paramSurfaceDiffPoint" ||
-    handle.kind === "vectorFieldDiffPoint"
+    handle.kind === "vectorFieldDiffPoint" ||
+    handle.kind === "vectorFieldOdeIC"
   );
 }
 
@@ -980,9 +1031,16 @@ function handlesEqual3D(
   if (a === b) return true;
   if (!a || !b || a.kind !== b.kind || a.itemId !== b.itemId) return false;
   if ("pointId" in a && "pointId" in b) return a.pointId === b.pointId;
+  if ("icId" in a && "icId" in b) return a.icId === b.icId;
   if ("index" in a && "index" in b) return a.index === b.index;
   if ("bound" in a && "bound" in b) return a.bound === b.bound;
   if ("corner" in a && "corner" in b) return a.corner === b.corner;
+  if (
+    a.kind === "vectorFieldPoincareCenter" ||
+    a.kind === "vectorFieldPoincareNormal"
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -1027,26 +1085,32 @@ function formatHandleDragReadout(
 ): string {
   const base = `(${world.x.toFixed(3)}, ${world.y.toFixed(3)}, ${world.z.toFixed(3)})`;
   const kindLabel =
-    handle.kind === "surfaceDiffPoint" ||
-    handle.kind === "paramSurfaceDiffPoint" ||
-    handle.kind === "curveDiffPoint" ||
-    handle.kind === "vectorFieldDiffPoint"
-      ? "Point"
-      : handle.kind === "surfaceLineVertex" ||
-          handle.kind === "vectorFieldLineVertex"
-        ? `V${handle.index + 1}`
-        : handle.kind === "surfaceDoublePolyVertex" ||
-            handle.kind === "surfaceScalarPolyVertex"
-          ? `P${handle.index + 1}`
-          : handle.kind === "surfaceLineBound" ||
-              handle.kind === "curveIntegralBound" ||
-              handle.kind === "vectorFieldLineBound"
-            ? handle.bound === "a"
-              ? "Bound a"
-              : "Bound b"
-            : handle.corner === "min"
-              ? "Min corner"
-              : "Max corner";
+    handle.kind === "vectorFieldOdeIC"
+      ? "IC"
+      : handle.kind === "vectorFieldPoincareCenter"
+        ? "Poincaré center"
+        : handle.kind === "vectorFieldPoincareNormal"
+          ? "Poincaré normal"
+          : handle.kind === "surfaceDiffPoint" ||
+              handle.kind === "paramSurfaceDiffPoint" ||
+              handle.kind === "curveDiffPoint" ||
+              handle.kind === "vectorFieldDiffPoint"
+            ? "Point"
+            : handle.kind === "surfaceLineVertex" ||
+                handle.kind === "vectorFieldLineVertex"
+              ? `V${handle.index + 1}`
+              : handle.kind === "surfaceDoublePolyVertex" ||
+                  handle.kind === "surfaceScalarPolyVertex"
+                ? `P${handle.index + 1}`
+                : handle.kind === "surfaceLineBound" ||
+                    handle.kind === "curveIntegralBound" ||
+                    handle.kind === "vectorFieldLineBound"
+                  ? handle.bound === "a"
+                    ? "Bound a"
+                    : "Bound b"
+                  : handle.corner === "min"
+                    ? "Min corner"
+                    : "Max corner";
   return extra ? `${kindLabel} · ${base} · ${extra}` : `${kindLabel} · ${base}`;
 }
 
@@ -1141,6 +1205,34 @@ interface Plot3dSidebarProps {
   calcResults: PerItemCalculusResults3D;
   selectedHandle: SelectedHandle3D | null;
   onSelectHandle: (h: SelectedHandle3D | null) => void;
+  ode3dTrajectories: Map<
+    string,
+    { result: Ode3DIntegrationResult; arrows: Ode3DFlowArrow[] }
+  >;
+  ode3dEquilibria: Map<string, EquilibriumAnalysis3D[]>;
+  ode3dPoincareCrossings: Map<string, PoincareCrossing3D[]>;
+  dynamics3dResults: Map<string, Dynamics3DItemResults>;
+  dynamics3dGpuAvailable: boolean;
+  paramValues: Record<string, number>;
+  onRunDynamics3dJob: (
+    job: Dynamics3DWorkerJob,
+    backend: "auto" | "worker" | "gpu",
+  ) => void;
+  onCancelDynamics3dJob: (
+    itemId: string,
+    kind: Dynamics3DWorkerJob["kind"],
+  ) => void;
+  onOpenDynamics3dTray: (
+    itemId: string,
+    view: Dynamics3DTrayView,
+    sliceKind?: "basin" | "ftle",
+  ) => void;
+  onApplyDynamics3dPreset: (
+    itemId: string,
+    preset: StrangeAttractorPreset3D,
+  ) => void;
+  selectedEquilibrium: { itemId: string; eqIndex: number } | null;
+  onSelectEquilibrium: (t: { itemId: string; eqIndex: number } | null) => void;
   hoveredCriticalPoint: { itemId: string; cpId: string } | null;
   onHoverCriticalPoint: (cp: { itemId: string; cpId: string } | null) => void;
   pins: PinnedPoint3D[];
@@ -1455,6 +1547,18 @@ function Plot3dSidebar({
   calcResults,
   selectedHandle,
   onSelectHandle,
+  ode3dTrajectories,
+  ode3dEquilibria,
+  ode3dPoincareCrossings,
+  dynamics3dResults,
+  dynamics3dGpuAvailable,
+  paramValues,
+  onRunDynamics3dJob,
+  onCancelDynamics3dJob,
+  onOpenDynamics3dTray,
+  onApplyDynamics3dPreset,
+  selectedEquilibrium,
+  onSelectEquilibrium,
   hoveredCriticalPoint,
   onHoverCriticalPoint,
   pins,
@@ -2530,6 +2634,27 @@ function Plot3dSidebar({
                     onSelectHandle={onSelectHandle}
                     onUpdateItem={onUpdateItem}
                   />
+                  <VectorFieldDynamicalSystemSection3D
+                    item={item}
+                    activeBounds={activeBounds}
+                    trajectories={ode3dTrajectories}
+                    equilibria={ode3dEquilibria.get(item.id) ?? []}
+                    poincareCrossings={
+                      ode3dPoincareCrossings.get(item.id) ?? []
+                    }
+                    analysisResults={dynamics3dResults.get(item.id)}
+                    paramValues={paramValues}
+                    gpuAvailable={dynamics3dGpuAvailable}
+                    selectedHandle={selectedHandle}
+                    selectedEquilibrium={selectedEquilibrium}
+                    onSelectHandle={onSelectHandle}
+                    onSelectEquilibrium={onSelectEquilibrium}
+                    onUpdateItem={onUpdateItem}
+                    onRunJob={onRunDynamics3dJob}
+                    onCancelJob={onCancelDynamics3dJob}
+                    onOpenTray={onOpenDynamics3dTray}
+                    onApplyPreset={onApplyDynamics3dPreset}
+                  />
                 </div>
               )}
             </div>
@@ -2602,6 +2727,9 @@ const ComplexHoverHud = memo(function ComplexHoverHud({
   showDerivative,
   angleUnit,
   subscribePointer,
+  complexMode = "domain",
+  fractalConfig,
+  compiledFractal,
 }: {
   transform: ViewTransform;
   evaluator: ((z: Complex) => Complex) | null;
@@ -2612,6 +2740,9 @@ const ComplexHoverHud = memo(function ComplexHoverHud({
   subscribePointer: (
     cb: (pos: { x: number; y: number } | null) => void,
   ) => () => void;
+  complexMode?: ComplexWorkspaceMode;
+  fractalConfig?: ComplexFractalConfig;
+  compiledFractal?: CompiledComplexFractal | null;
 }) {
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(
     null,
@@ -2622,13 +2753,97 @@ const ComplexHoverHud = memo(function ComplexHoverHud({
     if (!hoverPos) return null;
     const wPos = screenToWorld(hoverPos.x, hoverPos.y, transform);
     const z: Complex = { re: wPos.x, im: wPos.y };
+    if (complexMode === "fractal" && fractalConfig && compiledFractal) {
+      return {
+        kind: "fractal" as const,
+        z,
+        fractalRes: evaluateFractalPoint(compiledFractal, fractalConfig, z),
+      };
+    }
     const fz = evaluator ? evaluator(z) : null;
     const dfz =
       evaluator && showDerivative ? evalComplexDerivative(evaluator, z) : null;
-    return { z, fz, dfz };
-  }, [hoverPos, transform, evaluator, showDerivative]);
+    return { kind: "domain" as const, z, fz, dfz };
+  }, [
+    hoverPos,
+    transform,
+    evaluator,
+    showDerivative,
+    complexMode,
+    fractalConfig,
+    compiledFractal,
+  ]);
 
   if (!readout) return null;
+
+  if (readout.kind === "fractal" && fractalConfig) {
+    const res = readout.fractalRes;
+    const isEscape = fractalConfig.method === "escapeTime";
+    const statusLabel = isEscape
+      ? res.escaped
+        ? "Escaped"
+        : "Bounded (interior)"
+      : res.converged
+        ? "Converged"
+        : res.status === "diverged"
+          ? "Diverged"
+          : "Unconverged";
+    return (
+      <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
+        <div>
+          <span className="text-text/60">
+            {fractalConfig.usePixelAsC ? "c = " : "z₀ = "}
+          </span>
+          {formatComplexRect(readout.z, precision)}
+          <span className="text-text/50 ml-2">
+            |z|=
+            {formatRealFixed(cAbs(readout.z), precision)}
+          </span>
+        </div>
+        <div>
+          <span
+            className={
+              isEscape
+                ? res.escaped
+                  ? "text-text"
+                  : "text-text/75"
+                : res.converged
+                  ? "text-emerald-700 dark:text-emerald-300"
+                  : "text-amber-700 dark:text-amber-300"
+            }
+          >
+            {statusLabel}
+          </span>
+          <span className="text-text/60 ml-2">
+            N={res.iterations}
+            {(isEscape && res.escaped && fractalConfig.smoothColoring) ||
+            (!isEscape && res.converged)
+              ? ` (${res.smoothIter.toFixed(2)})`
+              : ""}
+          </span>
+        </div>
+        <div>
+          <span className="text-text/60">
+            {!isEscape && res.converged ? "z* = " : "zₙ = "}
+          </span>
+          {cIsFinite(res.finalZ) ? (
+            <>
+              {formatComplexRect(res.finalZ, precision)}
+              {showPolar && (
+                <span className="text-text/65 ml-2">
+                  ({formatComplexPolar(res.finalZ, angleUnit, precision)})
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="text-amber-700 dark:text-amber-300">
+              non-finite
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
@@ -2749,6 +2964,56 @@ export default function Gpu2dPlotApp() {
     | { kind: "panXY" }
     | { kind: "scaleAxis"; axis: Axis3D }
   >(null);
+  const [isInteracting3d, setIsInteracting3d] = useState(false);
+  const isInteracting3dRef = useRef(false);
+  const isFractal3dRef = useRef(false);
+  const wheel3dIdleTimerRef = useRef<number | null>(null);
+  const beginInteraction3d = useCallback(() => {
+    if (!isFractal3dRef.current) return;
+    if (wheel3dIdleTimerRef.current !== null) {
+      window.clearTimeout(wheel3dIdleTimerRef.current);
+      wheel3dIdleTimerRef.current = null;
+    }
+    if (!isInteracting3dRef.current) {
+      isInteracting3dRef.current = true;
+      setIsInteracting3d(true);
+    }
+  }, []);
+  const endInteraction3d = useCallback(() => {
+    if (wheel3dIdleTimerRef.current !== null) {
+      window.clearTimeout(wheel3dIdleTimerRef.current);
+      wheel3dIdleTimerRef.current = null;
+    }
+    if (isInteracting3dRef.current) {
+      isInteracting3dRef.current = false;
+      setIsInteracting3d(false);
+    }
+  }, []);
+  const pulseWheelInteraction3d = useCallback(() => {
+    if (!isFractal3dRef.current) return;
+    if (!isInteracting3dRef.current) {
+      isInteracting3dRef.current = true;
+      setIsInteracting3d(true);
+    }
+    if (wheel3dIdleTimerRef.current !== null) {
+      window.clearTimeout(wheel3dIdleTimerRef.current);
+    }
+    wheel3dIdleTimerRef.current = window.setTimeout(() => {
+      wheel3dIdleTimerRef.current = null;
+      if (!drag3dRef.current && isInteracting3dRef.current) {
+        isInteracting3dRef.current = false;
+        setIsInteracting3d(false);
+      }
+    }, 140);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (wheel3dIdleTimerRef.current !== null) {
+        window.clearTimeout(wheel3dIdleTimerRef.current);
+        wheel3dIdleTimerRef.current = null;
+      }
+    };
+  }, []);
   const [coordSystem3d, setCoordSystem3d] =
     useState<CoordSystem3D>("cartesian");
   const [axisLayout3d, setAxisLayout3d] = useState<AxisLayout3D>("cross");
@@ -2770,6 +3035,22 @@ export default function Gpu2dPlotApp() {
   const [hoverHit3d, setHoverHit3d] = useState<PickHit3D | null>(null);
   const [selectedHandle3d, setSelectedHandle3d] =
     useState<SelectedHandle3D | null>(null);
+  const [selectedEquilibrium3d, setSelectedEquilibrium3d] = useState<{
+    itemId: string;
+    eqIndex: number;
+  } | null>(null);
+  const dynamics3dJobs = usePlot3dDynamicsJobs();
+  const [dynamics3dTrayOpen, setDynamics3dTrayOpen] = useState(false);
+  const [dynamics3dTrayItemId, setDynamics3dTrayItemId] = useState<
+    string | null
+  >(null);
+  const [dynamics3dTrayView, setDynamics3dTrayView] =
+    useState<Dynamics3DTrayView>("poincare");
+  const [dynamics3dTraySliceKind, setDynamics3dTraySliceKind] = useState<
+    "basin" | "ftle"
+  >("basin");
+  const [highlightedPoincareWorld3d, setHighlightedPoincareWorld3d] =
+    useState<Vec3 | null>(null);
   const [hoveredHandle3d, setHoveredHandle3d] =
     useState<SelectedHandle3D | null>(null);
   const [hoveredCriticalPoint3d, setHoveredCriticalPoint3d] = useState<{
@@ -2965,6 +3246,20 @@ export default function Gpu2dPlotApp() {
   const [contourResults, setContourResults] = useState<
     Map<string, ComplexContourResult>
   >(EMPTY_CONTOUR_RESULTS);
+  const [complexMode, setComplexMode] =
+    useState<ComplexWorkspaceMode>("domain");
+  isFractal3dRef.current =
+    workspaceTab === "complex" &&
+    complexDim === "3d" &&
+    complexMode === "fractal";
+  useEffect(() => {
+    if (isFractal3dRef.current) return;
+    endInteraction3d();
+  }, [workspaceTab, complexDim, complexMode, endInteraction3d]);
+  const [complexFractalConfig, setComplexFractalConfig] =
+    useState<ComplexFractalConfig>(DEFAULT_COMPLEX_FRACTAL_CONFIG);
+  const fractalValidRef = useRef<CompiledComplexFractal | null>(null);
+  const fractalFramedOnceRef = useRef(false);
   const complexValidRef = useRef<CompiledComplexExpression | null>(null);
   const complexAnalysisGenRef = useRef(0);
   const complexContourGenRef = useRef(0);
@@ -3659,52 +3954,211 @@ export default function Gpu2dPlotApp() {
     return map;
   }, [coordSystem, discreteMapItems, compiled.quiverMap, discreteMapAnimCaps]);
 
+  const discreteJobs = useDiscreteMapJobs();
+
+  useEffect(() => {
+    const keepIds = new Set(discreteMapItems.map((m) => m.id));
+    discreteJobs.clearItemResults(keepIds);
+  }, [discreteMapItems, discreteJobs.clearItemResults]);
+
+  useEffect(() => {
+    if (coordSystem !== "cartesian") return;
+    if (isDragging2d) return;
+    if (discreteMapItems.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      const roundB = (n: number) => Number(n.toFixed(4));
+      const boundsKey = `${roundB(odeViewBounds.xMin)}_${roundB(odeViewBounds.xMax)}_${roundB(odeViewBounds.yMin)}_${roundB(odeViewBounds.yMax)}`;
+      const { width, height } = canvasSize;
+
+      for (const item of discreteMapItems) {
+        if (!item.visible) continue;
+        const c = compiled.quiverMap.get(item.id);
+        if (!c?.pEval || !c?.qEval || c.error) continue;
+
+        const usedNames = extractParametersFromExpressions([
+          { expr: item.xExpr, context: "scalar2d" },
+          { expr: item.yExpr, context: "scalar2d" },
+        ]);
+        const mapParams: Record<string, number> = {};
+        for (const name of usedNames) {
+          if (Object.prototype.hasOwnProperty.call(params.values, name)) {
+            mapParams[name] = params.values[name];
+          }
+        }
+        const paramsKey = JSON.stringify(mapParams);
+        const icKey = item.initialConditions
+          .map(
+            (ic) =>
+              `${ic.visible ? 1 : 0}:${ic.x.toFixed(5)},${ic.y.toFixed(5)}`,
+          )
+          .join("|");
+
+        const attr = { ...DEFAULT_DISCRETE_ATTRACTOR, ...item.attractor };
+        const periodicCfg = { ...DEFAULT_DISCRETE_PERIODIC, ...item.periodic };
+        const basinCfg = { ...DEFAULT_DISCRETE_BASINS, ...item.basins };
+        const existing = discreteJobs.resultsByItem.get(item.id);
+
+        if (periodicCfg.enabled) {
+          const extraSeeds = item.initialConditions.map((ic) => ({
+            x: ic.x,
+            y: ic.y,
+          }));
+          const sig = `${item.xExpr}|${item.yExpr}|${paramsKey}|${boundsKey}|${periodicCfg.maxPeriod}|${item.escapeRadius}|${icKey}`;
+          discreteJobs.runJob(
+            {
+              kind: "periodic",
+              itemId: item.id,
+              xExpr: item.xExpr,
+              yExpr: item.yExpr,
+              params: mapParams,
+              bounds: odeViewBounds,
+              maxPeriod: periodicCfg.maxPeriod,
+              escapeRadius: item.escapeRadius,
+              extraSeeds,
+            },
+            sig,
+          );
+        }
+
+        if (item.showLyapunov) {
+          const seed = item.initialConditions.find((ic) => ic.visible) ??
+            item.initialConditions[0] ?? { x: 0.1, y: 0.1 };
+          const sampleSteps = Math.max(400, item.iterations);
+          const sig = `${item.xExpr}|${item.yExpr}|${paramsKey}|${seed.x.toFixed(5)},${seed.y.toFixed(5)}|${item.transient}|${sampleSteps}|${item.escapeRadius}`;
+          discreteJobs.runJob(
+            {
+              kind: "lyapunov",
+              itemId: item.id,
+              xExpr: item.xExpr,
+              yExpr: item.yExpr,
+              params: mapParams,
+              x0: seed.x,
+              y0: seed.y,
+              transient: item.transient,
+              sampleSteps,
+              escapeRadius: item.escapeRadius,
+            },
+            sig,
+          );
+        }
+
+        if (attr.enabled || basinCfg.enabled) {
+          const iterations = attr.enabled ? attr.iterations : 1200;
+          const transient = attr.enabled ? attr.transient : item.transient;
+          const buildHeatmap = attr.enabled && attr.renderMode === "density";
+          const heatmapWidth = 160;
+          const heatmapHeight = 120;
+          const sig = `${item.xExpr}|${item.yExpr}|${paramsKey}|${icKey}|${boundsKey}|${iterations}|${transient}|${item.escapeRadius}|${buildHeatmap ? 1 : 0}|${attr.rampId}|${attr.heatmapOpacity}`;
+          discreteJobs.runJob(
+            {
+              kind: "attractor",
+              itemId: item.id,
+              xExpr: item.xExpr,
+              yExpr: item.yExpr,
+              params: mapParams,
+              initialConditions: item.initialConditions,
+              bounds: odeViewBounds,
+              iterations,
+              transient,
+              escapeRadius: item.escapeRadius,
+              maxPointsCap: 12000,
+              buildHeatmap,
+              heatmapWidth,
+              heatmapHeight,
+              rampId: attr.rampId,
+              heatmapOpacity: attr.heatmapOpacity,
+            },
+            sig,
+          );
+        }
+
+        if (basinCfg.enabled) {
+          const resWidth = basinCfg.resolution;
+          const resHeight = Math.max(
+            32,
+            Math.round((resWidth * Math.max(1, height)) / Math.max(1, width)),
+          );
+          const periodicOrbits = existing?.periodic ?? [];
+          const refPts = existing?.attractorCloud?.points ?? [];
+          const periodicKey = periodicOrbits
+            .map(
+              (p) =>
+                `${p.id}:${p.points[0]?.x.toFixed(3)},${p.points[0]?.y.toFixed(3)}`,
+            )
+            .join("|");
+          const refKey =
+            refPts.length > 0
+              ? `${refPts.length}:${refPts[0].x.toFixed(3)},${refPts[0].y.toFixed(3)}:${refPts[refPts.length - 1].x.toFixed(3)},${refPts[refPts.length - 1].y.toFixed(3)}`
+              : "0";
+          const sig = `${item.xExpr}|${item.yExpr}|${paramsKey}|${boundsKey}|${resWidth}x${resHeight}|${basinCfg.maxIterations}|${basinCfg.opacity}|${item.escapeRadius}|${periodicKey}|${refKey}`;
+          discreteJobs.runJob(
+            {
+              kind: "basins",
+              itemId: item.id,
+              xExpr: item.xExpr,
+              yExpr: item.yExpr,
+              params: mapParams,
+              bounds: odeViewBounds,
+              width: resWidth,
+              height: resHeight,
+              periodicOrbits,
+              escapeRadius: item.escapeRadius,
+              maxIterations: basinCfg.maxIterations,
+              opacity: basinCfg.opacity,
+              attractorReferencePoints: refPts,
+              progressive: true,
+            },
+            sig,
+          );
+        }
+      }
+    }, 120);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    coordSystem,
+    isDragging2d,
+    discreteMapItems,
+    compiled.quiverMap,
+    params.values,
+    odeViewBounds,
+    canvasSize.width,
+    canvasSize.height,
+    discreteJobs.runJob,
+    discreteJobs.resultsByItem,
+  ]);
+
   const discreteMapLyapunovs = useMemo(() => {
     const map = new Map<string, DiscreteLyapunovResult>();
     if (coordSystem !== "cartesian") return map;
     for (const item of discreteMapItems) {
       if (!item.showLyapunov) continue;
-      const c = compiled.quiverMap.get(item.id);
-      if (!c?.pEval || !c?.qEval) continue;
-      const seed = item.initialConditions.find((ic) => ic.visible) ??
-        item.initialConditions[0] ?? { x: 0.1, y: 0.1 };
-      map.set(
-        item.id,
-        computeDiscreteLyapunov(
-          c.pEval,
-          c.qEval,
-          seed.x,
-          seed.y,
-          item.transient,
-          Math.max(400, item.iterations),
-          item.escapeRadius,
-        ),
-      );
+      const res = discreteJobs.resultsByItem.get(item.id)?.lyapunov;
+      if (res) map.set(item.id, res);
     }
     return map;
-  }, [coordSystem, discreteMapItems, compiled.quiverMap]);
+  }, [coordSystem, discreteMapItems, discreteJobs.resultsByItem]);
 
   const discreteMapPeriodic = useMemo(() => {
     const map = new Map<string, PeriodicOrbitAnalysis[]>();
     if (coordSystem !== "cartesian") return map;
     for (const item of discreteMapItems) {
       if (!item.periodic?.enabled) continue;
-      const c = compiled.quiverMap.get(item.id);
-      if (!c?.pEval || !c?.qEval) continue;
-      map.set(
-        item.id,
-        findPeriodicOrbits(
-          c.pEval,
-          c.qEval,
-          odeViewBounds,
-          item.periodic.maxPeriod,
-          item.escapeRadius,
-          item.initialConditions.map((ic) => ({ x: ic.x, y: ic.y })),
-        ),
-      );
+      const res = discreteJobs.resultsByItem.get(item.id)?.periodic;
+      if (res) map.set(item.id, res);
     }
     return map;
-  }, [coordSystem, discreteMapItems, compiled.quiverMap, odeViewBounds]);
+  }, [coordSystem, discreteMapItems, discreteJobs.resultsByItem]);
+
+  const discreteMapBasinStatus = useMemo(() => {
+    const map = new Map<string, DiscreteMapJobStatus>();
+    for (const item of discreteMapItems) {
+      const st = discreteJobs.resultsByItem.get(item.id)?.status.basins;
+      if (st) map.set(item.id, st);
+    }
+    return map;
+  }, [discreteMapItems, discreteJobs.resultsByItem]);
 
   const compiledOperators = useUnivariateOperatorsAsync({
     active: coordSystem === "cartesian",
@@ -3870,6 +4324,41 @@ export default function Gpu2dPlotApp() {
   const activeComplexExprKey = compiledComplex.ok
     ? compiledComplexKey
     : complexValidKeyRef.current;
+
+  const fractalParamNames = useMemo(() => {
+    const names = extractParametersFromExpressions([
+      { expr: complexFractalConfig.formula, context: "complex" },
+      { expr: complexFractalConfig.derivFormula, context: "complex" },
+      { expr: complexFractalConfig.secondDerivFormula, context: "complex" },
+    ]);
+    return names.filter((n) => !FRACTAL_RESERVED_SYMBOLS.has(n));
+  }, [
+    complexFractalConfig.formula,
+    complexFractalConfig.derivFormula,
+    complexFractalConfig.secondDerivFormula,
+  ]);
+
+  const fractalParamScope = useMemo(() => {
+    if (fractalParamNames.length === 0) return undefined;
+    const scope: Record<string, number> = {};
+    for (const name of fractalParamNames) {
+      scope[name] = params.values[name] ?? DEFAULT_PARAM_CONFIG.value;
+    }
+    return scope;
+  }, [fractalParamNames, params.values]);
+
+  const compiledFractal = useMemo(
+    () => compileComplexFractal(complexFractalConfig, fractalParamScope),
+    [complexFractalConfig, fractalParamScope],
+  );
+
+  const activeCompiledFractal = useMemo(() => {
+    if (compiledFractal.ok) {
+      fractalValidRef.current = compiledFractal;
+      return compiledFractal;
+    }
+    return fractalValidRef.current;
+  }, [compiledFractal]);
 
   const computeSnapHit = useCallback(
     (ptr: { x: number; y: number } | null) => {
@@ -4312,7 +4801,7 @@ export default function Gpu2dPlotApp() {
 
   // Debounced, cancellable complex feature detection (opt-in only)
   useEffect(() => {
-    if (coordSystem !== "complex") return;
+    if (coordSystem !== "complex" || complexMode === "fractal") return;
     const ev = activeCompiledComplex?.evaluator;
     const meta = activeCompiledComplex?.meta;
     const anyEnabled =
@@ -4353,6 +4842,7 @@ export default function Gpu2dPlotApp() {
     };
   }, [
     coordSystem,
+    complexMode,
     activeCompiledComplex,
     complexSearchXMin,
     complexSearchXMax,
@@ -4363,7 +4853,11 @@ export default function Gpu2dPlotApp() {
 
   // Debounced, cancellable adaptive contour integration
   useEffect(() => {
-    if (coordSystem !== "complex" || complexContours.length === 0) {
+    if (
+      coordSystem !== "complex" ||
+      complexMode === "fractal" ||
+      complexContours.length === 0
+    ) {
       setContourResults((prev) =>
         prev.size === 0 ? prev : EMPTY_CONTOUR_RESULTS,
       );
@@ -4404,6 +4898,7 @@ export default function Gpu2dPlotApp() {
     };
   }, [
     coordSystem,
+    complexMode,
     activeCompiledComplex,
     complexContours,
     complexIntegrationConfig,
@@ -5155,100 +5650,65 @@ export default function Gpu2dPlotApp() {
           }
         }
       } else if (item.kind === "discreteMap" && coordSystem === "cartesian") {
-        const c = compiled.quiverMap.get(item.id);
-        if (c?.pEval && c?.qEval) {
-          const attr = { ...DEFAULT_DISCRETE_ATTRACTOR, ...item.attractor };
-          const basinCfg = { ...DEFAULT_DISCRETE_BASINS, ...item.basins };
-          const periodicList = discreteMapPeriodic.get(item.id) ?? [];
+        const attr = { ...DEFAULT_DISCRETE_ATTRACTOR, ...item.attractor };
+        const basinCfg = { ...DEFAULT_DISCRETE_BASINS, ...item.basins };
+        const asyncRes = discreteJobs.resultsByItem.get(item.id);
+        const cloud = asyncRes?.attractorCloud;
 
-          const samples = isDragging2d
-            ? Math.min(attr.iterations, 2500)
-            : attr.iterations;
-          const cloud =
-            attr.enabled || basinCfg.enabled
-              ? sampleDiscreteAttractor(
-                  c.pEval,
-                  c.qEval,
-                  item.initialConditions,
-                  bounds,
-                  attr.enabled ? samples : 1200,
-                  attr.enabled ? attr.transient : item.transient,
-                  item.escapeRadius,
-                )
-              : null;
+        if (basinCfg.enabled && !heatmap && asyncRes?.basin) {
+          const basinRes = asyncRes.basin;
+          heatmap = {
+            width: basinRes.width,
+            height: basinRes.height,
+            data: basinRes.data,
+            opacity: basinCfg.opacity,
+            colormap: "viridis",
+            bounds: basinRes.bounds,
+          };
+          basinLegends.set(item.id, basinRes.legend);
+        }
 
-          if (basinCfg.enabled && !heatmap) {
-            const resGrid = isDragging2d
-              ? Math.min(basinCfg.resolution, 72)
-              : basinCfg.resolution;
-            const resHeight = Math.max(
-              32,
-              Math.round((resGrid * Math.max(1, height)) / Math.max(1, width)),
-            );
-            const basinRes = buildBasinTexture(
-              c.pEval,
-              c.qEval,
-              bounds,
-              resGrid,
-              resHeight,
-              periodicList,
-              item.escapeRadius,
-              isDragging2d
-                ? Math.min(basinCfg.maxIterations, 40)
-                : basinCfg.maxIterations,
-              basinCfg.opacity,
-              cloud?.points ?? [],
-            );
+        if (attr.enabled) {
+          if (
+            attr.renderMode === "density" &&
+            !heatmap &&
+            asyncRes?.attractorHeatmap
+          ) {
+            const hm = asyncRes.attractorHeatmap;
             heatmap = {
-              width: basinRes.width,
-              height: basinRes.height,
-              data: basinRes.data,
-              opacity: basinCfg.opacity,
-              colormap: "viridis",
+              width: hm.width,
+              height: hm.height,
+              data: hm.data,
+              opacity: attr.heatmapOpacity,
+              colormap: attr.rampId,
+              bounds: hm.bounds,
             };
-            basinLegends.set(item.id, basinRes.legend);
-          }
-
-          if (attr.enabled && cloud) {
-            if (attr.renderMode === "density" && !heatmap) {
-              const hm = buildAttractorDensityHeatmap(
-                cloud.points,
-                bounds,
-                isDragging2d ? 96 : 160,
-                isDragging2d ? 72 : 120,
-                attr.rampId,
-                attr.heatmapOpacity,
-              );
-              heatmap = {
-                width: hm.width,
-                height: hm.height,
-                data: hm.data,
-                opacity: attr.heatmapOpacity,
-                colormap: attr.rampId,
-              };
-              if (
-                Number.isFinite(hm.min) &&
-                Number.isFinite(hm.max) &&
-                hm.max >= hm.min
-              ) {
-                colormapLegends.push({
-                  id: `${item.id}:density`,
-                  name: item.name,
-                  kind: "heatmap",
-                  codomainLabel: "log(hits)",
-                  rampId: normalizeRampId(attr.rampId),
-                  min: hm.min,
-                  max: hm.max,
-                });
-              }
-            } else if (attr.renderMode === "cloud" && cloud.points.length > 0) {
-              attractorCloudsById.set(item.id, {
-                points: cloud.points,
-                size: attr.pointSize,
-                opacity: attr.pointOpacity,
-                color: item.color,
+            if (
+              Number.isFinite(hm.min) &&
+              Number.isFinite(hm.max) &&
+              hm.max >= hm.min
+            ) {
+              colormapLegends.push({
+                id: `${item.id}:density`,
+                name: item.name,
+                kind: "heatmap",
+                codomainLabel: "log(hits)",
+                rampId: normalizeRampId(attr.rampId),
+                min: hm.min,
+                max: hm.max,
               });
             }
+          } else if (
+            attr.renderMode === "cloud" &&
+            cloud &&
+            cloud.points.length > 0
+          ) {
+            attractorCloudsById.set(item.id, {
+              points: cloud.points,
+              size: attr.pointSize,
+              opacity: attr.pointOpacity,
+              color: item.color,
+            });
           }
         }
       } else if (item.kind === "nonlinearSystem") {
@@ -5360,6 +5820,7 @@ export default function Gpu2dPlotApp() {
     transform,
     canvasSize,
     discreteMapPeriodic,
+    discreteJobs.resultsByItem,
     isDragging2d,
     params.values,
   ]);
@@ -5401,7 +5862,7 @@ export default function Gpu2dPlotApp() {
           : [0.99, 0.99, 0.985, 0.95];
 
       if (coordSystem === "complex") {
-        // --- COMPLEX DOMAIN-COLORING SCENE ASSEMBLY (reuses GPU device & overlays) ---
+        // --- COMPLEX DOMAIN-COLORING / FRACTAL SCENE ASSEMBLY (reuses GPU device & overlays) ---
         // 1. Coordinate axis labels when domain grid is visible
         if (complexRenderConfig.domainGrid !== "none") {
           const tickPalette = {
@@ -5434,208 +5895,214 @@ export default function Gpu2dPlotApp() {
           }
         }
 
-        // 2. Editable contours, orientation arrows, vertex/center/radius handles
-        for (const c of complexContours) {
-          if (!c.visible) continue;
-          const isSel = c.id === selectedContourId;
-          const segs = buildContourStrokesAndArrows(c, transform, isSel);
-          for (const s of segs) strokes.push(s);
-          const col = hexToRgba(c.color, 1);
-          if (c.kind === "circle") {
-            const centerSc = worldToScreen(c.center.re, c.center.im, transform);
-            const radSc = worldToScreen(
-              c.center.re + c.radius,
-              c.center.im,
-              transform,
-            );
-            markers.push({
-              cx: centerSc.x,
-              cy: centerSc.y,
-              radius: isSel ? 5.8 : 4.5,
-              fill: col,
-              stroke: bgContrastRing,
-              strokeWidth: 2,
-            });
-            markers.push({
-              cx: radSc.x,
-              cy: radSc.y,
-              radius: isSel ? 5.4 : 4.2,
-              fill: [0.98, 0.98, 0.99, 1],
-              stroke: col,
-              strokeWidth: 2,
-              shape: 4,
-            });
-          } else {
-            for (let vIdx = 0; vIdx < c.vertices.length; vIdx++) {
-              const v = c.vertices[vIdx];
-              const sc = worldToScreen(v.re, v.im, transform);
+        if (complexMode !== "fractal") {
+          // 2. Editable contours, orientation arrows, vertex/center/radius handles
+          for (const c of complexContours) {
+            if (!c.visible) continue;
+            const isSel = c.id === selectedContourId;
+            const segs = buildContourStrokesAndArrows(c, transform, isSel);
+            for (const s of segs) strokes.push(s);
+            const col = hexToRgba(c.color, 1);
+            if (c.kind === "circle") {
+              const centerSc = worldToScreen(
+                c.center.re,
+                c.center.im,
+                transform,
+              );
+              const radSc = worldToScreen(
+                c.center.re + c.radius,
+                c.center.im,
+                transform,
+              );
               markers.push({
-                cx: sc.x,
-                cy: sc.y,
-                radius: isSel ? 5.4 : 4.2,
-                fill:
-                  c.kind === "polyline" &&
-                  (vIdx === 0 || vIdx === c.vertices.length - 1)
-                    ? [0.98, 0.98, 0.99, 1]
-                    : col,
-                stroke:
-                  c.kind === "polyline" &&
-                  (vIdx === 0 || vIdx === c.vertices.length - 1)
-                    ? col
-                    : bgContrastRing,
+                cx: centerSc.x,
+                cy: centerSc.y,
+                radius: isSel ? 5.8 : 4.5,
+                fill: col,
+                stroke: bgContrastRing,
                 strokeWidth: 2,
               });
+              markers.push({
+                cx: radSc.x,
+                cy: radSc.y,
+                radius: isSel ? 5.4 : 4.2,
+                fill: [0.98, 0.98, 0.99, 1],
+                stroke: col,
+                strokeWidth: 2,
+                shape: 4,
+              });
+            } else {
+              for (let vIdx = 0; vIdx < c.vertices.length; vIdx++) {
+                const v = c.vertices[vIdx];
+                const sc = worldToScreen(v.re, v.im, transform);
+                markers.push({
+                  cx: sc.x,
+                  cy: sc.y,
+                  radius: isSel ? 5.4 : 4.2,
+                  fill:
+                    c.kind === "polyline" &&
+                    (vIdx === 0 || vIdx === c.vertices.length - 1)
+                      ? [0.98, 0.98, 0.99, 1]
+                      : col,
+                  stroke:
+                    c.kind === "polyline" &&
+                    (vIdx === 0 || vIdx === c.vertices.length - 1)
+                      ? col
+                      : bgContrastRing,
+                  strokeWidth: 2,
+                });
+              }
             }
           }
-        }
 
-        // 3. Draft contour preview while creating polyline/polygon/circle
-        if (contourDraftVertices.length > 0) {
-          const draftCol: [number, number, number, number] = [
-            0.22, 0.74, 0.97, 0.92,
-          ];
-          for (let i = 0; i < contourDraftVertices.length; i++) {
-            const p = worldToScreen(
-              contourDraftVertices[i].re,
-              contourDraftVertices[i].im,
+          // 3. Draft contour preview while creating polyline/polygon/circle
+          if (contourDraftVertices.length > 0) {
+            const draftCol: [number, number, number, number] = [
+              0.22, 0.74, 0.97, 0.92,
+            ];
+            for (let i = 0; i < contourDraftVertices.length; i++) {
+              const p = worldToScreen(
+                contourDraftVertices[i].re,
+                contourDraftVertices[i].im,
+                transform,
+              );
+              markers.push({
+                cx: p.x,
+                cy: p.y,
+                radius: 4.5,
+                fill: draftCol,
+                stroke: bgContrastRing,
+                strokeWidth: 1.5,
+              });
+              if (i > 0) {
+                const prev = worldToScreen(
+                  contourDraftVertices[i - 1].re,
+                  contourDraftVertices[i - 1].im,
+                  transform,
+                );
+                strokes.push({
+                  x1: prev.x,
+                  y1: prev.y,
+                  x2: p.x,
+                  y2: p.y,
+                  halfWidth: 1.6,
+                  color: draftCol,
+                  dashPeriod: 7,
+                });
+              }
+            }
+            if (ptr) {
+              const last = worldToScreen(
+                contourDraftVertices[contourDraftVertices.length - 1].re,
+                contourDraftVertices[contourDraftVertices.length - 1].im,
+                transform,
+              );
+              strokes.push({
+                x1: last.x,
+                y1: last.y,
+                x2: ptr.x,
+                y2: ptr.y,
+                halfWidth: 1.3,
+                color: [0.22, 0.74, 0.97, 0.65],
+                dashPeriod: 5,
+              });
+            }
+          } else if (contourDraftCircleCenter && ptr) {
+            const cSc = worldToScreen(
+              contourDraftCircleCenter.re,
+              contourDraftCircleCenter.im,
               transform,
             );
+            const rW = Math.hypot(
+              screenToWorld(ptr.x, ptr.y, transform).x -
+                contourDraftCircleCenter.re,
+              screenToWorld(ptr.x, ptr.y, transform).y -
+                contourDraftCircleCenter.im,
+            );
+            const draftCol: [number, number, number, number] = [
+              0.22, 0.74, 0.97, 0.85,
+            ];
+            const segs = 48;
+            for (let i = 0; i < segs; i++) {
+              const a1 = (i / segs) * Math.PI * 2;
+              const a2 = ((i + 1) / segs) * Math.PI * 2;
+              const p1 = worldToScreen(
+                contourDraftCircleCenter.re + rW * Math.cos(a1),
+                contourDraftCircleCenter.im + rW * Math.sin(a1),
+                transform,
+              );
+              const p2 = worldToScreen(
+                contourDraftCircleCenter.re + rW * Math.cos(a2),
+                contourDraftCircleCenter.im + rW * Math.sin(a2),
+                transform,
+              );
+              strokes.push({
+                x1: p1.x,
+                y1: p1.y,
+                x2: p2.x,
+                y2: p2.y,
+                halfWidth: 1.5,
+                color: draftCol,
+              });
+            }
             markers.push({
-              cx: p.x,
-              cy: p.y,
+              cx: cSc.x,
+              cy: cSc.y,
               radius: 4.5,
               fill: draftCol,
               stroke: bgContrastRing,
               strokeWidth: 1.5,
             });
-            if (i > 0) {
-              const prev = worldToScreen(
-                contourDraftVertices[i - 1].re,
-                contourDraftVertices[i - 1].im,
-                transform,
-              );
-              strokes.push({
-                x1: prev.x,
-                y1: prev.y,
-                x2: p.x,
-                y2: p.y,
-                halfWidth: 1.6,
-                color: draftCol,
-                dashPeriod: 7,
+          }
+
+          // 4. Detected feature markers (distinct shapes & colors)
+          for (const f of complexFeatures) {
+            const sc = worldToScreen(f.z.re, f.z.im, transform);
+            if (
+              sc.x < -16 ||
+              sc.x > width + 16 ||
+              sc.y < -16 ||
+              sc.y > height + 16
+            )
+              continue;
+            const isSel = f.id === selectedFeatureId;
+            let fill: [number, number, number, number] = [0.06, 0.73, 0.51, 1];
+            let shape: 0 | 1 | 2 | 3 | 4 | 5 = 0;
+            if (f.kind === "pole") {
+              fill = [0.94, 0.27, 0.27, 1];
+              shape = 5;
+            } else if (f.kind === "critical") {
+              fill = [0.96, 0.62, 0.05, 1];
+              shape = 1;
+            } else if (f.kind === "singularity") {
+              fill = [0.66, 0.33, 0.97, 1];
+              shape = 2;
+            } else if (f.kind === "branch") {
+              fill = [0.58, 0.64, 0.72, 1];
+              shape = 4;
+            }
+            markers.push({
+              cx: sc.x,
+              cy: sc.y,
+              radius: isSel ? 8.5 : 6.6,
+              fill,
+              stroke: isSel ? [1, 1, 1, 1] : [0.05, 0.06, 0.08, 0.92],
+              strokeWidth: isSel ? 2.4 : 1.8,
+              shape,
+            });
+            if (isSel) {
+              const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 145);
+              labels.push({
+                text: `${f.kind}${f.order ? `(m=${f.order})` : ""}: ${formatComplexRect(f.z, 2)}`,
+                x: pos.x,
+                y: pos.y,
+                alignX: pos.alignX,
+                alignY: pos.alignY,
+                color: [0.98, 0.98, 0.99, 1],
+                bg: [0.08, 0.09, 0.12, 0.88],
+                fontSizePx: 11,
               });
             }
-          }
-          if (ptr) {
-            const last = worldToScreen(
-              contourDraftVertices[contourDraftVertices.length - 1].re,
-              contourDraftVertices[contourDraftVertices.length - 1].im,
-              transform,
-            );
-            strokes.push({
-              x1: last.x,
-              y1: last.y,
-              x2: ptr.x,
-              y2: ptr.y,
-              halfWidth: 1.3,
-              color: [0.22, 0.74, 0.97, 0.65],
-              dashPeriod: 5,
-            });
-          }
-        } else if (contourDraftCircleCenter && ptr) {
-          const cSc = worldToScreen(
-            contourDraftCircleCenter.re,
-            contourDraftCircleCenter.im,
-            transform,
-          );
-          const rW = Math.hypot(
-            screenToWorld(ptr.x, ptr.y, transform).x -
-              contourDraftCircleCenter.re,
-            screenToWorld(ptr.x, ptr.y, transform).y -
-              contourDraftCircleCenter.im,
-          );
-          const draftCol: [number, number, number, number] = [
-            0.22, 0.74, 0.97, 0.85,
-          ];
-          const segs = 48;
-          for (let i = 0; i < segs; i++) {
-            const a1 = (i / segs) * Math.PI * 2;
-            const a2 = ((i + 1) / segs) * Math.PI * 2;
-            const p1 = worldToScreen(
-              contourDraftCircleCenter.re + rW * Math.cos(a1),
-              contourDraftCircleCenter.im + rW * Math.sin(a1),
-              transform,
-            );
-            const p2 = worldToScreen(
-              contourDraftCircleCenter.re + rW * Math.cos(a2),
-              contourDraftCircleCenter.im + rW * Math.sin(a2),
-              transform,
-            );
-            strokes.push({
-              x1: p1.x,
-              y1: p1.y,
-              x2: p2.x,
-              y2: p2.y,
-              halfWidth: 1.5,
-              color: draftCol,
-            });
-          }
-          markers.push({
-            cx: cSc.x,
-            cy: cSc.y,
-            radius: 4.5,
-            fill: draftCol,
-            stroke: bgContrastRing,
-            strokeWidth: 1.5,
-          });
-        }
-
-        // 4. Detected feature markers (distinct shapes & colors)
-        for (const f of complexFeatures) {
-          const sc = worldToScreen(f.z.re, f.z.im, transform);
-          if (
-            sc.x < -16 ||
-            sc.x > width + 16 ||
-            sc.y < -16 ||
-            sc.y > height + 16
-          )
-            continue;
-          const isSel = f.id === selectedFeatureId;
-          let fill: [number, number, number, number] = [0.06, 0.73, 0.51, 1];
-          let shape: 0 | 1 | 2 | 3 | 4 | 5 = 0;
-          if (f.kind === "pole") {
-            fill = [0.94, 0.27, 0.27, 1];
-            shape = 5;
-          } else if (f.kind === "critical") {
-            fill = [0.96, 0.62, 0.05, 1];
-            shape = 1;
-          } else if (f.kind === "singularity") {
-            fill = [0.66, 0.33, 0.97, 1];
-            shape = 2;
-          } else if (f.kind === "branch") {
-            fill = [0.58, 0.64, 0.72, 1];
-            shape = 4;
-          }
-          markers.push({
-            cx: sc.x,
-            cy: sc.y,
-            radius: isSel ? 8.5 : 6.6,
-            fill,
-            stroke: isSel ? [1, 1, 1, 1] : [0.05, 0.06, 0.08, 0.92],
-            strokeWidth: isSel ? 2.4 : 1.8,
-            shape,
-          });
-          if (isSel) {
-            const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 145);
-            labels.push({
-              text: `${f.kind}${f.order ? `(m=${f.order})` : ""}: ${formatComplexRect(f.z, 2)}`,
-              x: pos.x,
-              y: pos.y,
-              alignX: pos.alignX,
-              alignY: pos.alignY,
-              color: [0.98, 0.98, 0.99, 1],
-              bg: [0.08, 0.09, 0.12, 0.88],
-              fontSizePx: 11,
-            });
           }
         }
 
@@ -5685,16 +6152,24 @@ export default function Gpu2dPlotApp() {
           strokes,
           markers,
           labels,
-          complexDomain: activeCompiledComplex
-            ? {
-                exprKey: activeComplexExprKey,
-                wgslExpr: activeCompiledComplex.wgslExpr,
-                glslExpr: activeCompiledComplex.glslExpr,
-                config: complexRenderConfig,
-                knownNonHolomorphic:
-                  activeCompiledComplex.meta.usesNonHolomorphic,
-              }
-            : null,
+          complexDomain:
+            complexMode === "fractal"
+              ? buildFractalScenePayload(
+                  compiledFractal,
+                  complexFractalConfig,
+                  complexRenderConfig,
+                  activeCompiledFractal,
+                )
+              : activeCompiledComplex
+                ? {
+                    exprKey: activeComplexExprKey,
+                    wgslExpr: activeCompiledComplex.wgslExpr,
+                    glslExpr: activeCompiledComplex.glslExpr,
+                    config: complexRenderConfig,
+                    knownNonHolomorphic:
+                      activeCompiledComplex.meta.usesNonHolomorphic,
+                  }
+                : null,
         };
         plot.renderScene(scene);
         return;
@@ -7980,6 +8455,10 @@ export default function Gpu2dPlotApp() {
       isDragging2d,
       params.values,
       pointerScreen,
+      complexMode,
+      complexFractalConfig,
+      compiledFractal,
+      activeCompiledFractal,
       activeCompiledComplex,
       activeComplexExprKey,
       complexRenderConfig,
@@ -8985,6 +9464,276 @@ export default function Gpu2dPlotApp() {
     [calc3d.results, gradientFields3d.maxMap, criticalPoints3d],
   );
 
+  // Cached 3D dynamical ODE equilibria (independent of IC drags)
+  const ode3dEqCacheRef = useRef<
+    Map<string, { key: string; list: EquilibriumAnalysis3D[] }>
+  >(new Map());
+  const ode3dEquilibria = useMemo<Map<string, EquilibriumAnalysis3D[]>>(() => {
+    const out = new Map<string, EquilibriumAnalysis3D[]>();
+    if (workspaceTab !== "3d") return out;
+    const b = effectiveBounds3d;
+    const r = (v: number) => Math.round(v * 1000) / 1000;
+    const bKey = `${r(b.xMin)},${r(b.xMax)},${r(b.yMin)},${r(b.yMax)},${r(b.zMin)},${r(b.zMax)}`;
+    const pKey = JSON.stringify(params.values);
+    for (const item of plot3dItems) {
+      if (
+        item.kind !== "quiver" ||
+        !item.visible ||
+        !item.dynamicalSystem?.enabled
+      ) {
+        continue;
+      }
+      const ds = item.dynamicalSystem;
+      if (!ds.showEquilibria) {
+        out.set(item.id, []);
+        continue;
+      }
+      const ev = compiled3d.fieldEvals.get(item.id);
+      if (!ev) continue;
+      const key = `${item.pExpr}|${item.qExpr}|${item.rExpr}|${pKey}|${bKey}|${ds.equilibriumGridDensity}`;
+      const cached = ode3dEqCacheRef.current.get(item.id);
+      if (cached && cached.key === key) {
+        out.set(item.id, cached.list);
+        continue;
+      }
+      const list = findEquilibria3D(
+        ev.p,
+        ev.q,
+        ev.r,
+        b,
+        ds.equilibriumGridDensity,
+      );
+      ode3dEqCacheRef.current.set(item.id, { key, list });
+      out.set(item.id, list);
+    }
+    return out;
+  }, [workspaceTab, plot3dItems, compiled3d, effectiveBounds3d, params.values]);
+
+  // Cached 3D nullsurface translucent meshes (independent of IC drags)
+  const ode3dNullCacheRef = useRef<
+    Map<string, { key: string; mesh: Float32Array }>
+  >(new Map());
+  const ode3dNullsurfaces = useMemo<Map<string, Float32Array[]>>(() => {
+    const out = new Map<string, Float32Array[]>();
+    if (workspaceTab !== "3d") return out;
+    const b = effectiveBounds3d;
+    const r = (v: number) => Math.round(v * 1000) / 1000;
+    const bKey = `${r(b.xMin)},${r(b.xMax)},${r(b.yMin)},${r(b.yMax)},${r(b.zMin)},${r(b.zMax)}`;
+    const pKey = JSON.stringify(params.values);
+    for (const item of plot3dItems) {
+      if (
+        item.kind !== "quiver" ||
+        !item.visible ||
+        !item.dynamicalSystem?.enabled
+      ) {
+        continue;
+      }
+      const ds = item.dynamicalSystem;
+      const ev = compiled3d.fieldEvals.get(item.id);
+      if (!ev) continue;
+      const parts: Float32Array[] = [];
+      const comps: Array<{
+        flag: boolean;
+        tag: "x" | "y" | "z";
+        expr: string;
+        fn: (x: number, y: number, z: number) => number;
+        color: string;
+      }> = [
+        {
+          flag: ds.showNullsurfaceX,
+          tag: "x",
+          expr: item.pExpr,
+          fn: ev.p,
+          color: ds.nullsurfaceXColor,
+        },
+        {
+          flag: ds.showNullsurfaceY,
+          tag: "y",
+          expr: item.qExpr,
+          fn: ev.q,
+          color: ds.nullsurfaceYColor,
+        },
+        {
+          flag: ds.showNullsurfaceZ,
+          tag: "z",
+          expr: item.rExpr,
+          fn: ev.r,
+          color: ds.nullsurfaceZColor,
+        },
+      ];
+      for (const comp of comps) {
+        if (!comp.flag) continue;
+        const cKey = `${item.id}:${comp.tag}`;
+        const key = `${comp.expr}|${pKey}|${bKey}|${ds.nullsurfaceResolution}|${comp.color}|${ds.nullsurfaceOpacity}`;
+        const cached = ode3dNullCacheRef.current.get(cKey);
+        if (cached && cached.key === key) {
+          if (cached.mesh.length > 0) parts.push(cached.mesh);
+          continue;
+        }
+        const mesh = extractNullsurfaceMesh3D(
+          comp.fn,
+          b,
+          ds.nullsurfaceResolution,
+          comp.color,
+          ds.nullsurfaceOpacity,
+        );
+        ode3dNullCacheRef.current.set(cKey, { key, mesh });
+        if (mesh.length > 0) parts.push(mesh);
+      }
+      if (parts.length > 0) out.set(item.id, parts);
+    }
+    return out;
+  }, [workspaceTab, plot3dItems, compiled3d, effectiveBounds3d, params.values]);
+
+  // Live 3D ODE trajectories & flow arrows for each visible initial condition
+  const ode3dTrajectories = useMemo<
+    Map<string, { result: Ode3DIntegrationResult; arrows: Ode3DFlowArrow[] }>
+  >(() => {
+    const out = new Map<
+      string,
+      { result: Ode3DIntegrationResult; arrows: Ode3DFlowArrow[] }
+    >();
+    if (workspaceTab !== "3d") return out;
+    for (const item of plot3dItems) {
+      if (
+        item.kind !== "quiver" ||
+        !item.visible ||
+        !item.dynamicalSystem?.enabled
+      ) {
+        continue;
+      }
+      const ds = item.dynamicalSystem;
+      if (!ds.showTrajectories) continue;
+      const ev = compiled3d.fieldEvals.get(item.id);
+      if (!ev) continue;
+      for (const ic of ds.initialConditions) {
+        if (!ic.visible) continue;
+        const result = integrateDynamicSystem3D(
+          ev.p,
+          ev.q,
+          ev.r,
+          ic.x,
+          ic.y,
+          ic.z,
+          ds.solver,
+          effectiveBounds3d,
+          ic.direction,
+        );
+        const arrows = ds.showTrajectoryArrows
+          ? computeOde3DFlowArrows(result.points, effectiveBounds3d, 6)
+          : [];
+        out.set(`${item.id}:${ic.id}`, { result, arrows });
+      }
+    }
+    return out;
+  }, [workspaceTab, plot3dItems, compiled3d, effectiveBounds3d, params.values]);
+
+  // Derived Poincaré section crossings per 3D vector field
+  const ode3dPoincareCrossings = useMemo<
+    Map<string, PoincareCrossing3D[]>
+  >(() => {
+    const out = new Map<string, PoincareCrossing3D[]>();
+    if (workspaceTab !== "3d") return out;
+    for (const item of plot3dItems) {
+      if (
+        item.kind !== "quiver" ||
+        !item.visible ||
+        !item.dynamicalSystem?.enabled
+      )
+        continue;
+      const ds = item.dynamicalSystem;
+      const poincare = ds.poincare;
+      if (!poincare?.enabled) continue;
+      const basis = buildPoincareBasis(poincare);
+      const list: PoincareCrossing3D[] = [];
+      for (const ic of ds.initialConditions) {
+        if (!ic.visible) continue;
+        const entry = ode3dTrajectories.get(`${item.id}:${ic.id}`);
+        if (!entry) continue;
+        list.push(
+          ...extractPoincareCrossingsFromPoints(
+            entry.result.points,
+            basis,
+            poincare.direction,
+            poincare.maxCrossings,
+            { id: ic.id, label: ic.label, color: ic.color },
+          ),
+        );
+      }
+      out.set(item.id, list);
+    }
+    return out;
+  }, [workspaceTab, plot3dItems, ode3dTrajectories]);
+
+  // Local stretching rates along visible trajectories when trajectory coloring is enabled
+  const ode3dStretchingRates = useMemo<Map<string, Float32Array>>(() => {
+    const out = new Map<string, Float32Array>();
+    if (workspaceTab !== "3d") return out;
+    for (const item of plot3dItems) {
+      if (
+        item.kind !== "quiver" ||
+        !item.visible ||
+        !item.dynamicalSystem?.enabled ||
+        !item.dynamicalSystem.lyapunov?.colorTrajectoriesByStretching
+      ) {
+        continue;
+      }
+      const ev = compiled3d.fieldEvals.get(item.id);
+      if (!ev) continue;
+      for (const ic of item.dynamicalSystem.initialConditions) {
+        if (!ic.visible) continue;
+        const entry = ode3dTrajectories.get(`${item.id}:${ic.id}`);
+        if (!entry) continue;
+        out.set(
+          `${item.id}:${ic.id}`,
+          computeLocalStretchingRates(ev.p, ev.q, ev.r, entry.result.points),
+        );
+      }
+    }
+    return out;
+  }, [workspaceTab, plot3dItems, compiled3d, ode3dTrajectories]);
+
+  // Invariant manifolds computed on demand for the currently selected equilibrium
+  const ode3dSelectedManifolds =
+    useMemo<InvariantManifolds3DResult | null>(() => {
+      if (workspaceTab !== "3d" || !selectedEquilibrium3d) return null;
+      const item = plot3dItems.find(
+        (it) => it.id === selectedEquilibrium3d.itemId,
+      );
+      if (
+        !item ||
+        item.kind !== "quiver" ||
+        !item.visible ||
+        !item.dynamicalSystem?.enabled
+      ) {
+        return null;
+      }
+      const manifoldsCfg =
+        item.dynamicalSystem.manifolds ?? makeDefaultManifolds3D();
+      if (!manifoldsCfg.enabled) return null;
+      const eqList = ode3dEquilibria.get(item.id) ?? [];
+      const eq = eqList[selectedEquilibrium3d.eqIndex];
+      if (!eq) return null;
+      const ev = compiled3d.fieldEvals.get(item.id);
+      if (!ev) return null;
+      return computeInvariantManifolds3D(
+        ev.p,
+        ev.q,
+        ev.r,
+        eq,
+        effectiveBounds3d,
+        manifoldsCfg,
+        item.dynamicalSystem.solver,
+      );
+    }, [
+      workspaceTab,
+      plot3dItems,
+      selectedEquilibrium3d,
+      ode3dEquilibria,
+      compiled3d,
+      effectiveBounds3d,
+    ]);
+
   // Camera octant key flips only when crossing a domain-center plane so orbiting inside an octant is zero-rebuild
   const backWallOctantKey = useMemo(() => {
     if (!is3DViewport) return "-1,-1,1";
@@ -9121,7 +9870,133 @@ export default function Gpu2dPlotApp() {
     let complexSurfacePayload: Plot3DSceneData["complexSurface"] = undefined;
 
     if (workspaceTab === "complex" && complexDim === "3d") {
-      if (activeCompiledComplex?.evaluator) {
+      if (complexMode === "fractal") {
+        if (activeCompiledFractal?.ok) {
+          const fullFractalRes = clampPowerOf2Resolution3D(
+            Math.min(128, complex3dConfig.resolution),
+            effectiveBounds,
+          );
+          const clampedFractalRes = isInteracting3d
+            ? Math.min(32, fullFractalRes)
+            : fullFractalRes;
+          const built = buildComplexFractal3DSurfaceGeometry(
+            activeCompiledFractal,
+            complexFractalConfig,
+            { ...complex3dConfig, resolution: clampedFractalRes },
+            effectiveBounds,
+            octantEye,
+            {
+              strictClipZ: true,
+              gpuShaded: complex3dConfig.renderStyle !== "wireframe",
+              skipPickable: isInteracting3d,
+            },
+          );
+          if (built.opaque.length > 0) opaqueParts.push(built.opaque);
+          if (built.translucent.length > 0) {
+            transParts.push(built.translucent);
+            sawTranslucent = true;
+            if (complex3dConfig.renderStyle !== "wireframe")
+              allTranslucentWireframe = false;
+          }
+          if (built.lines.length > 0) lineParts.push(built.lines);
+          if (built.contourLines.length > 0)
+            contourParts.push(built.contourLines);
+          pickableSurfaces.push(built.pickable);
+          if (complex3dConfig.renderStyle === "wireframe")
+            wireframeWeight = 0.85;
+          const basePayload = buildFractalScenePayload(
+            compiledFractal,
+            complexFractalConfig,
+            complexRenderConfig,
+            activeCompiledFractal,
+          );
+          if (basePayload) {
+            complexSurfacePayload = {
+              ...basePayload,
+              opacity:
+                complex3dConfig.renderStyle === "wireframe"
+                  ? Math.min(0.28, complex3dConfig.opacity * 0.3)
+                  : complex3dConfig.opacity,
+              clampCeiling: complex3dConfig.clampMax,
+            };
+          }
+          const isEscape = complexFractalConfig.method === "escapeTime";
+          const useRampLegend =
+            isEscape || complexFractalConfig.rootColorMode === "rampByRoot";
+          legend = {
+            label: isEscape
+              ? complexFractalConfig.heightMode === "logEscape"
+                ? "log(1 + N)"
+                : "Smooth N"
+              : complexFractalConfig.heightMode === "basin"
+                ? "Root basin"
+                : "Conv. speed",
+            colormap: useRampLegend ? complexFractalConfig.colorRamp : null,
+            reverse: useRampLegend ? complexFractalConfig.reverseRamp : false,
+            min: built.scalarMin,
+            max: built.scalarMax,
+          };
+
+          const zSpan = Math.max(
+            0.5,
+            effectiveBounds.zMax - effectiveBounds.zMin,
+          );
+          const zBase = Math.max(
+            effectiveBounds.zMin,
+            Math.min(effectiveBounds.zMax, 0),
+          );
+          const lift = Math.max(0.032, zSpan * 0.014);
+          const clampToBoxZ = (zVal: number) =>
+            Math.max(
+              effectiveBounds.zMin,
+              Math.min(effectiveBounds.zMax, zVal),
+            );
+          const inXY = (re: number, im: number) =>
+            re >= effectiveBounds.xMin &&
+            re <= effectiveBounds.xMax &&
+            im >= effectiveBounds.yMin &&
+            im <= effectiveBounds.yMax;
+          for (const pin of complexPins) {
+            if (!inXY(pin.z.re, pin.z.im)) continue;
+            const res = evaluateFractalPoint(
+              activeCompiledFractal,
+              complexFractalConfig,
+              pin.z,
+            );
+            const zSurf = clampToBoxZ(
+              evaluateFractal3DHeight(
+                res,
+                complexFractalConfig,
+                complexFractalConfig.heightMode,
+                complex3dConfig.heightScale,
+                complex3dConfig.clampMax,
+              ).height,
+            );
+            if (Math.abs(zSurf - zBase) > 1e-3) {
+              pushSeg(
+                { x: pin.z.re, y: pin.z.im, z: zBase },
+                { x: pin.z.re, y: pin.z.im, z: zSurf },
+                [0.26, 0.22, 0.79, 0.5],
+              );
+            }
+            screenMarkers.push({
+              world: { x: pin.z.re, y: pin.z.im, z: zSurf },
+              radius: 5.8,
+              fill: [0.98, 0.98, 0.99, 1],
+              stroke: [0.26, 0.22, 0.79, 1],
+              strokeWidth: 2.3,
+              shape: 0,
+            });
+            screenLabels.push({
+              world: { x: pin.z.re, y: pin.z.im, z: zSurf + lift * 2 },
+              text: pin.label,
+              color: palette.labelText,
+              bg: palette.labelBg,
+              fontSizePx: 10.5,
+            });
+          }
+        }
+      } else if (activeCompiledComplex?.evaluator) {
         const cEval = activeCompiledComplex.evaluator;
         const clampedComplexRes = clampPowerOf2Resolution3D(
           complex3dConfig.resolution,
@@ -9849,35 +10724,40 @@ export default function Gpu2dPlotApp() {
         } else if (item.kind === "quiver") {
           const ev = compiled3d.fieldEvals.get(item.id);
           if (!ev) continue;
-          const built = buildQuiver3DGeometryWithRange(
-            item,
-            ev.p,
-            ev.q,
-            ev.r,
-            effectiveBounds,
-          );
-          lineParts.push(built.lines);
-          if (item.showDivergenceColors && built.maxAbsDiv > 0) {
-            colormapLegends.push({
-              id: item.id,
-              name: item.name,
-              kind: "quiver",
-              codomainLabel: "∇·F",
-              rampId: "coolwarm",
-              min: -built.maxAbsDiv,
-              max: built.maxAbsDiv,
-            });
-          } else if (item.colorByMagnitude && built.maxMag > 0) {
-            colormapLegends.push({
-              id: item.id,
-              name: item.name,
-              kind: "quiver",
-              codomainLabel: "‖F‖",
-              rampId: item.colormap ?? "plasma",
-              reverse: Boolean(item.reverseColormap),
-              min: 0,
-              max: built.maxMag,
-            });
+          const hideQuiverArrows =
+            Boolean(item.dynamicalSystem?.enabled) &&
+            !item.dynamicalSystem?.showDirectionField;
+          if (!hideQuiverArrows) {
+            const built = buildQuiver3DGeometryWithRange(
+              item,
+              ev.p,
+              ev.q,
+              ev.r,
+              effectiveBounds,
+            );
+            lineParts.push(built.lines);
+            if (item.showDivergenceColors && built.maxAbsDiv > 0) {
+              colormapLegends.push({
+                id: item.id,
+                name: item.name,
+                kind: "quiver",
+                codomainLabel: "∇·F",
+                rampId: "coolwarm",
+                min: -built.maxAbsDiv,
+                max: built.maxAbsDiv,
+              });
+            } else if (item.colorByMagnitude && built.maxMag > 0) {
+              colormapLegends.push({
+                id: item.id,
+                name: item.name,
+                kind: "quiver",
+                codomainLabel: "‖F‖",
+                rampId: item.colormap ?? "plasma",
+                reverse: Boolean(item.reverseColormap),
+                min: 0,
+                max: built.maxMag,
+              });
+            }
           }
         }
       }
@@ -10146,12 +11026,16 @@ export default function Gpu2dPlotApp() {
           if (diff?.enabled) {
             const dv = calc3d.divVolumes.get(item.id);
             if (dv && diff.showDivergenceHeatmap) {
+              const divRamp = diff.divColormap ?? "coolwarm";
+              const divRev = Boolean(diff.divReverseColormap);
               renderDivergenceVolumeOverlay(
                 collectors,
                 dv,
                 diff.showDivSlices,
                 diff.showDivPoints,
                 diff.divOpacity,
+                divRamp,
+                divRev,
               );
               if (dv.maxAbsDiv > 0) {
                 colormapLegends.push({
@@ -10159,14 +11043,16 @@ export default function Gpu2dPlotApp() {
                   name: item.name,
                   kind: "quiver",
                   codomainLabel: "∇·F",
-                  rampId: "coolwarm",
+                  rampId: divRamp,
                   min: -dv.maxAbsDiv,
                   max: dv.maxAbsDiv,
+                  reverse: divRev,
                 });
               }
             }
             const cf = calc3d.curlFields.get(item.id);
             if (cf && diff.showCurlField) {
+              const curlRev = Boolean(diff.curlReverseColormap);
               renderCurlFieldOverlay(
                 collectors,
                 cf.samples,
@@ -10174,6 +11060,7 @@ export default function Gpu2dPlotApp() {
                 diff.curlScale,
                 diff.curlColorByMagnitude,
                 diff.curlColormap,
+                curlRev,
               );
               if (diff.curlColorByMagnitude && cf.maxMag > 0) {
                 colormapLegends.push({
@@ -10184,6 +11071,7 @@ export default function Gpu2dPlotApp() {
                   rampId: diff.curlColormap,
                   min: 0,
                   max: cf.maxMag,
+                  reverse: curlRev,
                 });
               }
             }
@@ -10192,6 +11080,43 @@ export default function Gpu2dPlotApp() {
               item,
               calc3d.results.vfDiffPoints,
               selectedHandle3d,
+            );
+          }
+          if (item.dynamicalSystem?.enabled) {
+            const nullMeshes = ode3dNullsurfaces.get(item.id);
+            if (nullMeshes) {
+              for (const nm of nullMeshes) {
+                if (nm.length > 0) {
+                  transParts.push(nm);
+                  sawTranslucent = true;
+                  allTranslucentWireframe = false;
+                }
+              }
+            }
+            const itemDynRes = dynamics3dJobs.resultsByItem.get(item.id);
+            renderVectorFieldDynamicalSystemOverlay(
+              collectors,
+              item,
+              effectiveBounds,
+              ode3dTrajectories,
+              ode3dEquilibria.get(item.id) ?? [],
+              selectedHandle3d,
+              selectedEquilibrium3d,
+              {
+                stretchingRates: ode3dStretchingRates,
+                manifolds:
+                  selectedEquilibrium3d?.itemId === item.id
+                    ? ode3dSelectedManifolds
+                    : null,
+                poincareCrossings: ode3dPoincareCrossings.get(item.id),
+                highlightedPoincareWorld:
+                  dynamics3dTrayItemId === item.id
+                    ? highlightedPoincareWorld3d
+                    : null,
+                basinSlice: itemDynRes?.basinSlice,
+                ftleSlice: itemDynRes?.ftleSlice,
+                attractors: itemDynRes?.attractors,
+              },
             );
           }
           const integ = item.integration;
@@ -10369,6 +11294,10 @@ export default function Gpu2dPlotApp() {
     is3DViewport,
     workspaceTab,
     complexDim,
+    complexMode,
+    complexFractalConfig,
+    compiledFractal,
+    activeCompiledFractal,
     complexExpr,
     activeCompiledComplex,
     activeComplexExprKey,
@@ -10394,9 +11323,20 @@ export default function Gpu2dPlotApp() {
     calc3d,
     gradientFields3d,
     criticalPoints3d,
+    ode3dTrajectories,
+    ode3dEquilibria,
+    ode3dNullsurfaces,
+    ode3dPoincareCrossings,
+    ode3dStretchingRates,
+    ode3dSelectedManifolds,
+    dynamics3dJobs.resultsByItem,
+    dynamics3dTrayItemId,
+    highlightedPoincareWorld3d,
     selectedHandle3d,
+    selectedEquilibrium3d,
     params.values,
     pins3d,
+    isInteracting3d,
   ]);
 
   // Keep pickable cache updated & push 3D scene to shared GPU backend on camera changes
@@ -10688,6 +11628,68 @@ export default function Gpu2dPlotApp() {
       }
     }
     activeGizmoOriginRef.current = gizmoOriginInfo;
+
+    // Show xy, xz, and yz plane crosshair markers while actively moving any 3D point
+    const movingPointHandle =
+      workspaceTab === "3d"
+        ? (activeDragState?.handle ??
+          (activeGizmoHandle3d !== null ? selectedHandle3d : null))
+        : null;
+    if (movingPointHandle) {
+      const movingPointWorld =
+        resolveSelectedHandleWorldPos(
+          movingPointHandle,
+          plot3dItems,
+          calc3d.results.diffPoints,
+          calc3d.results.curveDiffPoints,
+          (it) => calc3d.curvePosFns.get(it.id) ?? null,
+          (it) => calc3d.surfaceLineParamFns.get(it.id) ?? null,
+          (it) => calc3d.vfLineParamFns.get(it.id) ?? null,
+        ) ??
+        activeDragState?.anchorOrigin ??
+        null;
+      if (movingPointWorld) {
+        const { eye } = getCameraBasis(displayCamera3d);
+        const crosshairScale = computeGizmoScale(
+          displayCamera3d,
+          movingPointWorld,
+          Math.max(200, canvasSize.height),
+        );
+        const cross = buildPointPlaneCrosshairs3D(
+          movingPointWorld,
+          effectiveBounds3d,
+          eye,
+          crosshairScale,
+        );
+        const nextInspectLines =
+          cross.guideLines.length > 0
+            ? nextMeshes.inspectLineVertices &&
+              nextMeshes.inspectLineVertices.length > 0
+              ? concatFloat32([
+                  nextMeshes.inspectLineVertices,
+                  cross.guideLines,
+                ])
+              : cross.guideLines
+            : nextMeshes.inspectLineVertices;
+        nextMeshes = {
+          ...nextMeshes,
+          inspectLineVertices: nextInspectLines,
+          axisLineVertices:
+            cross.crosshairLines.length > 0
+              ? concatFloat32([
+                  ...(nextMeshes.axisLineVertices
+                    ? [nextMeshes.axisLineVertices]
+                    : []),
+                  cross.crosshairLines,
+                ])
+              : nextMeshes.axisLineVertices,
+          meshRevision: (nextMeshes.meshRevision ?? 0) + 1000,
+        };
+        if (cross.markers.length > 0) {
+          markers = [...markers, ...cross.markers];
+        }
+      }
+    }
 
     let labels = scene3dContent.sceneBase.screenLabels;
     if (workspaceTab === "3d" && hoveredCriticalPoint3d) {
@@ -11147,6 +12149,7 @@ export default function Gpu2dPlotApp() {
           setActiveInteraction3d(
             axisChoice === "z" ? { kind: "panZ" } : { kind: "panXY" },
           );
+          beginInteraction3d();
         } else {
           drag3dRef.current = {
             kind: "pan",
@@ -11159,6 +12162,7 @@ export default function Gpu2dPlotApp() {
             startHit: null,
             zScreenVec: null,
           };
+          beginInteraction3d();
         }
         return;
       }
@@ -11193,6 +12197,7 @@ export default function Gpu2dPlotApp() {
           startDomainMode: domainMode3d,
         };
         setActiveInteraction3d({ kind: "scaleAxis", axis });
+        beginInteraction3d();
         return;
       }
 
@@ -12229,6 +13234,97 @@ export default function Gpu2dPlotApp() {
                 }
               }
             } else if (
+              h.kind === "vectorFieldOdeIC" &&
+              targetItem.kind === "quiver" &&
+              targetItem.dynamicalSystem
+            ) {
+              const ds = targetItem.dynamicalSystem;
+              const nx = round4(targetWorld.x);
+              const ny = round4(targetWorld.y);
+              const nz = round4(targetWorld.z);
+              setGizmoDragReadout(
+                formatHandleDragReadout(h, { x: nx, y: ny, z: nz }),
+              );
+              setPlot3dItems((prev) =>
+                prev.map((it) =>
+                  it.id === h.itemId &&
+                  it.kind === "quiver" &&
+                  it.dynamicalSystem
+                    ? {
+                        ...it,
+                        dynamicalSystem: {
+                          ...ds,
+                          initialConditions: ds.initialConditions.map((c) =>
+                            c.id === h.icId ? { ...c, x: nx, y: ny, z: nz } : c,
+                          ),
+                        },
+                      }
+                    : it,
+                ),
+              );
+            } else if (
+              h.kind === "vectorFieldPoincareCenter" &&
+              targetItem.kind === "quiver" &&
+              targetItem.dynamicalSystem
+            ) {
+              const ds = targetItem.dynamicalSystem;
+              const pc = ds.poincare ?? makeDefaultPoincare3D();
+              const nx = round4(targetWorld.x);
+              const ny = round4(targetWorld.y);
+              const nz = round4(targetWorld.z);
+              setGizmoDragReadout(
+                formatHandleDragReadout(h, { x: nx, y: ny, z: nz }),
+              );
+              setPlot3dItems((prev) =>
+                prev.map((it) =>
+                  it.id === h.itemId &&
+                  it.kind === "quiver" &&
+                  it.dynamicalSystem
+                    ? {
+                        ...it,
+                        dynamicalSystem: {
+                          ...ds,
+                          poincare: { ...pc, center: { x: nx, y: ny, z: nz } },
+                        },
+                      }
+                    : it,
+                ),
+              );
+            } else if (
+              h.kind === "vectorFieldPoincareNormal" &&
+              targetItem.kind === "quiver" &&
+              targetItem.dynamicalSystem
+            ) {
+              const ds = targetItem.dynamicalSystem;
+              const pc = ds.poincare ?? makeDefaultPoincare3D();
+              const dx = targetWorld.x - pc.center.x;
+              const dy = targetWorld.y - pc.center.y;
+              const dz = targetWorld.z - pc.center.z;
+              const len = Math.hypot(dx, dy, dz);
+              if (len > 1e-4) {
+                const nVec = {
+                  x: round4(dx / len),
+                  y: round4(dy / len),
+                  z: round4(dz / len),
+                };
+                setGizmoDragReadout(formatHandleDragReadout(h, nVec));
+                setPlot3dItems((prev) =>
+                  prev.map((it) =>
+                    it.id === h.itemId &&
+                    it.kind === "quiver" &&
+                    it.dynamicalSystem
+                      ? {
+                          ...it,
+                          dynamicalSystem: {
+                            ...ds,
+                            poincare: { ...pc, normal: nVec },
+                          },
+                        }
+                      : it,
+                  ),
+                );
+              }
+            } else if (
               h.kind === "vectorFieldDiffPoint" &&
               targetItem.kind === "quiver"
             ) {
@@ -12454,6 +13550,7 @@ export default function Gpu2dPlotApp() {
         let nextHoverAxis: GizmoAxisHandle | null = null;
 
         // 1. Check currently displayed gizmo arrows first for seamless hover handoff from marker to axis handle
+        let insideActiveGizmoArea = false;
         if (gz && !isCurveBoundHandle3D(gz.handle)) {
           const hov = pickGizmoHandle(
             pos,
@@ -12467,6 +13564,17 @@ export default function Gpu2dPlotApp() {
           if (hov) {
             nextHoverHandle = gz.handle;
             nextHoverAxis = hov;
+            insideActiveGizmoArea = true;
+          } else {
+            insideActiveGizmoArea = isPointerInGizmoArea(
+              pos,
+              gz.origin,
+              gz.scale,
+              viewProj,
+              canvasSize.width,
+              canvasSize.height,
+              gz.config,
+            );
           }
         }
 
@@ -12496,6 +13604,16 @@ export default function Gpu2dPlotApp() {
               nextHoverHandle = cand.handle;
             }
           }
+        }
+
+        // 3. Keep the active hovered gizmo visible while the pointer stays within the gizmo area
+        if (
+          !nextHoverHandle &&
+          insideActiveGizmoArea &&
+          gz &&
+          !isCurveBoundHandle3D(gz.handle)
+        ) {
+          nextHoverHandle = gz.handle;
         }
 
         setHoveredHandle3d((prev) =>
@@ -12538,7 +13656,11 @@ export default function Gpu2dPlotApp() {
         if (hoveredCriticalPoint3d !== null) setHoveredCriticalPoint3d(null);
       }
 
-      if (mode3d === "inspect") {
+      if (
+        mode3d === "inspect" &&
+        !isInteracting3dRef.current &&
+        !drag3dRef.current
+      ) {
         const ray = screenToRay3D(
           pos.x,
           pos.y,
@@ -12942,6 +14064,7 @@ export default function Gpu2dPlotApp() {
       const d3 = drag3dRef.current;
       drag3dRef.current = null;
       setActiveInteraction3d(null);
+      endInteraction3d();
       setActiveGizmoHandle3d(null);
       setGizmoDragReadout(null);
       pointerDownPosRef.current = null;
@@ -12977,7 +14100,7 @@ export default function Gpu2dPlotApp() {
                 : h;
             };
 
-            if (mode3d !== "edit") {
+            if (mode3d !== "edit" && complexMode !== "fractal") {
               // Select complex feature marker if clicked
               let hitFeat: ComplexFeature | null = null;
               let minD = 16;
@@ -13093,6 +14216,47 @@ export default function Gpu2dPlotApp() {
                   normal: hit.normal,
                 },
               ]);
+            }
+          } else if (workspaceTab === "3d" && mode3d === "orbit") {
+            // Click an equilibrium stability marker to select & expand its 3x3 Jacobian readout
+            if (ode3dEquilibria.size > 0) {
+              const { viewProj } = getViewProjectionMatrix(
+                displayCamera3d,
+                canvasSize.width,
+                canvasSize.height,
+                false,
+                effectiveBounds3d,
+              );
+              let bestEq: { itemId: string; eqIndex: number } | null = null;
+              let bestDist = 14;
+              for (const [itemId, eqs] of ode3dEquilibria) {
+                for (let idx = 0; idx < eqs.length; idx++) {
+                  const eq = eqs[idx];
+                  const sc = projectWorldToScreen(
+                    { x: eq.x, y: eq.y, z: eq.z },
+                    viewProj,
+                    canvasSize.width,
+                    canvasSize.height,
+                  );
+                  if (!sc) continue;
+                  const dist = Math.hypot(sc.x - pos.x, sc.y - pos.y);
+                  if (dist < bestDist) {
+                    bestDist = dist;
+                    bestEq = { itemId, eqIndex: idx };
+                  }
+                }
+              }
+              if (bestEq) {
+                setSelectedEquilibrium3d((prev) =>
+                  prev?.itemId === bestEq!.itemId &&
+                  prev?.eqIndex === bestEq!.eqIndex
+                    ? null
+                    : bestEq,
+                );
+                if (selectedPlot3dId !== bestEq.itemId) {
+                  setSelectedPlot3dId(bestEq.itemId);
+                }
+              }
             }
           } else if (workspaceTab === "3d" && mode3d === "edit") {
             // In edit mode, clicking empty surface adds a vertex to the selected object's active polyline path
@@ -13257,7 +14421,7 @@ export default function Gpu2dPlotApp() {
       const zClick: Complex = { re: w.x, im: w.y };
 
       // Check feature marker selection first (works in Pan and Inspect modes)
-      if (mode !== "contour") {
+      if (mode !== "contour" && complexMode !== "fractal") {
         let hitFeat: ComplexFeature | null = null;
         let minD = 14;
         for (const f of complexFeatures) {
@@ -13757,6 +14921,7 @@ export default function Gpu2dPlotApp() {
         syncModifierKeysState(e.shiftKey, true);
         updatePointerOverlayScreen({ x, y });
         if (is3DRef.current) {
+          pulseWheelInteraction3d();
           const snap = latest3dRef.current;
           const { viewProj, eye } = getViewProjectionMatrix(
             snap.displayCamera3d,
@@ -13802,6 +14967,7 @@ export default function Gpu2dPlotApp() {
         return;
       }
       if (is3DRef.current) {
+        pulseWheelInteraction3d();
         setCamera3d((prev) => zoomCamera3D(prev, e.deltaY));
         return;
       }
@@ -13810,12 +14976,107 @@ export default function Gpu2dPlotApp() {
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
-  }, [syncModifierKeysState, updatePointerOverlayScreen]);
+  }, [
+    syncModifierKeysState,
+    updatePointerOverlayScreen,
+    pulseWheelInteraction3d,
+  ]);
+
+  const frameComplexViewport = useCallback(
+    (vp: ComplexViewportBounds) => {
+      const w = Math.max(1, canvasSize.width);
+      const h = Math.max(1, canvasSize.height);
+      const xSpan = Math.max(1e-6, vp.xMax - vp.xMin);
+      const ySpan = Math.max(1e-6, vp.yMax - vp.yMin);
+      const scale = Math.max(4, Math.min(w / xSpan, h / ySpan));
+      const cx = 0.5 * (vp.xMin + vp.xMax);
+      const cy = 0.5 * (vp.yMin + vp.yMax);
+      setTransform({
+        scaleX: scale,
+        scaleY: scale,
+        offsetX: w * 0.5 - cx * scale,
+        offsetY: h * 0.5 + cy * scale,
+      });
+      setBounds3d((prev) => ({
+        ...prev,
+        xMin: vp.xMin,
+        xMax: vp.xMax,
+        yMin: vp.yMin,
+        yMax: vp.yMax,
+      }));
+      setCamera3d((prev) => ({
+        ...prev,
+        target: { x: cx, y: cy, z: prev.target.z },
+      }));
+    },
+    [canvasSize.width, canvasSize.height],
+  );
+
+  const handleChangeComplexMode = useCallback(
+    (nextMode: ComplexWorkspaceMode) => {
+      setComplexMode(nextMode);
+      setHoverHit3d(null);
+      if (nextMode === "fractal") {
+        if (mode === "contour") setMode("pan");
+        if (mode3d === "edit") setMode3d("orbit");
+        if (!fractalFramedOnceRef.current) {
+          fractalFramedOnceRef.current = true;
+          frameComplexViewport(complexFractalConfig.recommendedViewport);
+        }
+      }
+    },
+    [
+      complexFractalConfig.recommendedViewport,
+      frameComplexViewport,
+      mode,
+      mode3d,
+    ],
+  );
+
+  const handleSelectFractalPreset = useCallback(
+    (presetId: string) => {
+      const preset = getFractalPresetById(presetId);
+      if (!preset) return;
+      fractalFramedOnceRef.current = true;
+      setComplexFractalConfig((prev) =>
+        makeFractalConfigFromPreset(preset, prev),
+      );
+      frameComplexViewport(preset.config.recommendedViewport);
+    },
+    [frameComplexViewport],
+  );
+
+  const handleResetFractalView = useCallback(() => {
+    fractalFramedOnceRef.current = true;
+    frameComplexViewport(complexFractalConfig.recommendedViewport);
+  }, [complexFractalConfig.recommendedViewport, frameComplexViewport]);
 
   const handleResetView = () => {
     if (is3DViewport) {
+      if (workspaceTab === "complex" && complexMode === "fractal") {
+        const vp = complexFractalConfig.recommendedViewport;
+        const cx = 0.5 * (vp.xMin + vp.xMax);
+        const cy = 0.5 * (vp.yMin + vp.yMax);
+        setBounds3d((prev) => ({
+          ...prev,
+          xMin: vp.xMin,
+          xMax: vp.xMax,
+          yMin: vp.yMin,
+          yMax: vp.yMax,
+        }));
+        setCamera3d({
+          ...DEFAULT_CAMERA_3D,
+          target: { x: cx, y: cy, z: DEFAULT_CAMERA_3D.target.z },
+        });
+        setAxisScale3d({ x: 1, y: 1, z: 1 });
+        return;
+      }
       setCamera3d(DEFAULT_CAMERA_3D);
       setAxisScale3d({ x: 1, y: 1, z: 1 });
+      return;
+    }
+    if (coordSystem === "complex" && complexMode === "fractal") {
+      handleResetFractalView();
       return;
     }
     const base = makeDefaultTransform(canvasSize.width, canvasSize.height);
@@ -14743,6 +16004,73 @@ export default function Gpu2dPlotApp() {
     [discreteMapItems],
   );
 
+  const handleApplyDiscretePreset = useCallback(
+    (itemId: string, preset: DiscreteAttractorPreset2D) => {
+      for (const [k, cfg] of Object.entries(preset.params)) {
+        params.setConfig(k, {
+          value: cfg.value,
+          min: cfg.min,
+          max: cfg.max,
+          step: cfg.step,
+        });
+      }
+      setVisualizations((prev) =>
+        prev.map((item) => {
+          if (item.id !== itemId || item.kind !== "discreteMap") return item;
+          const attr = { ...DEFAULT_DISCRETE_ATTRACTOR, ...item.attractor };
+          return {
+            ...item,
+            name: preset.name,
+            xExpr: preset.xExpr,
+            yExpr: preset.yExpr,
+            escapeRadius: preset.escapeRadius,
+            iterations: preset.orbitIterations,
+            transient: 0,
+            attractor: {
+              ...attr,
+              enabled: true,
+              iterations: preset.attractorIterations,
+              transient: preset.attractorTransient,
+              ...(preset.renderMode ? { renderMode: preset.renderMode } : {}),
+            },
+            initialConditions: [
+              {
+                id: `${itemId}-ic-preset-${Date.now()}`,
+                label: "C₁",
+                x: preset.ic.x,
+                y: preset.ic.y,
+                color: "#06b6d4",
+                visible: true,
+              },
+            ],
+          };
+        }),
+      );
+      setDiscreteMapAnimations((prev) => {
+        if (!(itemId in prev)) return prev;
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      });
+      const b = preset.bounds;
+      const w = Math.max(120, canvasSize.width);
+      const h = Math.max(120, canvasSize.height);
+      const spanX = Math.max(1e-3, b.xMax - b.xMin);
+      const spanY = Math.max(1e-3, b.yMax - b.yMin);
+      const pad = 1.12;
+      const scale = Math.min(w / (spanX * pad), h / (spanY * pad));
+      const cx = (b.xMin + b.xMax) * 0.5;
+      const cy = (b.yMin + b.yMax) * 0.5;
+      setTransform({
+        scaleX: scale,
+        scaleY: scale,
+        offsetX: w * 0.5 - cx * scale,
+        offsetY: h * 0.5 + cy * scale,
+      });
+    },
+    [params, canvasSize.width, canvasSize.height],
+  );
+
   const addTangentForFn = (functionId: string) => {
     const centerX = screenToWorld(
       canvasSize.width * 0.5,
@@ -15298,6 +16626,88 @@ export default function Gpu2dPlotApp() {
               calcResults={calc3dResultsWithGradient}
               selectedHandle={selectedHandle3d}
               onSelectHandle={setSelectedHandle3d}
+              ode3dTrajectories={ode3dTrajectories}
+              ode3dEquilibria={ode3dEquilibria}
+              ode3dPoincareCrossings={ode3dPoincareCrossings}
+              dynamics3dResults={dynamics3dJobs.resultsByItem}
+              dynamics3dGpuAvailable={dynamics3dJobs.gpuAvailable}
+              paramValues={params.values}
+              onRunDynamics3dJob={dynamics3dJobs.runJob}
+              onCancelDynamics3dJob={dynamics3dJobs.cancelJob}
+              onOpenDynamics3dTray={(itemId, view, sliceKind) => {
+                setDynamics3dTrayItemId(itemId);
+                setDynamics3dTrayView(view);
+                if (sliceKind) setDynamics3dTraySliceKind(sliceKind);
+                setDynamics3dTrayOpen(true);
+              }}
+              onApplyDynamics3dPreset={(itemId, preset) => {
+                for (const [k, v] of Object.entries(preset.params)) {
+                  const spec = params.getSpec(k);
+                  params.setConfig(k, {
+                    value: v,
+                    min: v < spec.min ? Math.floor(v * 1.25) : spec.min,
+                    max: v > spec.max ? Math.ceil(v * 1.25) : spec.max,
+                  });
+                }
+                setDomainMode3d("custom");
+                setBounds3d({ ...preset.bounds });
+                const icId = `${itemId}-preset-${preset.id}`;
+                setPlot3dItems((prev) =>
+                  prev.map((it) => {
+                    if (it.id !== itemId || it.kind !== "quiver") return it;
+                    const baseDs =
+                      it.dynamicalSystem ??
+                      makeDefaultVectorFieldDynamicalSystem3D();
+                    return {
+                      ...it,
+                      name: preset.name,
+                      pExpr: preset.pExpr,
+                      qExpr: preset.qExpr,
+                      rExpr: preset.rExpr,
+                      dynamicalSystem: {
+                        ...baseDs,
+                        enabled: true,
+                        showDirectionField: false,
+                        showTrajectories: true,
+                        solver: {
+                          ...baseDs.solver,
+                          method: "rk45",
+                          tMax: preset.tMax,
+                          fixedStep: preset.fixedStep,
+                          maxStep: preset.maxStep,
+                          maxSteps: preset.maxSteps,
+                          direction: "forward",
+                        },
+                        initialConditions: [
+                          {
+                            id: icId,
+                            label: "C₁",
+                            x: preset.ic.x,
+                            y: preset.ic.y,
+                            z: preset.ic.z,
+                            color: "#2563eb",
+                            visible: true,
+                            direction: "forward",
+                          },
+                        ],
+                        bifurcation: preset.bifurcation
+                          ? {
+                              ...(baseDs.bifurcation ??
+                                makeDefaultBifurcation3D()),
+                              parameterName: preset.bifurcation.parameterName,
+                              paramMin: preset.bifurcation.paramMin,
+                              paramMax: preset.bifurcation.paramMax,
+                            }
+                          : baseDs.bifurcation,
+                      },
+                    };
+                  }),
+                );
+                setSelectedEquilibrium3d(null);
+                setSelectedHandle3d({ kind: "vectorFieldOdeIC", itemId, icId });
+              }}
+              selectedEquilibrium={selectedEquilibrium3d}
+              onSelectEquilibrium={setSelectedEquilibrium3d}
               hoveredCriticalPoint={hoveredCriticalPoint3d}
               onHoverCriticalPoint={setHoveredCriticalPoint3d}
               pins={pins3d}
@@ -15589,6 +16999,15 @@ export default function Gpu2dPlotApp() {
                   setMode("contour");
                 }
               }}
+              complexMode={complexMode}
+              onChangeComplexMode={handleChangeComplexMode}
+              fractalConfig={complexFractalConfig}
+              compiledFractal={compiledFractal}
+              onUpdateFractal={(patch) =>
+                setComplexFractalConfig((prev) => ({ ...prev, ...patch }))
+              }
+              onSelectFractalPreset={handleSelectFractalPreset}
+              onResetFractalView={handleResetFractalView}
             />
           ) : coordSystem === "polar" ? (
             <>
@@ -15885,6 +17304,8 @@ export default function Gpu2dPlotApp() {
                 discreteMapLyapunovs={discreteMapLyapunovs}
                 discreteMapPeriodic={discreteMapPeriodic}
                 discreteMapBasinLegends={fieldSceneData.basinLegends}
+                discreteMapBasinStatus={discreteMapBasinStatus}
+                onApplyDiscretePreset={handleApplyDiscretePreset}
                 discreteMapAnimations={discreteMapAnimMap}
                 onToggleDiscreteAnimation={handleToggleDiscreteAnimation}
                 onStepDiscreteAnimation={handleStepDiscreteAnimation}
@@ -16537,7 +17958,14 @@ export default function Gpu2dPlotApp() {
                   </div>
                   <div
                     className="h-2 w-full rounded-[1px] border border-text/12 dark:border-white/12"
-                    style={{ background: complexHueLegendCss }}
+                    style={{
+                      background: scene3dContent.legend.colormap
+                        ? rampCss(
+                            getRampDef(scene3dContent.legend.colormap),
+                            scene3dContent.legend.reverse,
+                          )
+                        : complexHueLegendCss,
+                    }}
                   />
                   <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-text/70">
                     <span>{scene3dContent.legend.min.toFixed(2)}</span>
@@ -16587,10 +18015,59 @@ export default function Gpu2dPlotApp() {
               </div>
             )}
 
-            {/* Optional Complex argument hue legend (2D) */}
+            {/* Optional Complex argument hue / fractal ramp legend (2D) */}
             {!is3DViewport &&
               coordSystem === "complex" &&
-              complexRenderConfig.showHueLegend && (
+              complexRenderConfig.showHueLegend &&
+              (complexMode === "fractal" ? (
+                <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-48 space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-text/75">
+                    <span>
+                      {complexFractalConfig.method === "escapeTime"
+                        ? complexFractalConfig.smoothColoring
+                          ? "Smooth N"
+                          : "Escape N"
+                        : "Root Basins"}
+                    </span>
+                    <span className="font-mono truncate max-w-24">
+                      {complexFractalConfig.method === "escapeTime" ||
+                      complexFractalConfig.rootColorMode === "rampByRoot"
+                        ? `${getRampDef(complexFractalConfig.colorRamp).name}${complexFractalConfig.reverseRamp ? " (rev)" : ""}`
+                        : "OKLCH"}
+                    </span>
+                  </div>
+                  <div
+                    className="h-2.5 w-full rounded-[1px] border border-text/15 dark:border-white/15"
+                    style={{
+                      background:
+                        complexFractalConfig.method === "escapeTime" ||
+                        complexFractalConfig.rootColorMode === "rampByRoot"
+                          ? rampCss(
+                              getRampDef(complexFractalConfig.colorRamp),
+                              complexFractalConfig.reverseRamp,
+                            )
+                          : complexHueLegendCss,
+                    }}
+                  />
+                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-text/75">
+                    {complexFractalConfig.method === "escapeTime" ? (
+                      <>
+                        <span>0</span>
+                        <span>
+                          {Math.round(complexFractalConfig.maxIterations * 0.5)}
+                        </span>
+                        <span>{complexFractalConfig.maxIterations}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>−π</span>
+                        <span>arg(z*)</span>
+                        <span>+π</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ) : (
                 <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-48 space-y-1">
                   <div className="flex items-center justify-between text-[10px] text-text/75">
                     <span>arg(f(z))</span>
@@ -16608,7 +18085,7 @@ export default function Gpu2dPlotApp() {
                     <span>{angleUnit === "deg" ? "+180°" : "+π"}</span>
                   </div>
                 </div>
-              )}
+              ))}
 
             {/* Live Complex pointer inspection HUD (2D) */}
             {!is3DViewport && coordSystem === "complex" && (
@@ -16620,6 +18097,9 @@ export default function Gpu2dPlotApp() {
                 showDerivative={complexInspectionConfig.showDerivative}
                 angleUnit={angleUnit}
                 subscribePointer={subscribeComplexPointer}
+                complexMode={complexMode}
+                fractalConfig={complexFractalConfig}
+                compiledFractal={activeCompiledFractal}
               />
             )}
 
@@ -16633,7 +18113,51 @@ export default function Gpu2dPlotApp() {
             )}
           </>
         }
-        dockedBottom={<MathKeyboardTray />}
+        dockedBottom={
+          <>
+            {is3DViewport && dynamics3dTrayOpen && dynamics3dTrayItemId && (
+              <Plot3DDynamicsTray
+                open={dynamics3dTrayOpen}
+                onClose={() => {
+                  setDynamics3dTrayOpen(false);
+                  setHighlightedPoincareWorld3d(null);
+                }}
+                view={dynamics3dTrayView}
+                onChangeView={setDynamics3dTrayView}
+                sliceKind={dynamics3dTraySliceKind}
+                onChangeSliceKind={setDynamics3dTraySliceKind}
+                itemName={
+                  plot3dItems.find((it) => it.id === dynamics3dTrayItemId)
+                    ?.name ?? "Dynamical system"
+                }
+                poincareCrossings={
+                  ode3dPoincareCrossings.get(dynamics3dTrayItemId) ?? []
+                }
+                onSelectPoincareWorld={setHighlightedPoincareWorld3d}
+                bifurcation={
+                  dynamics3dJobs.resultsByItem.get(dynamics3dTrayItemId)
+                    ?.bifurcation
+                }
+                onJumpParameter={(paramName, val) => {
+                  params.setValue(paramName, Number(val.toFixed(4)));
+                }}
+                lyapunov={
+                  dynamics3dJobs.resultsByItem.get(dynamics3dTrayItemId)
+                    ?.lyapunov
+                }
+                basinSlice={
+                  dynamics3dJobs.resultsByItem.get(dynamics3dTrayItemId)
+                    ?.basinSlice
+                }
+                ftleSlice={
+                  dynamics3dJobs.resultsByItem.get(dynamics3dTrayItemId)
+                    ?.ftleSlice
+                }
+              />
+            )}
+            <MathKeyboardTray />
+          </>
+        }
       />
     </MathKeyboardProvider>
   );

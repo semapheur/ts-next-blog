@@ -109,7 +109,7 @@ export const MATH_CONTEXT_VARS: Record<MathExprContextKind, ReadonlySet<string>>
   surface3d_spherical: new Set(["theta", "θ", "phi", "φ"]),
   parametric3d_surface: new Set(["u", "v"]),
   parametric3d_curve: new Set(["t"]),
-  scalar3d: new Set(["x", "y", "z", "r", "theta", "θ", "phi", "φ", "rho", "ρ"]),
+  scalar3d: new Set(["x", "y", "z", "r", "theta", "phi", "rho"]),
   complex: new Set(["z"]),
 };
 
@@ -324,4 +324,145 @@ export function filterAutocompleteItems(prefix: string, limit = 7): MathAutocomp
 
 export function getTemplatesByCategory(category: MathKeyboardCategoryId): MathTemplateSpec[] {
   return MATH_TEMPLATES.filter((t) => t.category === category);
+}
+
+// ============================================================================
+// Greek Letters & LaTeX-like Command Insertion Catalog
+// ============================================================================
+
+export interface GreekLatexCommand {
+  command: string; // e.g. "alpha" (entered as "\alpha")
+  symbol: string; // e.g. "α"
+  name: string; // e.g. "Alpha"
+  uppercase?: boolean;
+}
+
+export const GREEK_LATEX_COMMANDS: GreekLatexCommand[] = [
+  // Lowercase Greek
+  { command: "alpha", symbol: "α", name: "alpha" },
+  { command: "beta", symbol: "β", name: "beta" },
+  { command: "gamma", symbol: "γ", name: "gamma" },
+  { command: "delta", symbol: "δ", name: "delta" },
+  { command: "epsilon", symbol: "ε", name: "epsilon" },
+  { command: "varepsilon", symbol: "ε", name: "epsilon (variant)" },
+  { command: "zeta", symbol: "ζ", name: "zeta" },
+  { command: "eta", symbol: "η", name: "eta" },
+  { command: "theta", symbol: "θ", name: "theta" },
+  { command: "vartheta", symbol: "ϑ", name: "theta (variant)" },
+  { command: "iota", symbol: "ι", name: "iota" },
+  { command: "kappa", symbol: "κ", name: "kappa" },
+  { command: "lambda", symbol: "λ", name: "lambda" },
+  { command: "mu", symbol: "μ", name: "mu" },
+  { command: "nu", symbol: "ν", name: "nu" },
+  { command: "xi", symbol: "ξ", name: "xi" },
+  { command: "omicron", symbol: "ο", name: "omicron" },
+  { command: "pi", symbol: "π", name: "pi (constant)" },
+  { command: "rho", symbol: "ρ", name: "rho" },
+  { command: "varrho", symbol: "ϱ", name: "rho (variant)" },
+  { command: "sigma", symbol: "σ", name: "sigma" },
+  { command: "varsigma", symbol: "ς", name: "sigma (final)" },
+  { command: "tau", symbol: "τ", name: "tau" },
+  { command: "upsilon", symbol: "υ", name: "upsilon" },
+  { command: "phi", symbol: "φ", name: "phi" },
+  { command: "varphi", symbol: "ϕ", name: "phi (variant)" },
+  { command: "chi", symbol: "χ", name: "chi" },
+  { command: "psi", symbol: "ψ", name: "psi" },
+  { command: "omega", symbol: "ω", name: "omega" },
+  // Uppercase Greek
+  { command: "Gamma", symbol: "Γ", name: "Gamma", uppercase: true },
+  { command: "Delta", symbol: "Δ", name: "Delta", uppercase: true },
+  { command: "Theta", symbol: "Θ", name: "Theta", uppercase: true },
+  { command: "Lambda", symbol: "Λ", name: "Lambda", uppercase: true },
+  { command: "Xi", symbol: "Ξ", name: "Xi", uppercase: true },
+  { command: "Pi", symbol: "Π", name: "Pi", uppercase: true },
+  { command: "Sigma", symbol: "Σ", name: "Sigma", uppercase: true },
+  { command: "Upsilon", symbol: "Υ", name: "Upsilon", uppercase: true },
+  { command: "Phi", symbol: "Φ", name: "Phi", uppercase: true },
+  { command: "Psi", symbol: "Ψ", name: "Psi", uppercase: true },
+  { command: "Omega", symbol: "Ω", name: "Omega", uppercase: true },
+];
+
+export const GREEK_COMMAND_MAP: Record<string, string> = Object.fromEntries(
+  GREEK_LATEX_COMMANDS.map((entry) => [entry.command, entry.symbol]),
+);
+
+const GREEK_CHAR_RE = /^[\u0370-\u03FF\u1F00-\u1FFF]$/;
+const GREEK_UPPER_RE = /^[\u0391-\u03A9]$/;
+
+/** Returns true if `ch` is a single Unicode Greek letter. */
+export function isGreekLetter(ch: string): boolean {
+  return ch.length === 1 && GREEK_CHAR_RE.test(ch);
+}
+
+/** Returns true if `ch` is an uppercase Unicode Greek letter (rendered upright). */
+export function isUppercaseGreekLetter(ch: string): boolean {
+  return ch.length === 1 && GREEK_UPPER_RE.test(ch);
+}
+
+/**
+ * Replaces LaTeX-like Greek commands (e.g. `\alpha`, `\beta`, `\sigma`, `\Delta`)
+ * with their corresponding Unicode Greek characters.
+ *
+ * When `onlyDelimited` is true, only commands followed by a non-letter delimiter
+ * (e.g. space, operator, paren) are converted so mid-typing in plain inputs stays smooth.
+ */
+export function replaceLatexGreekCommands(
+  text: string,
+  options?: { onlyDelimited?: boolean },
+): string {
+  if (!text.includes("\\")) return text;
+  const pattern = options?.onlyDelimited
+    ? /\\([a-zA-Z]+)(?=[^a-zA-Z])/g
+    : /\\([a-zA-Z]+)/g;
+  return text.replace(pattern, (full, cmd: string) => {
+    const mapped = GREEK_COMMAND_MAP[cmd];
+    return mapped ?? full;
+  });
+}
+
+export interface GreekLatexAutocompleteItem {
+  command: string;
+  symbol: string;
+  name: string;
+  signature: string;
+  description: string;
+  kind: "greek";
+}
+
+/** Filters Greek LaTeX commands by prefix (case-sensitive priority for `\Gamma` vs `\gamma`). */
+export function filterGreekLatexCommands(
+  prefix: string,
+  limit = 8,
+): GreekLatexAutocompleteItem[] {
+  const q = prefix.trim();
+  const qLower = q.toLowerCase();
+  const exact: GreekLatexAutocompleteItem[] = [];
+  const startsCase: GreekLatexAutocompleteItem[] = [];
+  const startsInsensitive: GreekLatexAutocompleteItem[] = [];
+  const contains: GreekLatexAutocompleteItem[] = [];
+
+  for (const entry of GREEK_LATEX_COMMANDS) {
+    const item: GreekLatexAutocompleteItem = {
+      command: entry.command,
+      symbol: entry.symbol,
+      name: entry.name,
+      signature: `\\${entry.command}`,
+      description: `${entry.symbol}  (${entry.name})`,
+      kind: "greek",
+    };
+    if (!q) {
+      startsCase.push(item);
+      continue;
+    }
+    if (entry.command === q) {
+      exact.push(item);
+    } else if (entry.command.startsWith(q)) {
+      startsCase.push(item);
+    } else if (entry.command.toLowerCase().startsWith(qLower)) {
+      startsInsensitive.push(item);
+    } else if (entry.command.toLowerCase().includes(qLower)) {
+      contains.push(item);
+    }
+  }
+  return [...exact, ...startsCase, ...startsInsensitive, ...contains].slice(0, limit);
 }

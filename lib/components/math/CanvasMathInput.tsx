@@ -6,6 +6,7 @@ import {
   deleteBackwardAtCursor,
   deleteForwardAtCursor,
   getIdentifierPrefixBeforeCursor,
+  getLatexCommandBeforeCursor,
   getNormalizedSelectionRange,
   insertSuperscriptAtCursor,
   insertTemplateAtCursor,
@@ -17,6 +18,7 @@ import {
   moveCursorVertical,
   parseMathJsToAst,
   replaceIdentifierWithAutocomplete,
+  replaceLatexCommandAtCursor,
   serializeAst,
   type MathCursor,
   type MathSelection,
@@ -30,7 +32,11 @@ import {
   type LayoutResult,
 } from "lib/mathEditor/mathCanvasLayout";
 import {
+  GREEK_COMMAND_MAP,
   filterAutocompleteItems,
+  filterGreekLatexCommands,
+  replaceLatexGreekCommands,
+  type GreekLatexAutocompleteItem,
   type MathAutocompleteItem,
   type MathTemplateSpec,
 } from "lib/mathEditor/mathCatalog";
@@ -179,22 +185,33 @@ export default function CanvasMathInput({
     onIncompleteChangeRef.current?.(incomplete);
   }, [incomplete]);
 
-  const prefixInfo = useMemo(
-    () =>
-      focused
-        ? getIdentifierPrefixBeforeCursor(root, cursor)
-        : { prefix: "", length: 0 },
+  const latexCmdInfo = useMemo(
+    () => (focused ? getLatexCommandBeforeCursor(root, cursor) : null),
     [focused, root, cursor],
   );
 
-  const acItems = useMemo<MathAutocompleteItem[]>(() => {
-    if (!focused || acDismissed || prefixInfo.prefix.length < 2) return [];
+  const prefixInfo = useMemo(
+    () =>
+      focused && !latexCmdInfo
+        ? getIdentifierPrefixBeforeCursor(root, cursor)
+        : { prefix: "", length: 0 },
+    [focused, latexCmdInfo, root, cursor],
+  );
+
+  const acItems = useMemo<
+    Array<MathAutocompleteItem | GreekLatexAutocompleteItem>
+  >(() => {
+    if (!focused || acDismissed) return [];
+    if (latexCmdInfo) {
+      return filterGreekLatexCommands(latexCmdInfo.command, 8);
+    }
+    if (prefixInfo.prefix.length < 2) return [];
     return filterAutocompleteItems(prefixInfo.prefix, 6);
-  }, [focused, acDismissed, prefixInfo.prefix]);
+  }, [focused, acDismissed, latexCmdInfo, prefixInfo.prefix]);
 
   useEffect(() => {
     setAcIndex(0);
-  }, [prefixInfo.prefix]);
+  }, [prefixInfo.prefix, latexCmdInfo?.command]);
 
   const commit = useCallback(
     (
@@ -430,7 +447,24 @@ export default function CanvasMathInput({
   ]);
 
   const acceptAutocomplete = useCallback(
-    (item: MathAutocompleteItem) => {
+    (item: MathAutocompleteItem | GreekLatexAutocompleteItem) => {
+      if (item.kind === "greek") {
+        const info = getLatexCommandBeforeCursor(
+          rootRef.current,
+          cursorRef.current,
+        );
+        if (!info) return;
+        const res = replaceLatexCommandAtCursor(
+          rootRef.current,
+          cursorRef.current,
+          info.length,
+          item.symbol,
+        );
+        commit(res.root, res.cursor, null);
+        setAcDismissed(true);
+        focusInput();
+        return;
+      }
       const info = getIdentifierPrefixBeforeCursor(
         rootRef.current,
         cursorRef.current,
@@ -453,7 +487,7 @@ export default function CanvasMathInput({
   const handleKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     const mod = e.ctrlKey || e.metaKey;
 
-    // Autocomplete keyboard control
+    // Autocomplete keyboard control (functions & LaTeX Greek commands)
     if (acItems.length > 0 && !mod) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -472,6 +506,59 @@ export default function CanvasMathInput({
       }
       if (e.key === "Escape") {
         e.preventDefault();
+        setAcDismissed(true);
+        return;
+      }
+    }
+
+    // Auto-convert exact LaTeX Greek commands (e.g. \alpha, \beta, \sigma, \rho)
+    // when followed by space, operator, or delimiter.
+    if (!mod && !e.altKey) {
+      const cmdInfo = getLatexCommandBeforeCursor(
+        rootRef.current,
+        cursorRef.current,
+      );
+      const exactGreek = cmdInfo?.command
+        ? GREEK_COMMAND_MAP[cmdInfo.command]
+        : undefined;
+      if (
+        cmdInfo &&
+        exactGreek &&
+        (e.key === " " ||
+          e.key === "+" ||
+          e.key === "-" ||
+          e.key === "*" ||
+          e.key === "/" ||
+          e.key === "^" ||
+          e.key === "(" ||
+          e.key === ")" ||
+          e.key === "," ||
+          e.key === "|")
+      ) {
+        e.preventDefault();
+        const replaced = replaceLatexCommandAtCursor(
+          rootRef.current,
+          cursorRef.current,
+          cmdInfo.length,
+          exactGreek,
+        );
+        if (e.key === " ") {
+          commit(replaced.root, replaced.cursor, null);
+        } else if (e.key === ")") {
+          commit(
+            replaced.root,
+            moveCursorRight(replaced.root, replaced.cursor),
+            null,
+          );
+        } else {
+          const withNext = insertTextAtCursor(
+            replaced.root,
+            replaced.cursor,
+            e.key,
+            null,
+          );
+          commit(withNext.root, withNext.cursor, null);
+        }
         setAcDismissed(true);
         return;
       }
@@ -763,9 +850,10 @@ export default function CanvasMathInput({
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
-    const text = e.clipboardData.getData("text");
-    if (!text) return;
+    const raw = e.clipboardData.getData("text");
+    if (!raw) return;
     e.preventDefault();
+    const text = replaceLatexGreekCommands(raw);
     // If empty expression, parse full math structure nicely
     if (rootRef.current.children.length === 0) {
       const parsed = parseMathJsToAst(text);
@@ -917,33 +1005,50 @@ export default function CanvasMathInput({
       {acItems.length > 0 && (
         <ul
           role="listbox"
-          aria-label="Math function suggestions"
+          aria-label={
+            latexCmdInfo
+              ? "Greek letter suggestions"
+              : "Math function suggestions"
+          }
           className="absolute left-0 right-0 top-full z-50 mt-0.5 max-h-48 overflow-y-auto rounded-sm border border-text/20 dark:border-white/20 bg-primary shadow-md"
         >
-          {acItems.map((item, idx) => (
-            <li
-              key={item.name}
-              role="option"
-              aria-selected={idx === acIndex}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                acceptAutocomplete(item);
-              }}
-              onMouseEnter={() => setAcIndex(idx)}
-              className={`flex items-center justify-between gap-2 px-2 py-1 text-[11px] cursor-pointer ${
-                idx === acIndex
-                  ? "bg-secondary/15 text-text"
-                  : "text-text/80 hover:bg-text/5 dark:hover:bg-white/5"
-              }`}
-            >
-              <span className="font-mono font-medium text-secondary dark:text-indigo-300">
-                {item.signature}
-              </span>
-              <span className="truncate text-[10px] text-text/55">
-                {item.description}
-              </span>
-            </li>
-          ))}
+          {acItems.map((item, idx) => {
+            const key =
+              item.kind === "greek" ? `greek_${item.command}` : item.name;
+            return (
+              <li
+                key={key}
+                role="option"
+                aria-selected={idx === acIndex}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  acceptAutocomplete(item);
+                }}
+                onMouseEnter={() => setAcIndex(idx)}
+                className={`flex items-center justify-between gap-2 px-2 py-1 text-[11px] cursor-pointer ${
+                  idx === acIndex
+                    ? "bg-secondary/15 text-text"
+                    : "text-text/80 hover:bg-text/5 dark:hover:bg-white/5"
+                }`}
+              >
+                <span className="font-mono font-medium text-secondary dark:text-indigo-300">
+                  {item.signature}
+                </span>
+                <span className="truncate text-[10px] text-text/55">
+                  {item.kind === "greek" ? (
+                    <>
+                      <span className="font-serif italic text-[12px] text-text/90 mr-1.5">
+                        {item.symbol}
+                      </span>
+                      {item.name}
+                    </>
+                  ) : (
+                    item.description
+                  )}
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

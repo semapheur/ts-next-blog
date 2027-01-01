@@ -16,6 +16,7 @@ import {
   deleteBackwardAtCursor,
   findPlaceholderCursors,
   getIdentifierPrefixBeforeCursor,
+  getLatexCommandBeforeCursor,
   insertFractionAtCursor,
   insertTemplateAtCursor,
   insertTextAtCursor,
@@ -25,13 +26,16 @@ import {
   moveCursorVertical,
   parseMathJsToAst,
   replaceIdentifierWithAutocomplete,
+  replaceLatexCommandAtCursor,
   serializeAst,
   type MathCursor,
 } from "./mathAst";
 import {
   filterAutocompleteItems,
+  filterGreekLatexCommands,
   getTemplatesByCategory,
   MATH_KEYBOARD_CATEGORIES,
+  replaceLatexGreekCommands,
 } from "./mathCatalog";
 import {
   DEFAULT_PARAM_CONFIG,
@@ -246,6 +250,68 @@ describe("mathParameters detection & clamping", () => {
     assert.equal(clampParamValue(-10, -5, 5), -5);
     assert.equal(formatParamValue(1.5, 0.1), "1.5");
     assert.equal(formatParamValue(-0, 0.1), "0");
+  });
+
+  it("recognizes Greek characters as independent parameters across contexts", () => {
+    assert.deepEqual(
+      extractParametersFromExpression("α * sin(γ * x) + β", "real2d"),
+      ["α", "γ", "β"],
+    );
+    assert.deepEqual(
+      extractParametersFromExpression("θ * x + φ + ρ", "real2d"),
+      ["θ", "φ", "ρ"],
+    );
+    // π remains the constant pi
+    assert.deepEqual(
+      extractParametersFromExpression("α * sin(π * x)", "real2d"),
+      ["α"],
+    );
+    // Lorenz Greek parameters in scalar3d vector field context
+    assert.deepEqual(
+      extractParametersFromExpressions([
+        { expr: "σ * (y - x)", context: "scalar3d" },
+        { expr: "x * (ρ - z) - y", context: "scalar3d" },
+        { expr: "x * y - β * z", context: "scalar3d" },
+      ]),
+      ["σ", "ρ", "β"],
+    );
+    // Coordinate Greek symbols remain excluded in their native coordinate contexts
+    assert.deepEqual(
+      extractParametersFromExpression("α + β * cos(θ)", "polar2d"),
+      ["α", "β"],
+    );
+    assert.deepEqual(
+      extractParametersFromExpression("λ * sin(φ) * cos(θ)", "surface3d_spherical"),
+      ["λ"],
+    );
+  });
+
+  it("supports LaTeX-like Greek command detection, filtering, and replacement", () => {
+    let root = parseMathJsToAst("");
+    let cursor: MathCursor = { path: [], index: 0 };
+    ({ root, cursor } = insertTextAtCursor(root, cursor, "\\sig"));
+    const cmd = getLatexCommandBeforeCursor(root, cursor);
+    assert.deepEqual(cmd, { command: "sig", length: 4 });
+    // Should not trigger regular math function autocomplete while after backslash
+    assert.deepEqual(getIdentifierPrefixBeforeCursor(root, cursor), { prefix: "", length: 0 });
+    const matches = filterGreekLatexCommands(cmd!.command);
+    assert.equal(matches[0]?.symbol, "σ");
+
+    ({ root, cursor } = replaceLatexCommandAtCursor(root, cursor, cmd!.length, matches[0].symbol));
+    ({ root, cursor } = insertTextAtCursor(root, cursor, "^2+\\beta"));
+    const cmdBeta = getLatexCommandBeforeCursor(root, cursor);
+    assert.deepEqual(cmdBeta, { command: "beta", length: 5 });
+    ({ root, cursor } = replaceLatexCommandAtCursor(root, cursor, cmdBeta!.length, "β"));
+    assert.equal(serializeAst(root).expression, "σ^2+β");
+
+    assert.equal(
+      replaceLatexGreekCommands("\\alpha * x + \\beta * \\Delta"),
+      "α * x + β * Δ",
+    );
+    assert.equal(
+      replaceLatexGreekCommands("\\alpha * x + \\bet", { onlyDelimited: true }),
+      "α * x + \\bet",
+    );
   });
 });
 
