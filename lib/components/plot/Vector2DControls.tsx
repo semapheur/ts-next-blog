@@ -33,6 +33,7 @@ import {
   PlotNumField,
   PlotRemoveButton,
   PlotSegmented,
+  PlotSelect,
   PlotVisibilityButton,
 } from "./PlotUiPrimitives";
 
@@ -126,27 +127,28 @@ function RefSelect({
   ariaLabel: string;
 }) {
   const hasCurrent = options.some((o) => o.refId === value);
+  const selectOptions = [
+    ...(!hasCurrent ? [{ value, label: "Unavailable / cycle" }] : []),
+    ...options.map((opt) => ({
+      value: opt.refId,
+      label: `${opt.label}${
+        opt.kind === "arithmetic"
+          ? " (sum)"
+          : opt.kind === "transform"
+            ? " (tx)"
+            : ""
+      }`,
+    })),
+  ];
   return (
-    <select
-      aria-label={ariaLabel}
+    <PlotSelect
+      ariaLabel={ariaLabel}
       value={value}
-      onChange={(e) => onChange(e.target.value)}
-      className="min-w-0 flex-1 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-1 text-[11px] text-text focus-visible:border-secondary focus-visible:outline-none"
-    >
-      {!hasCurrent && (
-        <option value={value}>Unavailable / cycle</option>
-      )}
-      {options.map((opt) => (
-        <option key={opt.refId} value={opt.refId}>
-          {opt.label}
-          {opt.kind === "arithmetic"
-            ? " (sum)"
-            : opt.kind === "transform"
-              ? " (tx)"
-              : ""}
-        </option>
-      ))}
-    </select>
+      size="sm"
+      className="min-w-0 flex-1"
+      options={selectOptions}
+      onChange={onChange}
+    />
   );
 }
 
@@ -975,24 +977,21 @@ export function Vector2DControls({
                     <span className="text-[10px] text-text/60 shrink-0">
                       Preset
                     </span>
-                    <select
-                      aria-label="Matrix preset"
+                    <PlotSelect<Vector2DMatrixPreset>
+                      ariaLabel="Matrix preset"
                       value={tx.preset}
-                      onChange={(e) =>
-                        applyPresetToTransform(
-                          tx,
-                          e.target.value as Vector2DMatrixPreset,
-                        )
-                      }
-                      className="min-w-0 flex-1 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-1 text-[11px] text-text focus-visible:border-secondary focus-visible:outline-none"
-                    >
-                      <option value="custom">Custom</option>
-                      <option value="rotation">Rotation</option>
-                      <option value="scale">Scale</option>
-                      <option value="reflection">Reflection</option>
-                      <option value="shear">Shear</option>
-                      <option value="projection">Orthogonal Projection</option>
-                    </select>
+                      size="sm"
+                      className="min-w-0 flex-1"
+                      options={[
+                        { value: "custom", label: "Custom" },
+                        { value: "rotation", label: "Rotation" },
+                        { value: "scale", label: "Scale" },
+                        { value: "reflection", label: "Reflection" },
+                        { value: "shear", label: "Shear" },
+                        { value: "projection", label: "Orthogonal Projection" },
+                      ]}
+                      onChange={(preset) => applyPresetToTransform(tx, preset)}
+                    />
                   </div>
 
                   {/* Preset parameters */}

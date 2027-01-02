@@ -5,6 +5,7 @@ import {
   displayToMath2D,
   getDisplayBounds2D,
   isAnyAxisNonlinear2D,
+  isLinearAxis,
   mathToDisplay,
   mathToDisplay2D,
   transformDirection2D,
@@ -305,8 +306,13 @@ export function getAxisScreenPositions2D(
   if (axisLayout === "border") {
     return { xAxisY: height, yAxisX: 0 };
   }
-  const originX = t.offsetX;
-  const originY = t.offsetY;
+  const scaling = t.axisScaling;
+  const hasLogX = scaling?.x.mode === "log";
+  const hasLogY = scaling?.y.mode === "log";
+  const dispZeroX = !hasLogX && scaling ? mathToDisplay(0, scaling.x) : 0;
+  const dispZeroY = !hasLogY && scaling ? mathToDisplay(0, scaling.y) : 0;
+  const originX = hasLogX ? -1 : dispZeroX * t.scaleX + t.offsetX;
+  const originY = hasLogY ? height + 1 : t.offsetY - dispZeroY * t.scaleY;
   let xAxisY = originY;
   if (originY < edgePad + 4) {
     xAxisY = 0;
@@ -750,14 +756,13 @@ function evalScreenY(
     return { wy: Number.NaN, sy: Number.NaN, finite: false };
   }
   const wy = fn(wx);
-  if (!Number.isFinite(wy) || Math.abs(wy) > 1e12) {
+  if (!Number.isFinite(wy)) {
     return { wy: Number.NaN, sy: Number.NaN, finite: false };
   }
-  const dy =
-    t.axisScaling && isAnyAxisNonlinear2D(t.axisScaling)
-      ? mathToDisplay(wy, t.axisScaling.y)
-      : wy;
-  if (!Number.isFinite(dy)) {
+  const nonlinearY =
+    t.axisScaling !== undefined && !isLinearAxis(t.axisScaling.y);
+  const dy = nonlinearY ? mathToDisplay(wy, t.axisScaling!.y) : wy;
+  if (!Number.isFinite(dy) || Math.abs(dy) > 1e12) {
     return { wy: Number.NaN, sy: Number.NaN, finite: false };
   }
   const sy = t.offsetY - dy * t.scaleY;
@@ -814,8 +819,17 @@ export function sampleRealFunction(
   const subdivideThresholdPx = Math.max(10, Math.min(18, height * 0.03));
   const maxDepth = 18;
   const maxSegments = 24000;
-  const maxEvalsPerInterval = 192;
+  const maxEvalsPerInterval = 96;
   const jumpDropPx = Math.max(4, halfWidth * 2.5);
+
+  // Golden-ratio jittered interior fractions across (0, 1) to avoid phase locking
+  // with periodic functions during high-frequency sub-pixel sampling.
+  const ENV_COUNT = 21;
+  const envFracs: number[] = [];
+  for (let k = 0; k < ENV_COUNT; k++) {
+    const jitter = (((k + 1) * 0.6180339887498949) % 1) - 0.5;
+    envFracs.push((k + 0.5 + jitter * 0.55) / ENV_COUNT);
+  }
 
   const emitClipped = (x0: number, sy0: number, x1: number, sy1: number) => {
     if (segments.length >= maxSegments) return;
@@ -847,6 +861,73 @@ export function sampleRealFunction(
     const in0 = sy0 >= minY && sy0 <= maxY;
     const in1 = sy1 >= minY && sy1 <= maxY;
     return in0 !== in1;
+  };
+
+  const computeOscillatoryEnvelope = (
+    sx0: number,
+    sy0: number,
+    sx1: number,
+    sy1: number,
+  ): { envMinSy: number; envMaxSy: number } | null => {
+    const spanSx = sx1 - sx0;
+    let envMinSy = Math.min(sy0, sy1);
+    let envMaxSy = Math.max(sy0, sy1);
+    let prevSampleSy = sy0;
+    let totalVar = 0;
+    let lastDir = 0;
+    let reversals = 0;
+
+    for (let k = 0; k < ENV_COUNT; k++) {
+      const spx = sx0 + envFracs[k] * spanSx;
+      const s = evalScreenY(fn, screenXToMathX(spx, t), t);
+      if (!s.finite) return null;
+      if (isOppositeOffscreen(prevSampleSy, s.sy)) return null;
+      const d = s.sy - prevSampleSy;
+      totalVar += Math.abs(d);
+      if (Math.abs(d) > 0.8) {
+        const dir = d > 0 ? 1 : -1;
+        if (lastDir !== 0 && dir !== lastDir) reversals++;
+        lastDir = dir;
+      }
+      if (s.sy < envMinSy) envMinSy = s.sy;
+      if (s.sy > envMaxSy) envMaxSy = s.sy;
+      prevSampleSy = s.sy;
+    }
+
+    if (isOppositeOffscreen(prevSampleSy, sy1)) return null;
+    const dEnd = sy1 - prevSampleSy;
+    totalVar += Math.abs(dEnd);
+    if (Math.abs(dEnd) > 0.8) {
+      const dir = dEnd > 0 ? 1 : -1;
+      if (lastDir !== 0 && dir !== lastDir) reversals++;
+    }
+
+    const spanY = envMaxSy - envMinSy;
+    if (reversals < 2 || totalVar <= spanY * 1.2 + 2) {
+      return null;
+    }
+
+    return { envMinSy, envMaxSy };
+  };
+
+  const emitOscillatoryEnvelope = (
+    sx0: number,
+    sy0: number,
+    sx1: number,
+    sy1: number,
+    envMinSy: number,
+    envMaxSy: number,
+  ) => {
+    if (isSameSideOffscreen(envMinSy, envMaxSy)) return;
+    const spanY = envMaxSy - envMinSy;
+    if (spanY <= 0.25) {
+      emitClipped(sx0, sy0, sx1, sy1);
+      return;
+    }
+    const sxMid = 0.5 * (sx0 + sx1);
+    emitClipped(sx0, sy0, sxMid, envMinSy);
+    emitClipped(sxMid, envMinSy, sxMid, envMaxSy);
+    emitClipped(sxMid, envMaxSy, sx1, sy1);
   };
 
   const sampleInterval = (
@@ -970,10 +1051,10 @@ export function sampleRealFunction(
       // Opposite sides of viewport without resolving continuity -> vertical asymptote
       if (isOppositeOffscreen(sy0, sy1)) return;
 
-      // One endpoint inside and one past the edge -> check monotonicity so valid
-      // asymptote branches exit smoothly to the viewport boundary without gaps.
+      // One endpoint inside and one past the edge -> check monotonicity in screen space
+      // so valid asymptote branches exit smoothly to the viewport boundary without gaps.
       if (isOneInOneOut(sy0, sy1)) {
-        const probe = evalScreenY(fn, 0.5 * (wx0 + wx1), t);
+        const probe = evalScreenY(fn, screenXToMathX(0.5 * (sx0 + sx1), t), t);
         if (!probe.finite) return;
         const loY = Math.min(sy0, sy1);
         const hiY = Math.max(sy0, sy1);
@@ -983,8 +1064,45 @@ export function sampleRealFunction(
         return;
       }
 
-      // Both inside viewport with large remaining jump at max depth -> jump discontinuity
-      if (dyPx > jumpDropPx) return;
+      // Both inside viewport with large remaining jump at max depth:
+      // distinguish true step discontinuities (floor, sign) from steep continuous
+      // transitions (e.g. power axis p > 1 near x = 0, cbrt(x)).
+      if (dyPx > jumpDropPx) {
+        const probeFracs = [0.05, 0.25, 0.5, 0.75, 0.95];
+        const loY = Math.min(sy0, sy1);
+        const hiY = Math.max(sy0, sy1);
+        const margin = Math.max(1.2, 0.04 * dyPx);
+        const spanSx = sx1 - sx0;
+        const chain: Array<{ sx: number; sy: number }> = [{ sx: sx0, sy: sy0 }];
+        let intermediateCount = 0;
+        let allFinite = true;
+
+        for (let k = 0; k < probeFracs.length; k++) {
+          const psx = sx0 + probeFracs[k] * spanSx;
+          const probe = evalScreenY(fn, screenXToMathX(psx, t), t);
+          if (!probe.finite) {
+            allFinite = false;
+            break;
+          }
+          if (probe.sy > loY + margin && probe.sy < hiY - margin) {
+            intermediateCount++;
+          }
+          chain.push({ sx: psx, sy: probe.sy });
+        }
+
+        if (allFinite && intermediateCount >= 2) {
+          chain.push({ sx: sx1, sy: sy1 });
+          for (let k = 1; k < chain.length; k++) {
+            emitClipped(
+              chain[k - 1].sx,
+              chain[k - 1].sy,
+              chain[k].sx,
+              chain[k].sy,
+            );
+          }
+        }
+        return;
+      }
 
       emitClipped(sx0, sy0, sx1, sy1);
       return;
@@ -1057,6 +1175,7 @@ export function sampleRealFunction(
   let prevWx = screenXToMathX(0, t);
   let prev = evalScreenY(fn, prevWx, t);
   let prevDyPx = 0;
+  let prevColWasOscillatory = false;
 
   for (let i = 1; i <= count; i++) {
     if (segments.length >= maxSegments) break;
@@ -1074,19 +1193,138 @@ export function sampleRealFunction(
       ((prevDyPx < 0 && dyPx >= -2) || (prevDyPx > 0 && dyPx <= 2)) &&
       Math.abs(curr.sy - prev.sy) < subdivideThresholdPx;
 
-    evalsRemaining = maxEvalsPerInterval;
-    sampleInterval(
-      prevSx,
-      prevWx,
-      prev.sy,
-      prev.finite,
-      sx,
-      wx,
-      curr.sy,
-      curr.finite,
-      0,
-      steepTurnaround,
-    );
+    let forceColumnSubdivide = steepTurnaround;
+    let handledColumn = false;
+
+    if (
+      prev.finite &&
+      curr.finite &&
+      (!isSameSideOffscreen(prev.sy, curr.sy) || prevColWasOscillatory)
+    ) {
+      if (prevColWasOscillatory || i === 1) {
+        const env = computeOscillatoryEnvelope(prevSx, prev.sy, sx, curr.sy);
+        if (env) {
+          emitOscillatoryEnvelope(
+            prevSx,
+            prev.sy,
+            sx,
+            curr.sy,
+            env.envMinSy,
+            env.envMaxSy,
+          );
+          prevColWasOscillatory = true;
+          handledColumn = true;
+        }
+      }
+
+      if (!handledColumn) {
+        const spanSx = sx - prevSx;
+        const p1 = evalScreenY(
+          fn,
+          screenXToMathX(prevSx + 0.23 * spanSx, t),
+          t,
+        );
+        const p2 = evalScreenY(
+          fn,
+          screenXToMathX(prevSx + 0.51 * spanSx, t),
+          t,
+        );
+        const p3 = evalScreenY(
+          fn,
+          screenXToMathX(prevSx + 0.79 * spanSx, t),
+          t,
+        );
+
+        if (!p1.finite || !p2.finite || !p3.finite) {
+          forceColumnSubdivide = true;
+        } else {
+          const ptsSy = [prev.sy, p1.sy, p2.sy, p3.sy, curr.sy];
+          let min5 = ptsSy[0];
+          let max5 = ptsSy[0];
+          let lastDir = 0;
+          let rev5 = 0;
+          let hasOppOff = false;
+          for (let k = 1; k < ptsSy.length; k++) {
+            if (isOppositeOffscreen(ptsSy[k - 1], ptsSy[k])) hasOppOff = true;
+            if (ptsSy[k] < min5) min5 = ptsSy[k];
+            if (ptsSy[k] > max5) max5 = ptsSy[k];
+            const d = ptsSy[k] - ptsSy[k - 1];
+            if (Math.abs(d) > 1.5) {
+              const dir = d > 0 ? 1 : -1;
+              if (lastDir !== 0 && dir !== lastDir) rev5++;
+              lastDir = dir;
+            }
+          }
+          const segMin = Math.min(prev.sy, curr.sy);
+          const segMax = Math.max(prev.sy, curr.sy);
+          if (min5 < segMin - 2 || max5 > segMax + 2) {
+            forceColumnSubdivide = true;
+          }
+          if (!hasOppOff && rev5 >= 2) {
+            const env = computeOscillatoryEnvelope(
+              prevSx,
+              prev.sy,
+              sx,
+              curr.sy,
+            );
+            if (env) {
+              emitOscillatoryEnvelope(
+                prevSx,
+                prev.sy,
+                sx,
+                curr.sy,
+                env.envMinSy,
+                env.envMaxSy,
+              );
+              prevColWasOscillatory = true;
+              handledColumn = true;
+            }
+          }
+        }
+      }
+    }
+
+    if (!handledColumn) {
+      const colStartIdx = segments.length;
+      evalsRemaining = maxEvalsPerInterval;
+      sampleInterval(
+        prevSx,
+        prevWx,
+        prev.sy,
+        prev.finite,
+        sx,
+        wx,
+        curr.sy,
+        curr.finite,
+        0,
+        forceColumnSubdivide,
+      );
+
+      if (
+        evalsRemaining <= 0 &&
+        prev.finite &&
+        curr.finite &&
+        segments.length - colStartIdx > 12
+      ) {
+        const env = computeOscillatoryEnvelope(prevSx, prev.sy, sx, curr.sy);
+        if (env) {
+          segments.length = colStartIdx;
+          emitOscillatoryEnvelope(
+            prevSx,
+            prev.sy,
+            sx,
+            curr.sy,
+            env.envMinSy,
+            env.envMaxSy,
+          );
+          prevColWasOscillatory = true;
+        } else {
+          prevColWasOscillatory = false;
+        }
+      } else {
+        prevColWasOscillatory = false;
+      }
+    }
 
     prevSx = sx;
     prevWx = wx;
@@ -1125,6 +1363,10 @@ export function sampleParametricCurve(
       continue;
     }
     const p = worldToScreen(wx, wy, transform);
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+      prevValid = false;
+      continue;
+    }
     if (prevValid) {
       const dist = Math.hypot(p.x - prevX, p.y - prevY);
       if (dist < 4000) {
@@ -2395,11 +2637,14 @@ export function buildIntegralFillTriangles(
       }
     }
     const wy = fn(wx);
-    if (!Number.isFinite(wy) || Math.abs(wy) > 1e12) {
+    if (!Number.isFinite(wy)) {
       return { wy: Number.NaN, sy: Number.NaN, finite: false };
     }
-    const dy = nonlinear && scaling ? mathToDisplay(wy, scaling.y) : wy;
-    if (!Number.isFinite(dy)) {
+    const dy =
+      nonlinear && scaling && !isLinearAxis(scaling.y)
+        ? mathToDisplay(wy, scaling.y)
+        : wy;
+    if (!Number.isFinite(dy) || Math.abs(dy) > 1e12) {
       return { wy: Number.NaN, sy: Number.NaN, finite: false };
     }
     const sy = transform.offsetY - dy * transform.scaleY;

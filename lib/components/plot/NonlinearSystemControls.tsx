@@ -36,6 +36,7 @@ import {
   PlotRemoveButton,
   PlotSection,
   PlotSegmented,
+  PlotSelect,
   PlotVisibilityButton,
 } from "./PlotUiPrimitives"
 
@@ -501,22 +502,26 @@ export function NonlinearSystemControls({
           </div>
 
           <div className="grid grid-cols-2 gap-1.5">
-            <label className="flex flex-col gap-0.5 text-[10.5px] text-text/65">
+            <div className="flex flex-col gap-0.5 text-[10.5px] text-text/65">
               <span>Residual tol</span>
-              <select
+              <PlotSelect
+                ariaLabel="Residual tolerance"
                 value={String(solver.residualTol)}
-                onChange={(e) =>
-                  patchSolver({ residualTol: Number(e.target.value) })
+                size="sm"
+                mono
+                className="w-full tabular-nums"
+                options={[
+                  { value: "0.0001", label: "1e-4" },
+                  { value: "0.00001", label: "1e-5" },
+                  { value: "0.000001", label: "1e-6" },
+                  { value: "1e-8", label: "1e-8" },
+                  { value: "1e-10", label: "1e-10" },
+                ]}
+                onChange={(val) =>
+                  patchSolver({ residualTol: Number(val) })
                 }
-                className="rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-1 font-mono text-[11px] tabular-nums text-text focus-visible:border-secondary focus-visible:outline-none"
-              >
-                <option value="0.0001">1e-4</option>
-                <option value="0.00001">1e-5</option>
-                <option value="0.000001">1e-6</option>
-                <option value="1e-8">1e-8</option>
-                <option value="1e-10">1e-10</option>
-              </select>
-            </label>
+              />
+            </div>
             <PlotNumField
               label="Spatial tol"
               value={solver.spatialTol}

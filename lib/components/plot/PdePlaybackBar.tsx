@@ -1,6 +1,7 @@
 "use client";
 
 import Slider from "lib/components/Slider";
+import { PlotSelect } from "lib/components/plot/PlotUiPrimitives";
 import type { Pde3DItem, PdeSolutionField } from "lib/graphing/pdeTypes";
 
 const SPEEDS = [0.25, 0.5, 1, 2, 4];
@@ -109,18 +110,18 @@ export default function PdePlaybackBar({
         t={currentTime.toFixed(2)}/{tEnd.toFixed(2)}
       </span>
 
-      <select
-        aria-label="Playback speed"
-        value={item.playback.speed}
-        onChange={(e) => onUpdatePlayback({ speed: Number(e.target.value) })}
-        className="rounded border border-text/15 bg-background px-1 py-0.5 font-mono text-[10px] text-text"
-      >
-        {SPEEDS.map((s) => (
-          <option key={s} value={s}>
-            {s}×
-          </option>
-        ))}
-      </select>
+      <PlotSelect
+        ariaLabel="Playback speed"
+        value={String(item.playback.speed)}
+        size="xs"
+        mono
+        className="shrink-0"
+        options={SPEEDS.map((s) => ({
+          value: String(s),
+          label: `${s}×`,
+        }))}
+        onChange={(val) => onUpdatePlayback({ speed: Number(val) })}
+      />
 
       <label className="flex items-center gap-1 text-[10px] text-text/70 cursor-pointer select-none">
         <input

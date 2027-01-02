@@ -34,6 +34,7 @@ import {
   PlotNumField,
   PlotRemoveButton,
   PlotSegmented,
+  PlotSelect,
   PlotVisibilityButton,
 } from "./PlotUiPrimitives";
 
@@ -127,27 +128,28 @@ function RefSelect({
   ariaLabel: string;
 }) {
   const hasCurrent = options.some((o) => o.refId === value);
+  const selectOptions = [
+    ...(!hasCurrent ? [{ value, label: "Unavailable / cycle" }] : []),
+    ...options.map((opt) => ({
+      value: opt.refId,
+      label: `${opt.label}${
+        opt.kind === "arithmetic"
+          ? " (op)"
+          : opt.kind === "transform"
+            ? " (tx)"
+            : ""
+      }`,
+    })),
+  ];
   return (
-    <select
-      aria-label={ariaLabel}
+    <PlotSelect
+      ariaLabel={ariaLabel}
       value={value}
-      onChange={(e) => onChange(e.target.value)}
-      className="min-w-0 flex-1 rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-1 text-[11px] text-text focus-visible:border-secondary focus-visible:outline-none"
-    >
-      {!hasCurrent && (
-        <option value={value}>Unavailable / cycle</option>
-      )}
-      {options.map((opt) => (
-        <option key={opt.refId} value={opt.refId}>
-          {opt.label}
-          {opt.kind === "arithmetic"
-            ? " (op)"
-            : opt.kind === "transform"
-              ? " (tx)"
-              : ""}
-        </option>
-      ))}
-    </select>
+      size="sm"
+      className="min-w-0 flex-1"
+      options={selectOptions}
+      onChange={onChange}
+    />
   );
 }
 
@@ -891,23 +893,24 @@ export function Vector3DControls({
                 />
               </div>
 
-              <label className="flex flex-col gap-0.5 text-[10.5px] text-text/70">
+              <div className="flex flex-col gap-0.5 text-[10.5px] text-text/70">
                 <span>Preset</span>
-                <select
+                <PlotSelect<Vector3DMatrixPreset>
+                  ariaLabel="3D Matrix preset"
                   value={tx.preset}
-                  onChange={(e) =>
-                    applyPresetPatch(tx, e.target.value as Vector3DMatrixPreset)
-                  }
-                  className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-1 text-[11px] text-text focus-visible:border-secondary focus-visible:outline-none"
-                >
-                  <option value="rotation">Rotation</option>
-                  <option value="scale">Scale</option>
-                  <option value="reflection">Reflection</option>
-                  <option value="shear">Shear</option>
-                  <option value="projection">Projection</option>
-                  <option value="custom">Custom 3×3</option>
-                </select>
-              </label>
+                  size="sm"
+                  className="w-full"
+                  options={[
+                    { value: "rotation", label: "Rotation" },
+                    { value: "scale", label: "Scale" },
+                    { value: "reflection", label: "Reflection" },
+                    { value: "shear", label: "Shear" },
+                    { value: "projection", label: "Projection" },
+                    { value: "custom", label: "Custom 3×3" },
+                  ]}
+                  onChange={(preset) => applyPresetPatch(tx, preset)}
+                />
+              </div>
 
               {tx.preset === "rotation" && (
                 <div className="flex flex-col gap-1.5">

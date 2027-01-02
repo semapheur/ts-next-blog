@@ -141,6 +141,7 @@ import {
   PlotRemoveButton,
   PlotSection,
   PlotSegmented,
+  PlotSelect,
   PlotVisibilityButton,
 } from "./PlotUiPrimitives";
 
@@ -975,22 +976,20 @@ function RealFunctionCalculusControls({
                   Critical Points
                 </span>
                 {availableOtherFns.length > 0 && (
-                  <select
-                    aria-label={`Add intersection for ${item.name}`}
+                  <PlotSelect
+                    ariaLabel={`Add intersection for ${item.name}`}
                     value=""
-                    onChange={(e) => {
-                      const otherId = e.target.value;
+                    placeholder="+ Intersect with…"
+                    size="xs"
+                    className="font-medium text-text/85"
+                    options={availableOtherFns.map((f) => ({
+                      value: f.id,
+                      label: `${item.name} ∩ ${f.name}`,
+                    }))}
+                    onChange={(otherId) => {
                       if (otherId) calc.onAddIntersection(item.id, otherId);
                     }}
-                    className="rounded-sm border border-text/20 dark:border-white/20 bg-transparent px-1.5 py-0.5 text-[10px] font-medium text-text/85 hover:bg-text/5 dark:hover:bg-white/10 cursor-pointer"
-                  >
-                    <option value="">+ Intersect with…</option>
-                    {availableOtherFns.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {item.name} ∩ {f.name}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 )}
               </div>
               <div className="flex flex-col gap-1.5">

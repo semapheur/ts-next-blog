@@ -11,6 +11,7 @@ import {
   PlotNumField,
   PlotRemoveButton,
   PlotSegmented,
+  PlotSelect,
   PlotVisibilityButton,
 } from "lib/components/plot/PlotUiPrimitives";
 import {
@@ -1489,26 +1490,21 @@ export function VectorFieldDynamicalSystemSection3D({
                   <label className="text-[10.5px] text-text/65" htmlFor={`bif-param-${item.id}`}>
                     Parameter
                   </label>
-                  <select
+                  <PlotSelect
                     id={`bif-param-${item.id}`}
-                    value={bifurcation.parameterName}
-                    onChange={(e) =>
-                      updateDs({ bifurcation: { ...bifurcation, parameterName: e.target.value } })
+                    ariaLabel="Bifurcation parameter"
+                    value={bifurcation.parameterName || "r"}
+                    size="xs"
+                    mono
+                    className="min-w-[84px]"
+                    options={(paramChoices.length === 0
+                      ? [bifurcation.parameterName || "r"]
+                      : paramChoices
+                    ).map((p) => ({ value: p, label: p }))}
+                    onChange={(parameterName) =>
+                      updateDs({ bifurcation: { ...bifurcation, parameterName } })
                     }
-                    className="rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 font-mono text-[11px] text-text cursor-pointer"
-                  >
-                    {paramChoices.length === 0 ? (
-                      <option value={bifurcation.parameterName || "r"}>
-                        {bifurcation.parameterName || "r"}
-                      </option>
-                    ) : (
-                      paramChoices.map((p) => (
-                        <option key={p} value={p}>
-                          {p}
-                        </option>
-                      ))
-                    )}
-                  </select>
+                  />
                 </div>
 
                 <div className="grid grid-cols-3 gap-1">
@@ -1544,25 +1540,28 @@ export function VectorFieldDynamicalSystemSection3D({
                   <label className="text-[10.5px] text-text/65" htmlFor={`bif-obs-${item.id}`}>
                     Observable
                   </label>
-                  <select
+                  <PlotSelect<BifurcationObservable3D>
                     id={`bif-obs-${item.id}`}
+                    ariaLabel="Bifurcation observable"
                     value={bifurcation.observable}
-                    onChange={(e) =>
+                    size="xs"
+                    className="min-w-[140px]"
+                    options={[
+                      { value: "poincare", label: "Poincaré crossings (u)" },
+                      { value: "extremaX", label: "Local max x" },
+                      { value: "extremaY", label: "Local max y" },
+                      { value: "extremaZ", label: "Local max z" },
+                      { value: "equilibria", label: "Equilibria (x*)" },
+                    ]}
+                    onChange={(observable) =>
                       updateDs({
                         bifurcation: {
                           ...bifurcation,
-                          observable: e.target.value as BifurcationObservable3D,
+                          observable,
                         },
                       })
                     }
-                    className="rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 text-[10.5px] text-text cursor-pointer"
-                  >
-                    <option value="poincare">Poincaré crossings (u)</option>
-                    <option value="extremaX">Local max x</option>
-                    <option value="extremaY">Local max y</option>
-                    <option value="extremaZ">Local max z</option>
-                    <option value="equilibria">Equilibria (x*)</option>
-                  </select>
+                  />
                 </div>
 
                 <div className="grid grid-cols-2 gap-x-2 gap-y-1">

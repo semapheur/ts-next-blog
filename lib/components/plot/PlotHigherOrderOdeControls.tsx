@@ -25,6 +25,7 @@ import {
   PlotNumField,
   PlotRemoveButton,
   PlotSegmented,
+  PlotSelect,
   PlotVisibilityButton,
 } from "./PlotUiPrimitives";
 
@@ -235,42 +236,44 @@ export function HigherOrderOdeControlsBody({
                 </label>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
-                <label className="flex flex-col gap-0.5 text-[10px] text-text/60">
+                <div className="flex flex-col gap-0.5 text-[10px] text-text/60">
                   <span>Horizontal axis</span>
-                  <select
-                    value={phaseX}
-                    onChange={(e) => {
-                      const nextX = Number(e.target.value);
+                  <PlotSelect
+                    ariaLabel="Horizontal axis"
+                    value={String(phaseX)}
+                    size="xs"
+                    mono
+                    className="w-full"
+                    options={stateOptions.map((opt) => ({
+                      value: String(opt.value),
+                      label: opt.label,
+                    }))}
+                    onChange={(val) => {
+                      const nextX = Number(val);
                       const nextY = nextX === phaseY ? phaseX : phaseY;
                       onUpdateItem({ phaseAxes: [nextX, nextY] });
                     }}
-                    className="rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 font-mono text-[11px] text-text focus-visible:border-secondary focus-visible:outline-none"
-                  >
-                    {stateOptions.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="flex flex-col gap-0.5 text-[10px] text-text/60">
+                  />
+                </div>
+                <div className="flex flex-col gap-0.5 text-[10px] text-text/60">
                   <span>Vertical axis</span>
-                  <select
-                    value={phaseY}
-                    onChange={(e) => {
-                      const nextY = Number(e.target.value);
+                  <PlotSelect
+                    ariaLabel="Vertical axis"
+                    value={String(phaseY)}
+                    size="xs"
+                    mono
+                    className="w-full"
+                    options={stateOptions.map((opt) => ({
+                      value: String(opt.value),
+                      label: opt.label,
+                    }))}
+                    onChange={(val) => {
+                      const nextY = Number(val);
                       const nextX = nextY === phaseX ? phaseY : phaseX;
                       onUpdateItem({ phaseAxes: [nextX, nextY] });
                     }}
-                    className="rounded-sm border border-text/20 dark:border-white/20 bg-primary px-1.5 py-0.5 font-mono text-[11px] text-text focus-visible:border-secondary focus-visible:outline-none"
-                  >
-                    {stateOptions.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  />
+                </div>
               </div>
             </div>
           ))}

@@ -28,6 +28,7 @@ import {
   PlotNumField,
   PlotRemoveButton,
   PlotSegmented,
+  PlotSelect,
   PlotVisibilityButton,
 } from "./PlotUiPrimitives";
 
@@ -331,18 +332,16 @@ export default function PdeControls({
         summary={validation.family}
       >
         <div className="flex flex-col gap-1">
-          <label className="text-[10px] uppercase tracking-wider text-text/55">
+          <span className="text-[10px] uppercase tracking-wider text-text/55">
             Preset library
-          </label>
-          <select
+          </span>
+          <PlotSelect
+            ariaLabel="Preset library"
             value={item.presetId ?? ""}
-            onChange={(e) => {
-              if (e.target.value) handleApplyPreset(e.target.value);
-            }}
-            className="w-full rounded border border-text/15 bg-background px-2 py-1 text-[11px] text-text focus:border-secondary focus:outline-none"
-          >
-            <option value="">Custom PDE…</option>
-            {(
+            placeholder="Custom PDE…"
+            size="sm"
+            className="w-full"
+            groups={(
               [
                 "Elliptic",
                 "Parabolic",
@@ -350,16 +349,19 @@ export default function PdeControls({
                 "Coupled & Nonlinear",
                 "1D & 3D",
               ] as const
-            ).map((cat) => (
-              <optgroup key={cat} label={cat}>
-                {PDE_PRESETS.filter((p) => p.category === cat).map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
+            ).map((cat) => ({
+              label: cat,
+              options: PDE_PRESETS.filter((p) => p.category === cat).map(
+                (p) => ({
+                  value: p.id,
+                  label: p.name,
+                }),
+              ),
+            }))}
+            onChange={(val) => {
+              if (val) handleApplyPreset(val);
+            }}
+          />
           {item.presetId && (
             <p className="text-[10px] text-text/55 leading-snug">
               {getPdePresetById(item.presetId)?.shortDesc}
@@ -683,9 +685,17 @@ export default function PdeControls({
                 <span className="font-mono text-[10px] text-text/65">
                   {FACE_LABELS[face]}
                 </span>
-                <select
+                <PlotSelect<PdeBoundaryType>
+                  ariaLabel={`${FACE_LABELS[face]} boundary type`}
                   value={cfg.type}
-                  onChange={(e) =>
+                  size="xs"
+                  className="w-full"
+                  options={[
+                    { value: "dirichlet", label: "Dirichlet" },
+                    { value: "neumann", label: "Neumann" },
+                    { value: "periodic", label: "Periodic" },
+                  ]}
+                  onChange={(type) =>
                     onChange({
                       presetId: null,
                       boundaryConditions: {
@@ -694,18 +704,13 @@ export default function PdeControls({
                           ...faces,
                           [face]: {
                             ...cfg,
-                            type: e.target.value as PdeBoundaryType,
+                            type,
                           },
                         },
                       },
                     })
                   }
-                  className="rounded border border-text/15 bg-background px-1 py-0.5 text-[10px] text-text"
-                >
-                  <option value="dirichlet">Dirichlet</option>
-                  <option value="neumann">Neumann</option>
-                  <option value="periodic">Periodic</option>
-                </select>
+                />
                 <input
                   type="text"
                   value={cfg.valueExpr}
@@ -738,28 +743,27 @@ export default function PdeControls({
         summary={activeStatus}
       >
         <div className="flex flex-col gap-1">
-          <select
+          <PlotSelect<PdeSolverId>
+            ariaLabel="PDE numerical solver"
             value={item.solver.solverId}
-            onChange={(e) =>
+            size="sm"
+            className="w-full"
+            options={PDE_SOLVER_DESCRIPTORS.map((desc) => {
+              const compat = validation.compatibleSolvers.includes(desc.id);
+              return {
+                value: desc.id,
+                label: `${desc.label}${compat ? "" : " (incompatible)"}`,
+              };
+            })}
+            onChange={(solverId) =>
               onChange({
                 solver: {
                   ...item.solver,
-                  solverId: e.target.value as PdeSolverId,
+                  solverId,
                 },
               })
             }
-            className="w-full rounded border border-text/15 bg-background px-2 py-1 text-[11px] text-text focus:border-secondary focus:outline-none"
-          >
-            {PDE_SOLVER_DESCRIPTORS.map((desc) => {
-              const compat = validation.compatibleSolvers.includes(desc.id);
-              return (
-                <option key={desc.id} value={desc.id}>
-                  {desc.label}
-                  {compat ? "" : " (incompatible)"}
-                </option>
-              );
-            })}
-          </select>
+          />
         </div>
 
         <div className="grid grid-cols-2 gap-1.5">
@@ -841,25 +845,32 @@ export default function PdeControls({
         </div>
 
         <div className="flex items-center gap-2">
-          <select
-            aria-label="Compute backend"
+          <PlotSelect<PdeComputeBackend>
+            ariaLabel="Compute backend"
             value={item.solver.backend}
-            onChange={(e) =>
+            size="sm"
+            className="min-w-0 flex-1"
+            options={[
+              {
+                value: "auto",
+                label: `Auto (${gpuAvailable ? "GPU ready" : "Worker"})`,
+              },
+              { value: "worker", label: "CPU Worker" },
+              {
+                value: "gpu",
+                label: `WebGPU Compute${!gpuAvailable ? " (unavailable)" : ""}`,
+                disabled: !gpuAvailable,
+              },
+            ]}
+            onChange={(backend) =>
               onChange({
                 solver: {
                   ...item.solver,
-                  backend: e.target.value as PdeComputeBackend,
+                  backend,
                 },
               })
             }
-            className="flex-1 rounded border border-text/15 bg-background px-2 py-1 text-[10.5px] text-text"
-          >
-            <option value="auto">Auto ({gpuAvailable ? "GPU ready" : "Worker"})</option>
-            <option value="worker">CPU Worker</option>
-            <option value="gpu" disabled={!gpuAvailable}>
-              WebGPU Compute{!gpuAvailable ? " (unavailable)" : ""}
-            </option>
-          </select>
+          />
           <ToggleRow
             label="Auto"
             checked={item.solver.autoSolve}
@@ -1182,55 +1193,52 @@ export default function PdeControls({
               Components (leave blank for gradient ∇{activeVar})
             </span>
             <div className="grid grid-cols-3 gap-1">
-              <select
+              <PlotSelect
+                ariaLabel="Vector component X"
                 value={item.visual.vectorCompX}
-                onChange={(e) =>
+                size="xs"
+                className="w-full"
+                options={[
+                  { value: "", label: "Vx: ∇x" },
+                  ...item.variables.map((v) => ({ value: v, label: `Vx: ${v}` })),
+                ]}
+                onChange={(vectorCompX) =>
                   onChange({
-                    visual: { ...item.visual, vectorCompX: e.target.value },
+                    visual: { ...item.visual, vectorCompX },
                   })
                 }
-                className="rounded border border-text/15 bg-background px-1 py-0.5 text-[10px]"
-              >
-                <option value="">Vx: ∇x</option>
-                {item.variables.map((v) => (
-                  <option key={v} value={v}>
-                    Vx: {v}
-                  </option>
-                ))}
-              </select>
-              <select
+              />
+              <PlotSelect
+                ariaLabel="Vector component Y"
                 value={item.visual.vectorCompY}
-                onChange={(e) =>
+                size="xs"
+                className="w-full"
+                options={[
+                  { value: "", label: "Vy: ∇y" },
+                  ...item.variables.map((v) => ({ value: v, label: `Vy: ${v}` })),
+                ]}
+                onChange={(vectorCompY) =>
                   onChange({
-                    visual: { ...item.visual, vectorCompY: e.target.value },
+                    visual: { ...item.visual, vectorCompY },
                   })
                 }
-                className="rounded border border-text/15 bg-background px-1 py-0.5 text-[10px]"
-              >
-                <option value="">Vy: ∇y</option>
-                {item.variables.map((v) => (
-                  <option key={v} value={v}>
-                    Vy: {v}
-                  </option>
-                ))}
-              </select>
+              />
               {item.dimension === 3 && (
-                <select
+                <PlotSelect
+                  ariaLabel="Vector component Z"
                   value={item.visual.vectorCompZ}
-                  onChange={(e) =>
+                  size="xs"
+                  className="w-full"
+                  options={[
+                    { value: "", label: "Vz: ∇z" },
+                    ...item.variables.map((v) => ({ value: v, label: `Vz: ${v}` })),
+                  ]}
+                  onChange={(vectorCompZ) =>
                     onChange({
-                      visual: { ...item.visual, vectorCompZ: e.target.value },
+                      visual: { ...item.visual, vectorCompZ },
                     })
                   }
-                  className="rounded border border-text/15 bg-background px-1 py-0.5 text-[10px]"
-                >
-                  <option value="">Vz: ∇z</option>
-                  {item.variables.map((v) => (
-                    <option key={v} value={v}>
-                      Vz: {v}
-                    </option>
-                  ))}
-                </select>
+                />
               )}
             </div>
             <div className="grid grid-cols-2 gap-1.5">

@@ -1,7 +1,17 @@
 "use client";
 
 import { CrossIcon } from "lib/utils/icons";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 
 export function PlotSection({
   title,
@@ -485,5 +495,395 @@ export function PlotAddMenu<T extends string>({
         </div>
       )}
     </div>
+  );
+}
+
+export interface PlotSelectOption<T extends string = string> {
+  value: T;
+  label: string;
+  disabled?: boolean;
+  title?: string;
+}
+
+export interface PlotSelectGroup<T extends string = string> {
+  label: string;
+  options: ReadonlyArray<PlotSelectOption<T>>;
+}
+
+interface MenuPlacement {
+  top?: number;
+  bottom?: number;
+  left: number;
+  minWidth: number;
+  maxWidth: number;
+  maxHeight: number;
+}
+
+export function PlotSelect<T extends string = string>({
+  id,
+  value,
+  options,
+  groups,
+  onChange,
+  placeholder,
+  ariaLabel,
+  ariaLabelledBy,
+  title,
+  disabled = false,
+  size = "sm",
+  mono = false,
+  className = "",
+  triggerClassName = "",
+}: {
+  id?: string;
+  value: T;
+  options?: ReadonlyArray<PlotSelectOption<T>>;
+  groups?: ReadonlyArray<PlotSelectGroup<T>>;
+  onChange: (value: T) => void;
+  placeholder?: string;
+  ariaLabel?: string;
+  ariaLabelledBy?: string;
+  title?: string;
+  disabled?: boolean;
+  size?: "xs" | "sm" | "md";
+  mono?: boolean;
+  className?: string;
+  triggerClassName?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [placement, setPlacement] = useState<MenuPlacement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const listId = useId();
+
+  const flatOptions = useMemo(() => {
+    const all: Array<PlotSelectOption<T>> = [];
+    if (options) {
+      for (const opt of options) all.push(opt);
+    }
+    if (groups) {
+      for (const grp of groups) {
+        for (const opt of grp.options) all.push(opt);
+      }
+    }
+    return all;
+  }, [options, groups]);
+
+  const selectedOption = useMemo(
+    () => flatOptions.find((o) => o.value === value),
+    [flatOptions, value],
+  );
+
+  const displayLabel =
+    selectedOption?.label ?? (placeholder !== undefined ? placeholder : String(value));
+  const isPlaceholderShown = !selectedOption && placeholder !== undefined;
+
+  const findNextEnabledIndex = useCallback(
+    (start: number, delta: 1 | -1): number => {
+      if (flatOptions.length === 0) return -1;
+      for (let step = 0; step < flatOptions.length; step++) {
+        const idx =
+          (start + delta * (step + 1) + flatOptions.length * 2) %
+          flatOptions.length;
+        if (!flatOptions[idx]?.disabled) return idx;
+      }
+      return -1;
+    },
+    [flatOptions],
+  );
+
+  const updatePlacement = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger || typeof window === "undefined") return;
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 8;
+    const gap = 4;
+    const spaceBelow = Math.max(0, vh - rect.bottom - margin - gap);
+    const spaceAbove = Math.max(0, rect.top - margin - gap);
+    const openUp = spaceBelow < 160 && spaceAbove > spaceBelow;
+    const availableHeight = openUp ? spaceAbove : spaceBelow;
+    const maxHeight = Math.max(96, Math.min(260, availableHeight));
+    const minWidth = Math.max(rect.width, 112);
+    const maxWidth = Math.max(minWidth, Math.min(360, vw - margin * 2));
+    const left = Math.max(
+      margin,
+      Math.min(rect.left, vw - minWidth - margin),
+    );
+    setPlacement({
+      top: openUp ? undefined : rect.bottom + gap,
+      bottom: openUp ? vh - rect.top + gap : undefined,
+      left,
+      minWidth,
+      maxWidth,
+      maxHeight,
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPlacement(null);
+      return;
+    }
+    updatePlacement();
+    const selectedIdx = flatOptions.findIndex(
+      (o) => o.value === value && !o.disabled,
+    );
+    if (selectedIdx >= 0) {
+      setActiveIndex(selectedIdx);
+    } else {
+      const firstIdx = flatOptions.findIndex((o) => !o.disabled);
+      setActiveIndex(firstIdx);
+    }
+  }, [open, flatOptions, value, updatePlacement]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        triggerRef.current?.contains(target) ||
+        listRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    const onScrollOrResize = (e: Event) => {
+      if (e.type === "scroll" && listRef.current?.contains(e.target as Node)) {
+        return;
+      }
+      updatePlacement();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+    };
+  }, [open, updatePlacement]);
+
+  useEffect(() => {
+    if (!open || activeIndex < 0) return;
+    const el = listRef.current?.querySelector<HTMLElement>(
+      `[data-option-index="${activeIndex}"]`,
+    );
+    el?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIndex]);
+
+  const commit = (opt: PlotSelectOption<T>) => {
+    if (opt.disabled) return;
+    onChange(opt.value);
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (disabled) return;
+    if (!open) {
+      if (
+        e.key === "ArrowDown" ||
+        e.key === "ArrowUp" ||
+        e.key === "Enter" ||
+        e.key === " "
+      ) {
+        e.preventDefault();
+        setOpen(true);
+      }
+      return;
+    }
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActiveIndex((prev) => findNextEnabledIndex(prev, 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActiveIndex((prev) =>
+        findNextEnabledIndex(prev < 0 ? 0 : prev, -1),
+      );
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setActiveIndex(flatOptions.findIndex((o) => !o.disabled));
+    } else if (e.key === "End") {
+      e.preventDefault();
+      let last = -1;
+      for (let i = flatOptions.length - 1; i >= 0; i--) {
+        if (!flatOptions[i]?.disabled) {
+          last = i;
+          break;
+        }
+      }
+      setActiveIndex(last);
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      const target = flatOptions[activeIndex];
+      if (target && !target.disabled) commit(target);
+    } else if (e.key === "Tab") {
+      setOpen(false);
+    }
+  };
+
+  const sizeClasses =
+    size === "xs"
+      ? "px-1.5 py-0.5 text-[10px]"
+      : size === "md"
+        ? "px-2 py-1 text-xs"
+        : "px-1.5 py-1 text-[11px]";
+
+  const optionSizeClasses =
+    size === "xs"
+      ? "px-2 py-1 text-[10.5px]"
+      : size === "md"
+        ? "px-2 py-1.5 text-xs"
+        : "px-2 py-1 text-[11px]";
+
+  let runningIndex = 0;
+
+  const renderOption = (opt: PlotSelectOption<T>, idx: number) => {
+    const isSelected = opt.value === value;
+    const isActive = idx === activeIndex;
+    return (
+      <li
+        key={`${opt.value}-${idx}`}
+        role="option"
+        data-option-index={idx}
+        aria-selected={isSelected}
+        aria-disabled={opt.disabled || undefined}
+        title={opt.title ?? opt.label}
+        onMouseEnter={() => {
+          if (!opt.disabled) setActiveIndex(idx);
+        }}
+        onClick={() => commit(opt)}
+        className={`flex items-center justify-between gap-2 rounded-[0.2rem] transition-colors ${optionSizeClasses} ${
+          mono ? "font-mono" : ""
+        } ${
+          opt.disabled
+            ? "cursor-not-allowed text-text/35"
+            : isActive
+              ? "cursor-pointer bg-text/10 dark:bg-white/12 text-text"
+              : "cursor-pointer text-text/85 hover:bg-text/8 dark:hover:bg-white/10"
+        } ${isSelected && !opt.disabled ? "font-semibold text-text" : ""}`}
+      >
+        <span className="truncate">{opt.label}</span>
+        {isSelected && (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 12 12"
+            className="h-3 w-3 shrink-0 text-secondary"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M2.2 6.3 4.8 8.9 9.8 3.3" />
+          </svg>
+        )}
+      </li>
+    );
+  };
+
+  const menuNode =
+    open && placement && typeof document !== "undefined"
+      ? createPortal(
+          <ul
+            ref={listRef}
+            id={listId}
+            role="listbox"
+            aria-label={ariaLabel}
+            aria-labelledby={ariaLabelledBy}
+            tabIndex={-1}
+            onKeyDown={handleKeyDown}
+            style={{
+              position: "fixed",
+              top: placement.top,
+              bottom: placement.bottom,
+              left: placement.left,
+              minWidth: placement.minWidth,
+              maxWidth: placement.maxWidth,
+              maxHeight: placement.maxHeight,
+            }}
+            className="z-[90] overflow-y-auto rounded-sm border border-text/25 dark:border-white/25 bg-primary p-1 shadow-lg focus:outline-none"
+          >
+            {options?.map((opt) => {
+              const idx = runningIndex++;
+              return renderOption(opt, idx);
+            })}
+            {groups?.map((grp) => (
+              <li key={grp.label} role="presentation" className="mt-1 first:mt-0">
+                <div className="px-2 pb-0.5 pt-1 text-[9.5px] font-semibold uppercase tracking-wider text-text/50 select-none">
+                  {grp.label}
+                </div>
+                <ul role="group" aria-label={grp.label} className="flex flex-col">
+                  {grp.options.map((opt) => {
+                    const idx = runningIndex++;
+                    return renderOption(opt, idx);
+                  })}
+                </ul>
+              </li>
+            ))}
+          </ul>,
+          document.body,
+        )
+      : null;
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        id={id}
+        type="button"
+        disabled={disabled}
+        title={title ?? selectedOption?.title ?? displayLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
+        aria-controls={open ? listId : undefined}
+        onClick={() => {
+          if (!disabled) setOpen((v) => !v);
+        }}
+        onKeyDown={handleKeyDown}
+        className={`flex min-w-0 items-center justify-between gap-1.5 rounded-sm border border-text/20 dark:border-white/20 bg-primary text-left text-text transition-colors hover:border-text/35 dark:hover:border-white/35 focus-visible:border-secondary focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${sizeClasses} ${
+          mono ? "font-mono" : ""
+        } ${className} ${triggerClassName}`}
+      >
+        <span
+          className={`truncate whitespace-nowrap ${
+            isPlaceholderShown ? "text-text/65" : ""
+          }`}
+        >
+          {displayLabel}
+        </span>
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 12 12"
+          className={`h-2.5 w-2.5 shrink-0 text-text/55 transition-transform duration-150 ${
+            open ? "rotate-180" : ""
+          }`}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M2.5 4.5 6 8l3.5-3.5" />
+        </svg>
+      </button>
+      {menuNode}
+    </>
   );
 }

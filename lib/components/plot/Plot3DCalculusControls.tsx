@@ -22,7 +22,7 @@ import {
   CALC_POINT_COLORS_3D,
   ensureItemCalculusDefaults3D,
 } from "../../graphing/plot3dTypes";
-import { PlotNumField, PlotSegmented } from "./PlotUiPrimitives";
+import { PlotNumField, PlotSegmented, PlotSelect } from "./PlotUiPrimitives";
 import {
   ScalarCheckRow as CheckRow,
   ScalarDifferentiationPanel,
@@ -1040,19 +1040,20 @@ export function VectorFieldCalculusSections3D({
                 ]}
               />
               {integ.fluxIntegral.surfaceSource === "linked" ? (
-                <select
+                <PlotSelect
+                  ariaLabel="Linked flux surface"
                   value={integ.fluxIntegral.linkedSurfaceId ?? allSurfaces[0]?.id ?? ""}
-                  onChange={(e) =>
-                    updateInt({ fluxIntegral: { ...integ.fluxIntegral, linkedSurfaceId: e.target.value } })
+                  size="sm"
+                  mono
+                  className="w-full"
+                  options={allSurfaces.map((s) => ({
+                    value: s.id,
+                    label: s.name,
+                  }))}
+                  onChange={(linkedSurfaceId) =>
+                    updateInt({ fluxIntegral: { ...integ.fluxIntegral, linkedSurfaceId } })
                   }
-                  className="w-full rounded-sm border border-text/20 dark:border-white/20 bg-primary px-2 py-1 text-[11px] font-mono text-text"
-                >
-                  {allSurfaces.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
+                />
               ) : (
                 <div className="flex flex-col gap-1">
                   <RawExprRow label="x(u,v)" value={integ.fluxIntegral.xExpr} onChange={(xExpr) => updateInt({ fluxIntegral: { ...integ.fluxIntegral, xExpr } })} />

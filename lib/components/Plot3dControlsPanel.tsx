@@ -5,6 +5,7 @@ import CanvasMathInput from "lib/components/math/CanvasMathInput";
 import InlineParameterSliders from "lib/components/math/InlineParameterSliders";
 import RampSelect from "lib/components/RampSelect";
 import Slider from "lib/components/Slider";
+import { PlotSelect } from "lib/components/plot/PlotUiPrimitives";
 import type { MathExprContextKind } from "lib/mathEditor/mathCatalog";
 import {
   extractParametersFromExpression,
@@ -1288,22 +1289,23 @@ export default function Plot3dControlsPanel({
         {diffConfig.enabled && (
           <div className="space-y-2">
             {explicitSurfaces.length > 0 && (
-              <label className="block text-[11px] text-text/75">
-                Target surface
-                <select
+              <div className="block text-[11px] text-text/75">
+                <span>Target surface</span>
+                <PlotSelect
+                  ariaLabel="Target surface"
                   value={diffConfig.targetSurfaceId ?? explicitSurfaces[0].id}
-                  onChange={(e) =>
-                    onUpdateDiffConfig({ targetSurfaceId: e.target.value })
+                  size="md"
+                  mono
+                  className="mt-0.5 w-full"
+                  options={explicitSurfaces.map((s) => ({
+                    value: s.id,
+                    label: `${s.name}: ${s.expression}`,
+                  }))}
+                  onChange={(targetSurfaceId) =>
+                    onUpdateDiffConfig({ targetSurfaceId })
                   }
-                  className="mt-0.5 w-full rounded-sm border border-text/18 dark:border-white/18 bg-primary px-2 py-1 text-xs font-mono text-text"
-                >
-                  {explicitSurfaces.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}: {s.expression}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                />
+              </div>
             )}
             <div className="grid grid-cols-2 gap-1.5">
               <NumField
@@ -1628,19 +1630,20 @@ export default function Plot3dControlsPanel({
         {surfIntConfig.enabled && (
           <div className="space-y-2 pl-2 border-l border-text/12 dark:border-white/12">
             {surfacesAll.length > 0 && (
-              <select
+              <PlotSelect
+                ariaLabel="Surface integral target surface"
                 value={surfIntConfig.targetSurfaceId ?? surfacesAll[0].id}
-                onChange={(e) =>
-                  onUpdateSurfIntConfig({ targetSurfaceId: e.target.value })
+                size="md"
+                mono
+                className="w-full"
+                options={surfacesAll.map((s) => ({
+                  value: s.id,
+                  label: `${s.name} (${kindTag(s.kind)})`,
+                }))}
+                onChange={(targetSurfaceId) =>
+                  onUpdateSurfIntConfig({ targetSurfaceId })
                 }
-                className="w-full rounded-sm border border-text/18 dark:border-white/18 bg-primary px-2 py-1 text-xs font-mono text-text"
-              >
-                {surfacesAll.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({kindTag(s.kind)})
-                  </option>
-                ))}
-              </select>
+              />
             )}
             <div className="flex items-center gap-1.5">
               <span className="text-[11px] font-mono text-text/60 shrink-0">
@@ -1752,40 +1755,42 @@ export default function Plot3dControlsPanel({
                 + Add a vector field to compute divergence & flux
               </button>
             ) : (
-              <label className="block text-[11px] text-text/75">
-                Vector field F
-                <select
+              <div className="block text-[11px] text-text/75">
+                <span>Vector field F</span>
+                <PlotSelect
+                  ariaLabel="Vector field F"
                   value={vecCalcConfig.targetFieldId ?? vectorFields[0].id}
-                  onChange={(e) =>
-                    onUpdateVecCalcConfig({ targetFieldId: e.target.value })
+                  size="md"
+                  mono
+                  className="mt-0.5 w-full"
+                  options={vectorFields.map((vf) => ({
+                    value: vf.id,
+                    label: `${vf.name}: (${vf.pExpr}, ${vf.qExpr}, ${vf.rExpr})`,
+                  }))}
+                  onChange={(targetFieldId) =>
+                    onUpdateVecCalcConfig({ targetFieldId })
                   }
-                  className="mt-0.5 w-full rounded-sm border border-text/18 dark:border-white/18 bg-primary px-2 py-1 text-xs font-mono text-text"
-                >
-                  {vectorFields.map((vf) => (
-                    <option key={vf.id} value={vf.id}>
-                      {vf.name}: ({vf.pExpr}, {vf.qExpr}, {vf.rExpr})
-                    </option>
-                  ))}
-                </select>
-              </label>
+                />
+              </div>
             )}
             {surfacesAll.length > 0 && (
-              <label className="block text-[11px] text-text/75">
-                Oriented surface S
-                <select
+              <div className="block text-[11px] text-text/75">
+                <span>Oriented surface S</span>
+                <PlotSelect
+                  ariaLabel="Oriented surface S"
                   value={vecCalcConfig.targetSurfaceId ?? surfacesAll[0].id}
-                  onChange={(e) =>
-                    onUpdateVecCalcConfig({ targetSurfaceId: e.target.value })
+                  size="md"
+                  mono
+                  className="mt-0.5 w-full"
+                  options={surfacesAll.map((s) => ({
+                    value: s.id,
+                    label: `${s.name} (${kindTag(s.kind)})`,
+                  }))}
+                  onChange={(targetSurfaceId) =>
+                    onUpdateVecCalcConfig({ targetSurfaceId })
                   }
-                  className="mt-0.5 w-full rounded-sm border border-text/18 dark:border-white/18 bg-primary px-2 py-1 text-xs font-mono text-text"
-                >
-                  {surfacesAll.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} ({kindTag(s.kind)})
-                    </option>
-                  ))}
-                </select>
-              </label>
+                />
+              </div>
             )}
             <ToggleRow
               label="Show surface normals"
