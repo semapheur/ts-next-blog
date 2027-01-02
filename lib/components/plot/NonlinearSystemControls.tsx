@@ -1,9 +1,9 @@
-"use client";
+"use client"
 
-import InlineParameterSliders from "lib/components/math/InlineParameterSliders";
-import RampSelect from "lib/components/RampSelect";
-import Slider from "lib/components/Slider";
-import Tex from "lib/components/Tex";
+import InlineParameterSliders from "lib/components/math/InlineParameterSliders"
+import RampSelect from "lib/components/RampSelect"
+import Slider from "lib/components/Slider"
+import Tex from "lib/components/Tex"
 import {
   formatScientific,
   formatSolutionCoord,
@@ -16,11 +16,11 @@ import {
   splitImplicitEquation,
   type NonlinearSolutionEntry,
   type NonlinearSystemResult,
-} from "lib/graphing/nonlinearSystemEngine";
+} from "lib/graphing/nonlinearSystemEngine"
 import {
   extractParametersFromExpressions,
   type ParameterStoreController,
-} from "lib/mathEditor/mathParameters";
+} from "lib/mathEditor/mathParameters"
 import type {
   EquationLineStyle,
   NonlinearEquationEntry,
@@ -28,8 +28,8 @@ import type {
   NonlinearSystemItem,
   NonlinearSystemSolverConfig,
   NonlinearSystemVisualizationConfig,
-} from "lib/graphing/types";
-import { useState } from "react";
+} from "lib/graphing/types"
+import { useState } from "react"
 import {
   PlotColorSwatch,
   PlotNumField,
@@ -37,31 +37,31 @@ import {
   PlotSection,
   PlotSegmented,
   PlotVisibilityButton,
-} from "./PlotUiPrimitives";
+} from "./PlotUiPrimitives"
 
 export interface NonlinearSystemControlsProps {
-  item: NonlinearSystemItem;
-  result?: NonlinearSystemResult;
-  paramValues?: Record<string, number>;
-  params?: ParameterStoreController;
-  onUpdate: (patch: Partial<NonlinearSystemItem>) => void;
-  onResolveNow?: (systemId: string) => void;
-  supportsHeatmap?: boolean;
+  item: NonlinearSystemItem
+  result?: NonlinearSystemResult
+  paramValues?: Record<string, number>
+  params?: ParameterStoreController
+  onUpdate: (patch: Partial<NonlinearSystemItem>) => void
+  onResolveNow?: (systemId: string) => void
+  supportsHeatmap?: boolean
 }
 
 const LINE_STYLE_OPTIONS: Array<{ value: EquationLineStyle; label: string }> = [
   { value: "solid", label: "Solid" },
   { value: "dashed", label: "Dash" },
   { value: "dotted", label: "Dot" },
-];
+]
 
 const DOMAIN_MODE_OPTIONS: Array<{
-  value: NonlinearSolverDomainMode;
-  label: string;
+  value: NonlinearSolverDomainMode
+  label: string
 }> = [
   { value: "viewport", label: "Viewport" },
   { value: "fixed", label: "Fixed box" },
-];
+]
 
 export function NonlinearSystemControls({
   item,
@@ -72,20 +72,20 @@ export function NonlinearSystemControls({
   onResolveNow,
   supportsHeatmap = true,
 }: NonlinearSystemControlsProps) {
-  const [expandedEqId, setExpandedEqId] = useState<string | null>(null);
+  const [expandedEqId, setExpandedEqId] = useState<string | null>(null)
   const equationParams = params
     ? extractParametersFromExpressions(
         item.equations.flatMap((eq) => {
-          const split = splitImplicitEquation(eq.rawExpr);
-          const out: Array<{ expr: string; context: "scalar2d" }> = [];
-          if (split.lhs) out.push({ expr: split.lhs, context: "scalar2d" });
-          if (split.rhs) out.push({ expr: split.rhs, context: "scalar2d" });
-          return out;
+          const split = splitImplicitEquation(eq.rawExpr)
+          const out: Array<{ expr: string; context: "scalar2d" }> = []
+          if (split.lhs) out.push({ expr: split.lhs, context: "scalar2d" })
+          if (split.rhs) out.push({ expr: split.rhs, context: "scalar2d" })
+          return out
         }),
       )
-    : [];
-  const solver = resolveNonlinearSystemSolver(item.solver);
-  const vis = resolveNonlinearSystemVisualization(item.visualization);
+    : []
+  const solver = resolveNonlinearSystemSolver(item.solver)
+  const vis = resolveNonlinearSystemVisualization(item.visualization)
 
   const patchSolver = (patch: Partial<NonlinearSystemSolverConfig>) => {
     onUpdate({
@@ -97,12 +97,12 @@ export function NonlinearSystemControls({
           ...(patch.fixedBounds ?? {}),
         },
       },
-    });
-  };
+    })
+  }
 
   const patchVis = (patch: Partial<NonlinearSystemVisualizationConfig>) => {
-    onUpdate({ visualization: { ...vis, ...patch } });
-  };
+    onUpdate({ visualization: { ...vis, ...patch } })
+  }
 
   const updateEquation = (
     eqId: string,
@@ -112,41 +112,42 @@ export function NonlinearSystemControls({
       equations: item.equations.map((eq) =>
         eq.id === eqId ? { ...eq, ...patch } : eq,
       ),
-    });
-  };
+    })
+  }
 
   const addEquation = () => {
-    const nextEq = makeDefaultNonlinearEquation(item.equations.length, "y = x");
-    onUpdate({ equations: [...item.equations, nextEq] });
-  };
+    const nextEq = makeDefaultNonlinearEquation(item.equations.length, "y = x")
+    onUpdate({ equations: [...item.equations, nextEq] })
+  }
 
   const removeEquation = (eqId: string) => {
     onUpdate({
       equations: item.equations.filter((eq) => eq.id !== eqId),
-    });
-  };
+    })
+  }
 
-  const solutions = result?.solutions ?? [];
+  const solutions = result?.solutions ?? []
   const exactCount = solutions.filter(
     (s) => s.classification !== "near-minimum",
-  ).length;
-  const nearMinCount = solutions.length - exactCount;
-  const pinnedSolution: NonlinearSolutionEntry | null = item.pinnedSolutionId
-    ? (solutions.find((s) => s.id === item.pinnedSolutionId) ?? null)
-    : null;
+  ).length
+  const nearMinCount = solutions.length - exactCount
+  const pinnedSolution: NonlinearSolutionEntry | null =
+    item.pinnedSolutionId
+      ? (solutions.find((s) => s.id === item.pinnedSolutionId) ?? null)
+      : null
 
   const statusSummary = (() => {
-    if (!result) return "Pending";
-    if (result.status === "solving") return "Solving…";
-    if (result.systemClass === "empty") return "No equations";
-    if (result.systemClass === "invalid") return "Invalid";
-    if (result.systemClass === "underdetermined") return "1D curve";
+    if (!result) return "Pending"
+    if (result.status === "solving") return "Solving…"
+    if (result.systemClass === "empty") return "No equations"
+    if (result.systemClass === "invalid") return "Invalid"
+    if (result.systemClass === "underdetermined") return "1D curve"
     if (result.diagnostics.coincidentCurveDetected && exactCount === 0) {
-      return "━ Shared curve";
+      return "━ Shared curve"
     }
-    const base = `${exactCount} zero${exactCount === 1 ? "" : "s"}`;
-    return nearMinCount > 0 ? `${base} · ${nearMinCount} approx` : base;
-  })();
+    const base = `${exactCount} zero${exactCount === 1 ? "" : "s"}`
+    return nearMinCount > 0 ? `${base} · ${nearMinCount} approx` : base
+  })()
 
   return (
     <div className="flex flex-col border-t border-text/10 dark:border-white/10 -mx-2.5 mt-1">
@@ -163,8 +164,8 @@ export function NonlinearSystemControls({
             </p>
           )}
           {item.equations.map((eq) => {
-            const norm = normalizeNonlinearEquation(eq, paramValues);
-            const styleOpen = expandedEqId === eq.id;
+            const norm = normalizeNonlinearEquation(eq, paramValues)
+            const styleOpen = expandedEqId === eq.id
             return (
               <div
                 key={eq.id}
@@ -175,11 +176,7 @@ export function NonlinearSystemControls({
                     type="checkbox"
                     checked={eq.enabled}
                     aria-label={`Enable ${eq.label} in solver`}
-                    title={
-                      eq.enabled
-                        ? "Active constraint in solver"
-                        : "Excluded from solver"
-                    }
+                    title={eq.enabled ? "Active constraint in solver" : "Excluded from solver"}
                     onChange={(e) =>
                       updateEquation(eq.id, { enabled: e.target.checked })
                     }
@@ -277,7 +274,7 @@ export function NonlinearSystemControls({
                   </div>
                 )}
               </div>
-            );
+            )
           })}
 
           {params && equationParams.length > 0 && (
@@ -298,7 +295,11 @@ export function NonlinearSystemControls({
       </PlotSection>
 
       {/* 2. Solutions */}
-      <PlotSection title="Solutions" defaultOpen={true} summary={statusSummary}>
+      <PlotSection
+        title="Solutions"
+        defaultOpen={true}
+        summary={statusSummary}
+      >
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-text/70">
           <label className="flex items-center gap-1.5 cursor-pointer select-none">
             <input
@@ -341,47 +342,33 @@ export function NonlinearSystemControls({
           </div>
         )}
 
-        {result &&
-          result.systemClass === "determined" &&
-          solutions.length === 0 &&
-          !result.diagnostics.coincidentCurveDetected &&
-          result.status !== "solving" && (
-            <p className="text-[11px] text-text/60">
-              No solutions detected within the current search domain (tolerance{" "}
-              <span className="font-mono tabular-nums">
-                {solver.residualTol.toExponential(0)}
-              </span>
-              ). Search is bounded and does not rule out solutions outside this
-              region.
-            </p>
-          )}
+        {result && result.systemClass === "determined" && solutions.length === 0 && !result.diagnostics.coincidentCurveDetected && result.status !== "solving" && (
+          <p className="text-[11px] text-text/60">
+            No solutions detected within the current search domain (tolerance{" "}
+            <span className="font-mono tabular-nums">
+              {solver.residualTol.toExponential(0)}
+            </span>
+            ). Search is bounded and does not rule out solutions outside this region.
+          </p>
+        )}
 
-        {result &&
-          result.systemClass === "overdetermined" &&
-          exactCount === 0 &&
-          nearMinCount === 0 &&
-          !result.diagnostics.coincidentCurveDetected &&
-          result.status !== "solving" && (
-            <p className="text-[11px] text-text/60">
-              No point satisfies all {result.diagnostics.validCount} equations
-              simultaneously inside the search domain. Enable near-minima in
-              Solver to inspect least-squares approximations.
-            </p>
-          )}
+        {result && result.systemClass === "overdetermined" && exactCount === 0 && nearMinCount === 0 && !result.diagnostics.coincidentCurveDetected && result.status !== "solving" && (
+          <p className="text-[11px] text-text/60">
+            No point satisfies all {result.diagnostics.validCount} equations simultaneously inside the search domain. Enable near-minima in Solver to inspect least-squares approximations.
+          </p>
+        )}
 
         {result && result.diagnostics.coincidentCurveDetected && (
           <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
-            ━ Continuous shared curve verified (
-            {result.continuousSegments.length} segments). Toggle &ldquo;Shared
-            curves&rdquo; to highlight.
+            ━ Continuous shared curve verified ({result.continuousSegments.length} segments). Toggle &ldquo;Shared curves&rdquo; to highlight.
           </p>
         )}
 
         {solutions.length > 0 && (
           <div className="flex flex-col divide-y divide-text/10 dark:divide-white/10 border-t border-text/10 dark:border-white/10 max-h-48 overflow-y-auto">
             {solutions.map((sol) => {
-              const pinned = item.pinnedSolutionId === sol.id;
-              const glyph = solutionGlyph(sol.classification);
+              const pinned = item.pinnedSolutionId === sol.id
+              const glyph = solutionGlyph(sol.classification)
               return (
                 <button
                   key={sol.id}
@@ -410,24 +397,21 @@ export function NonlinearSystemControls({
                       {glyph}
                     </span>
                     <span className="truncate">
-                      ({formatSolutionCoord(sol.x)},{" "}
-                      {formatSolutionCoord(sol.y)})
+                      ({formatSolutionCoord(sol.x)}, {formatSolutionCoord(sol.y)})
                     </span>
                   </span>
                   <span className="shrink-0 font-mono text-[10px] text-text/55 tabular-nums">
                     ‖F‖ {formatScientific(sol.residualNorm, 1)}
                   </span>
                 </button>
-              );
+              )
             })}
           </div>
         )}
 
         {result && (
           <p className="text-[10px] font-mono tabular-nums text-text/50">
-            {result.diagnostics.evaluatedCells} cells ·{" "}
-            {result.diagnostics.candidateCount} seeds ·{" "}
-            {result.diagnostics.elapsedMs.toFixed(1)} ms
+            {result.diagnostics.evaluatedCells} cells · {result.diagnostics.candidateCount} seeds · {result.diagnostics.elapsedMs.toFixed(1)} ms
             {result.unresolvedBoxes.length > 0
               ? ` · ${result.unresolvedBoxes.length} unresolved`
               : ""}
@@ -550,9 +534,7 @@ export function NonlinearSystemControls({
               max={150}
               step={5}
               onChange={(v) =>
-                patchSolver({
-                  maxIterations: Math.max(4, Math.min(150, Math.round(v))),
-                })
+                patchSolver({ maxIterations: Math.max(4, Math.min(150, Math.round(v))) })
               }
             />
             <PlotNumField
@@ -574,9 +556,7 @@ export function NonlinearSystemControls({
               max={8000}
               step={200}
               onChange={(v) =>
-                patchSolver({
-                  maxCells: Math.max(100, Math.min(8000, Math.round(v))),
-                })
+                patchSolver({ maxCells: Math.max(100, Math.min(8000, Math.round(v))) })
               }
             />
             <PlotNumField
@@ -603,8 +583,7 @@ export function NonlinearSystemControls({
               className="mt-0.5 h-3.5 w-3.5 accent-secondary cursor-pointer"
             />
             <span>
-              Include near-minima (opt-in least-squares approximations for
-              overdetermined or inconsistent systems)
+              Include near-minima (opt-in least-squares approximations for overdetermined or inconsistent systems)
             </span>
           </label>
         </div>
@@ -754,8 +733,7 @@ export function NonlinearSystemControls({
       >
         {!pinnedSolution ? (
           <p className="text-[11px] text-text/60">
-            Click a solution marker on the canvas or a row in Solutions to
-            inspect its residuals, Jacobian, and conditioning.
+            Click a solution marker on the canvas or a row in Solutions to inspect its residuals, Jacobian, and conditioning.
           </p>
         ) : (
           <div className="flex flex-col gap-2 text-[11px]">
@@ -827,14 +805,13 @@ export function NonlinearSystemControls({
               </div>
               <div className="flex flex-col gap-0.5 font-mono text-[10.5px] tabular-nums">
                 {pinnedSolution.residuals.map((rv, i) => (
-                  <div
-                    key={pinnedSolution.equationIds[i] ?? i}
-                    className="flex justify-between gap-2"
-                  >
+                  <div key={pinnedSolution.equationIds[i] ?? i} className="flex justify-between gap-2">
                     <span className="text-text/70">
                       {pinnedSolution.equationLabels[i] ?? `E${i + 1}`}
                     </span>
-                    <span className="text-text">{formatScientific(rv, 3)}</span>
+                    <span className="text-text">
+                      {formatScientific(rv, 3)}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -846,10 +823,7 @@ export function NonlinearSystemControls({
               </div>
               <div className="flex flex-col gap-0.5 font-mono text-[10.5px] tabular-nums">
                 {pinnedSolution.jacobian.map((row, i) => (
-                  <div
-                    key={i}
-                    className="grid grid-cols-[2.2rem_1fr_1fr] gap-2"
-                  >
+                  <div key={i} className="grid grid-cols-[2.2rem_1fr_1fr] gap-2">
                     <span className="text-text/65">
                       {pinnedSolution.equationLabels[i] ?? `E${i + 1}`}
                     </span>
@@ -867,5 +841,5 @@ export function NonlinearSystemControls({
         )}
       </PlotSection>
     </div>
-  );
+  )
 }

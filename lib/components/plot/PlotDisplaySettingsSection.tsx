@@ -5,7 +5,9 @@ import {
   PLOT_EXPORT_FORMATS,
   type PlotExportFormat,
 } from "lib/graphing/plotExport";
+import type { AxisScaling2D } from "lib/graphing/axisScaling";
 import type { AxisLayout, SnappingConfig } from "lib/graphing/types";
+import { AxisScalingControls2D } from "./AxisScalingControls";
 import { PlotSection, PlotSegmented } from "./PlotUiPrimitives";
 
 interface PlotDisplaySettingsSectionProps {
@@ -24,6 +26,10 @@ interface PlotDisplaySettingsSectionProps {
   onChangeSnapping?: (patch: Partial<SnappingConfig>) => void;
   showSnapCoordsToggle?: boolean;
   onExport?: (format: PlotExportFormat) => void | Promise<void>;
+  axisScaling?: AxisScaling2D;
+  onChangeAxisScaling?: (next: AxisScaling2D) => void;
+  axisScalingDisabled?: boolean;
+  axisScalingNotice?: string | null;
 }
 
 export default function PlotDisplaySettingsSection({
@@ -42,6 +48,10 @@ export default function PlotDisplaySettingsSection({
   onChangeSnapping,
   showSnapCoordsToggle = true,
   onExport,
+  axisScaling,
+  onChangeAxisScaling,
+  axisScalingDisabled = false,
+  axisScalingNotice = null,
 }: PlotDisplaySettingsSectionProps) {
   return (
     <PlotSection title={title} defaultOpen={defaultOpen}>
@@ -59,6 +69,15 @@ export default function PlotDisplaySettingsSection({
             ]}
           />
         </div>
+      )}
+
+      {axisScaling && onChangeAxisScaling && (
+        <AxisScalingControls2D
+          scaling={axisScaling}
+          disabled={axisScalingDisabled}
+          notice={axisScalingNotice}
+          onChange={onChangeAxisScaling}
+        />
       )}
 
       {(onToggleMinorGrid || onToggleColormapLegend || onToggleCrosshair) && (

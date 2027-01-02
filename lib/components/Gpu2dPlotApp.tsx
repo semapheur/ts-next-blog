@@ -19,6 +19,31 @@ import Slider from "lib/components/Slider";
 import Tex from "lib/components/Tex";
 import { parse as parseMathExpr } from "mathjs";
 import PlotDisplaySettingsSection from "lib/components/plot/PlotDisplaySettingsSection";
+import { AxisScalingControls3D } from "lib/components/plot/AxisScalingControls";
+import {
+  AXIS_SCALE_STORAGE_KEYS,
+  DEFAULT_AXIS_SCALING_2D,
+  DEFAULT_AXIS_SCALING_3D,
+  displayToMath,
+  displayToMath3D,
+  isAnyAxisNonlinear2D,
+  isAnyAxisNonlinear3D,
+  loadAxisScaling2D,
+  loadAxisScaling3D,
+  mapLineVertices3D,
+  mapPickableTris3D,
+  mapSurfaceVertices3D,
+  mathBoundsToDisplayBounds3D,
+  mathToDisplay,
+  mathToDisplay3D,
+  remapBounds3DForAxisChange,
+  remapViewTransformForAxisChange,
+  saveAxisScaling2D,
+  saveAxisScaling3D,
+  transformDirection2D,
+  type AxisScaling2D,
+  type AxisScaling3D,
+} from "lib/graphing/axisScaling";
 import PlotExpressionsSection, {
   type CodomainLegendMeta,
   type Plot2dAddKind,
@@ -238,10 +263,29 @@ import {
   type SurfaceGradientSample3D,
   type SurfaceRenderStyle3D,
   type Vec3,
+  type Vector3DItem,
   type VectorField3DItem,
   type VectorFieldDiffPointResult3D,
   type WorkspaceTab,
 } from "lib/graphing/plot3dTypes";
+import { Vector3DControls } from "lib/components/plot/Vector3DControls";
+import {
+  buildVector3DSceneGeometry,
+  makeDefaultVector3DItem,
+  resolveVector3DSystem,
+  vector3DMagnitude,
+} from "lib/graphing/vector3dEngine";
+import PdeControls from "lib/components/plot/PdeControls";
+import PdePlaybackBar from "lib/components/plot/PdePlaybackBar";
+import { buildPdeSceneGeometry } from "lib/graphing/pdeGeometry";
+import {
+  computePdeSolverHash,
+  makeDefaultPde3DItem,
+  pdeWorldToNormalized,
+  type Pde3DItem,
+  type PdeSolutionField,
+} from "lib/graphing/pdeTypes";
+import { usePdeJobs, type PdeJobStatus } from "lib/graphing/usePdeJobs";
 import { detectComplexFeatures } from "lib/graphing/complexAnalysis";
 import {
   buildContourStrokesAndArrows,
@@ -282,7 +326,11 @@ import {
   DEFAULT_COMPLEX_FEATURE_CONFIG,
   DEFAULT_COMPLEX_INSPECTION_CONFIG,
   DEFAULT_COMPLEX_INTEGRATION_CONFIG,
+  DEFAULT_COMPLEX_NUMBERS,
+  DEFAULT_COMPLEX_NUMBERS_GUIDE_CONFIG,
+  DEFAULT_COMPLEX_OPERATION_CONFIG,
   DEFAULT_COMPLEX_RENDER_CONFIG,
+  COMPLEX_NUMBER_PALETTE,
   type Complex,
   type ComplexContourItem,
   type ComplexContourResult,
@@ -292,11 +340,24 @@ import {
   type ComplexFractalConfig,
   type ComplexInspectionConfig,
   type ComplexIntegrationConfig,
+  type ComplexNumberObject,
+  type ComplexNumbersGuideConfig,
+  type ComplexOperationConfig,
   type ComplexPinPoint,
   type ComplexRenderConfig,
   type ComplexViewportBounds,
   type ComplexWorkspaceMode,
 } from "lib/graphing/complexTypes";
+import {
+  evaluateComplexOperation,
+  makeNextComplexLabel,
+  resolveAllComplexNumbers,
+  sanitizeComplexLabel,
+} from "lib/graphing/complexNumbers";
+import {
+  buildComplexNumbers2DGeometry,
+  buildComplexNumbers3DBaseGeometry,
+} from "lib/graphing/complexNumberGeometry";
 import {
   compileScalarFieldToGpu,
   estimateScalarRange,
@@ -554,6 +615,11 @@ type DragState =
       kind: "complexPin";
       pointerId: number;
       pinId: string;
+    }
+  | {
+      kind: "complexNumber";
+      pointerId: number;
+      numberId: string;
     }
   | {
       kind: "bivariateInspect";
@@ -869,6 +935,10 @@ function kindTag3D(kind: Plot3DItem["kind"]): string {
       return "Curve 3D";
     case "quiver":
       return "Vector field";
+    case "vector":
+      return "Vector 3D";
+    case "pde":
+      return "PDE";
   }
 }
 
@@ -1035,9 +1105,13 @@ function handlesEqual3D(
   if ("index" in a && "index" in b) return a.index === b.index;
   if ("bound" in a && "bound" in b) return a.bound === b.bound;
   if ("corner" in a && "corner" in b) return a.corner === b.corner;
+  if ("probeId" in a && "probeId" in b) return a.probeId === b.probeId;
+  if ("axis" in a && "axis" in b) return a.axis === b.axis;
   if (
     a.kind === "vectorFieldPoincareCenter" ||
-    a.kind === "vectorFieldPoincareNormal"
+    a.kind === "vectorFieldPoincareNormal" ||
+    a.kind === "vector3dTip" ||
+    a.kind === "vector3dOrigin"
   ) {
     return true;
   }
@@ -1085,32 +1159,40 @@ function formatHandleDragReadout(
 ): string {
   const base = `(${world.x.toFixed(3)}, ${world.y.toFixed(3)}, ${world.z.toFixed(3)})`;
   const kindLabel =
-    handle.kind === "vectorFieldOdeIC"
-      ? "IC"
-      : handle.kind === "vectorFieldPoincareCenter"
-        ? "Poincaré center"
-        : handle.kind === "vectorFieldPoincareNormal"
-          ? "Poincaré normal"
-          : handle.kind === "surfaceDiffPoint" ||
-              handle.kind === "paramSurfaceDiffPoint" ||
-              handle.kind === "curveDiffPoint" ||
-              handle.kind === "vectorFieldDiffPoint"
-            ? "Point"
-            : handle.kind === "surfaceLineVertex" ||
-                handle.kind === "vectorFieldLineVertex"
-              ? `V${handle.index + 1}`
-              : handle.kind === "surfaceDoublePolyVertex" ||
-                  handle.kind === "surfaceScalarPolyVertex"
-                ? `P${handle.index + 1}`
-                : handle.kind === "surfaceLineBound" ||
-                    handle.kind === "curveIntegralBound" ||
-                    handle.kind === "vectorFieldLineBound"
-                  ? handle.bound === "a"
-                    ? "Bound a"
-                    : "Bound b"
-                  : handle.corner === "min"
-                    ? "Min corner"
-                    : "Max corner";
+    handle.kind === "pdeProbe"
+      ? "Probe"
+      : handle.kind === "pdeSlice"
+        ? `Slice ${handle.axis.toUpperCase()}`
+        : handle.kind === "vector3dTip"
+          ? "Tip"
+          : handle.kind === "vector3dOrigin"
+            ? "Origin"
+            : handle.kind === "vectorFieldOdeIC"
+              ? "IC"
+              : handle.kind === "vectorFieldPoincareCenter"
+                ? "Poincaré center"
+                : handle.kind === "vectorFieldPoincareNormal"
+                  ? "Poincaré normal"
+                  : handle.kind === "surfaceDiffPoint" ||
+                      handle.kind === "paramSurfaceDiffPoint" ||
+                      handle.kind === "curveDiffPoint" ||
+                      handle.kind === "vectorFieldDiffPoint"
+                    ? "Point"
+                    : handle.kind === "surfaceLineVertex" ||
+                        handle.kind === "vectorFieldLineVertex"
+                      ? `V${handle.index + 1}`
+                      : handle.kind === "surfaceDoublePolyVertex" ||
+                          handle.kind === "surfaceScalarPolyVertex"
+                        ? `P${handle.index + 1}`
+                        : handle.kind === "surfaceLineBound" ||
+                            handle.kind === "curveIntegralBound" ||
+                            handle.kind === "vectorFieldLineBound"
+                          ? handle.bound === "a"
+                            ? "Bound a"
+                            : "Bound b"
+                          : handle.corner === "min"
+                            ? "Min corner"
+                            : "Max corner";
   return extra ? `${kindLabel} · ${base} · ${extra}` : `${kindLabel} · ${base}`;
 }
 
@@ -1188,6 +1270,9 @@ interface Plot3dSidebarProps {
   angleUnit: AngleUnit;
   axisLayout3d: AxisLayout3D;
   onAxisLayoutChange: (layout: AxisLayout3D) => void;
+  axisScaling3d?: AxisScaling3D;
+  onChangeAxisScaling3d?: (next: AxisScaling3D) => void;
+  axisScaling3dNotice?: string | null;
   projection3d: ProjectionMode3D;
   onProjectionChange: (mode: ProjectionMode3D) => void;
   showColormapLegend: boolean;
@@ -1246,6 +1331,11 @@ interface Plot3dSidebarProps {
   onRemovePin: (id: string) => void;
   onClearPins: () => void;
   params: ParameterStoreController;
+  pdeSolutions: Map<string, PdeSolutionField>;
+  pdeStatuses: Map<string, PdeJobStatus>;
+  pdeGpuAvailable: boolean;
+  onSolvePde: (item: Pde3DItem) => void;
+  onCancelPde: (itemId: string) => void;
 }
 
 function SurfaceStyleAndContours3D({
@@ -1530,6 +1620,9 @@ function Plot3dSidebar({
   angleUnit,
   axisLayout3d,
   onAxisLayoutChange,
+  axisScaling3d,
+  onChangeAxisScaling3d,
+  axisScaling3dNotice,
   projection3d,
   onProjectionChange,
   showColormapLegend,
@@ -1572,6 +1665,11 @@ function Plot3dSidebar({
   onRemovePin,
   onClearPins,
   params,
+  pdeSolutions,
+  pdeStatuses,
+  pdeGpuAvailable,
+  onSolvePde,
+  onCancelPde,
 }: Plot3dSidebarProps) {
   const [inputMode, setInputMode] = useState<ExprInputMode3D>("canvas");
 
@@ -1587,6 +1685,14 @@ function Plot3dSidebar({
     (it): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
       it.kind === "surface" || it.kind === "parametricSurface",
   );
+  const vector3dItems = useMemo(
+    () => items.filter((it): it is Vector3DItem => it.kind === "vector"),
+    [items],
+  );
+  const vector3dSystem = useMemo(
+    () => resolveVector3DSystem(vector3dItems),
+    [vector3dItems],
+  );
 
   const coordLabels =
     coordSystem3d === "cylindrical"
@@ -1601,6 +1707,8 @@ function Plot3dSidebar({
     { kind: "parametricSurface", label: "Parametric surface" },
     { kind: "curve", label: "Curve 3D (t)" },
     { kind: "quiver", label: "Vector field (P, Q, R)" },
+    { kind: "vector", label: "Vector 3D" },
+    { kind: "pde", label: "PDE (1D / 2D / 3D)" },
   ];
 
   const handleToggleItemExpanded = (id: string) => {
@@ -1656,6 +1764,22 @@ function Plot3dSidebar({
             </p>
           )}
         </div>
+
+        {axisScaling3d && onChangeAxisScaling3d && (
+          <div className="pt-1.5 border-t border-text/10 dark:border-white/10">
+            <AxisScalingControls3D
+              scaling={axisScaling3d}
+              onChange={onChangeAxisScaling3d}
+              disabled={coordSystem3d !== "cartesian"}
+              disabledReason={
+                coordSystem3d !== "cartesian"
+                  ? "Nonlinear X/Y/Z axis scaling applies to Cartesian 3D mode only. Saved settings are preserved."
+                  : undefined
+              }
+              notice={axisScaling3dNotice}
+            />
+          </div>
+        )}
 
         <div className="flex flex-col gap-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
           <span className="text-[11px] text-text/70">Axes bounds</span>
@@ -1830,6 +1954,158 @@ function Plot3dSidebar({
           const canMoveDown = idx < items.length - 1;
           const err = itemErrors.get(item.id);
           const legend = legend3dById.get(item.id);
+
+          if (item.kind === "pde") {
+            const pdeSol = pdeSolutions.get(item.id);
+            const pdeJob = pdeStatuses.get(item.id);
+            return (
+              <div
+                key={item.id}
+                className="flex flex-col gap-1 border-b border-text/10 dark:border-white/10 pb-2.5 last:border-b-0 last:pb-0"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <PlotColorSwatch
+                      color={item.color}
+                      label={`${item.name} color`}
+                      onChange={(color) => onUpdateItem(item.id, { color })}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleToggleItemExpanded(item.id)}
+                      className="min-w-0 flex-1 truncate text-left text-[12px] font-semibold text-text hover:text-secondary cursor-pointer"
+                      title={item.name}
+                    >
+                      {item.name}
+                    </button>
+                    <span className="shrink-0 rounded bg-text/8 px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-wide text-text/65">
+                      {item.dimension}D PDE
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    {onMoveItem && (
+                      <PlotMoveButtons
+                        canMoveUp={canMoveUp}
+                        canMoveDown={canMoveDown}
+                        onMoveUp={() => onMoveItem(item.id, "up")}
+                        onMoveDown={() => onMoveItem(item.id, "down")}
+                        label={item.name}
+                      />
+                    )}
+                    <PlotExpandButton
+                      expanded={open}
+                      onToggle={() => handleToggleItemExpanded(item.id)}
+                    />
+                    <PlotVisibilityButton
+                      visible={item.visible}
+                      label={`Toggle ${item.name} visibility`}
+                      onToggle={() =>
+                        onUpdateItem(item.id, { visible: !item.visible })
+                      }
+                    />
+                    <PlotRemoveButton
+                      onClick={() => onRemoveItem(item.id)}
+                      label={`Remove ${item.name}`}
+                    />
+                  </div>
+                </div>
+                {open && (
+                  <div className="pl-1">
+                    <PdeControls
+                      item={item}
+                      solution={pdeSol}
+                      jobStatus={pdeJob}
+                      gpuAvailable={pdeGpuAvailable}
+                      paramValues={params.values}
+                      onChange={(patch) =>
+                        onUpdateItem(item.id, patch as Record<string, unknown>)
+                      }
+                      onReplace={(next) =>
+                        onUpdateItem(
+                          item.id,
+                          next as unknown as Record<string, unknown>,
+                        )
+                      }
+                      onSolve={() => onSolvePde(item)}
+                      onCancel={() => onCancelPde(item.id)}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          if (item.kind === "vector") {
+            const mag = vector3DMagnitude(item.vx, item.vy, item.vz);
+            return (
+              <div
+                key={item.id}
+                className="flex flex-col gap-1 border-b border-text/10 dark:border-white/10 pb-2.5 last:border-b-0 last:pb-0"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <PlotColorSwatch
+                      color={item.color}
+                      label={`Color for vector ${item.name}`}
+                      onChange={(color) => onUpdateItem(item.id, { color })}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleToggleItemExpanded(item.id)}
+                      className="flex min-w-0 flex-1 items-baseline gap-1.5 text-left cursor-pointer"
+                    >
+                      <span className="truncate font-mono text-xs font-semibold text-text">
+                        {item.name}
+                      </span>
+                      <span className="truncate font-mono text-[10.5px] tabular-nums text-text/55">
+                        ({Number(item.vx.toFixed(2))},{" "}
+                        {Number(item.vy.toFixed(2))},{" "}
+                        {Number(item.vz.toFixed(2))}) · |{item.name}|=
+                        {Number(mag.toFixed(2))}
+                      </span>
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {onMoveItem && (
+                      <PlotMoveButtons
+                        canMoveUp={canMoveUp}
+                        canMoveDown={canMoveDown}
+                        onMoveUp={() => onMoveItem(item.id, "up")}
+                        onMoveDown={() => onMoveItem(item.id, "down")}
+                        label={item.name}
+                      />
+                    )}
+                    <PlotExpandButton
+                      expanded={open}
+                      onToggle={() => handleToggleItemExpanded(item.id)}
+                    />
+                    <PlotVisibilityButton
+                      visible={item.visible}
+                      label={`Toggle ${item.name} visibility`}
+                      onToggle={() =>
+                        onUpdateItem(item.id, { visible: !item.visible })
+                      }
+                    />
+                    <PlotRemoveButton
+                      onClick={() => onRemoveItem(item.id)}
+                      label={`Remove ${item.name}`}
+                    />
+                  </div>
+                </div>
+                {open && (
+                  <div className="pl-1">
+                    <Vector3DControls
+                      item={item}
+                      allVectors={vector3dItems}
+                      resolvedSystem={vector3dSystem}
+                      angleUnit={angleUnit}
+                      onUpdate={(patch) => onUpdateItem(item.id, patch)}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          }
 
           if (item.kind === "surface") {
             const lhs =
@@ -2753,6 +3029,12 @@ const ComplexHoverHud = memo(function ComplexHoverHud({
     if (!hoverPos) return null;
     const wPos = screenToWorld(hoverPos.x, hoverPos.y, transform);
     const z: Complex = { re: wPos.x, im: wPos.y };
+    if (complexMode === "numbers") {
+      return {
+        kind: "numbers" as const,
+        z,
+      };
+    }
     if (complexMode === "fractal" && fractalConfig && compiledFractal) {
       return {
         kind: "fractal" as const,
@@ -2775,6 +3057,23 @@ const ComplexHoverHud = memo(function ComplexHoverHud({
   ]);
 
   if (!readout) return null;
+
+  if (readout.kind === "numbers") {
+    return (
+      <div className="pointer-events-none absolute bottom-2.5 left-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-mono tabular-nums text-text space-y-0.5 max-w-sm">
+        <div>
+          <span className="text-text/60">z = </span>
+          {formatComplexRect(readout.z, precision)}
+        </div>
+        <div className="text-text/75">
+          <span>|z| = {formatRealFixed(cAbs(readout.z), precision)}</span>
+          <span className="ml-2.5">
+            arg = {formatComplexAngle(cArg(readout.z), angleUnit, precision)}
+          </span>
+        </div>
+      </div>
+    );
+  }
 
   if (readout.kind === "fractal" && fractalConfig) {
     const res = readout.fractalRes;
@@ -2916,6 +3215,20 @@ export default function Gpu2dPlotApp() {
   const [angleUnit, setAngleUnit] = useState<AngleUnit>("rad");
   const [mode, setMode] = useState<InteractionMode>("pan");
   const [axisLayout, setAxisLayout] = useState<AxisLayout>("cross");
+  const [axisScaling2d, setAxisScaling2d] = useState<AxisScaling2D>(
+    DEFAULT_AXIS_SCALING_2D,
+  );
+  const [axisScaling2dNotice, setAxisScaling2dNotice] = useState<string | null>(
+    null,
+  );
+  const [axisScaling2dLoaded, setAxisScaling2dLoaded] = useState(false);
+  const [axisScaling3d, setAxisScaling3d] = useState<AxisScaling3D>(
+    DEFAULT_AXIS_SCALING_3D,
+  );
+  const [axisScaling3dNotice, setAxisScaling3dNotice] = useState<string | null>(
+    null,
+  );
+  const [axisScaling3dLoaded, setAxisScaling3dLoaded] = useState(false);
   const [showCrosshair, setShowCrosshair] = useState(true);
   const [showColormapLegend, setShowColormapLegend] = useState(true);
   const [panelOpen, setPanelOpen] = useState(true);
@@ -3040,6 +3353,8 @@ export default function Gpu2dPlotApp() {
     eqIndex: number;
   } | null>(null);
   const dynamics3dJobs = usePlot3dDynamicsJobs();
+  const pdeJobs = usePdeJobs();
+  const lastPdeHashRef = useRef<Map<string, string>>(new Map());
   const [dynamics3dTrayOpen, setDynamics3dTrayOpen] = useState(false);
   const [dynamics3dTrayItemId, setDynamics3dTrayItemId] = useState<
     string | null
@@ -3258,6 +3573,34 @@ export default function Gpu2dPlotApp() {
   }, [workspaceTab, complexDim, complexMode, endInteraction3d]);
   const [complexFractalConfig, setComplexFractalConfig] =
     useState<ComplexFractalConfig>(DEFAULT_COMPLEX_FRACTAL_CONFIG);
+  const [complexNumbers, setComplexNumbers] = useState<ComplexNumberObject[]>(
+    DEFAULT_COMPLEX_NUMBERS,
+  );
+  const [selectedComplexNumberId, setSelectedComplexNumberId] = useState<
+    string | null
+  >(DEFAULT_COMPLEX_NUMBERS[0]?.id ?? null);
+  const [complexOpConfig, setComplexOpConfig] =
+    useState<ComplexOperationConfig>(DEFAULT_COMPLEX_OPERATION_CONFIG);
+  const [complexNumbersGuides, setComplexNumbersGuides] =
+    useState<ComplexNumbersGuideConfig>(DEFAULT_COMPLEX_NUMBERS_GUIDE_CONFIG);
+
+  const resolvedComplexMap = useMemo(
+    () => resolveAllComplexNumbers(complexNumbers, angleUnit),
+    [complexNumbers, angleUnit],
+  );
+  const resolvedComplexList = useMemo(
+    () =>
+      complexNumbers
+        .map((obj) => resolvedComplexMap.get(obj.id)!)
+        .filter(Boolean),
+    [complexNumbers, resolvedComplexMap],
+  );
+  const complexOpEval = useMemo(
+    () =>
+      evaluateComplexOperation(complexOpConfig, resolvedComplexMap, angleUnit),
+    [complexOpConfig, resolvedComplexMap, angleUnit],
+  );
+
   const fractalValidRef = useRef<CompiledComplexFractal | null>(null);
   const fractalFramedOnceRef = useRef(false);
   const complexValidRef = useRef<CompiledComplexExpression | null>(null);
@@ -4715,6 +5058,97 @@ export default function Gpu2dPlotApp() {
     return next;
   }, [domainMode3d, bounds3d, camera3d, axisScale3d]);
 
+  const activeAxisScaling2d = useMemo<AxisScaling2D | undefined>(
+    () =>
+      coordSystem === "cartesian" && isAnyAxisNonlinear2D(axisScaling2d)
+        ? axisScaling2d
+        : undefined,
+    [coordSystem, axisScaling2d],
+  );
+
+  const activeAxisScaling3d = useMemo<AxisScaling3D | undefined>(
+    () =>
+      workspaceTab === "3d" &&
+      coordSystem3d === "cartesian" &&
+      isAnyAxisNonlinear3D(axisScaling3d)
+        ? axisScaling3d
+        : undefined,
+    [workspaceTab, coordSystem3d, axisScaling3d],
+  );
+
+  // Hydrate persisted 2D/3D axis scaling settings once on client mount
+  useEffect(() => {
+    setAxisScaling2d(loadAxisScaling2D(AXIS_SCALE_STORAGE_KEYS.gpu2d));
+    setAxisScaling2dLoaded(true);
+    setAxisScaling3d(loadAxisScaling3D(AXIS_SCALE_STORAGE_KEYS.gpu3d));
+    setAxisScaling3dLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!axisScaling2dLoaded) return;
+    saveAxisScaling2D(AXIS_SCALE_STORAGE_KEYS.gpu2d, axisScaling2d);
+  }, [axisScaling2d, axisScaling2dLoaded]);
+
+  useEffect(() => {
+    if (!axisScaling3dLoaded) return;
+    saveAxisScaling3D(AXIS_SCALE_STORAGE_KEYS.gpu3d, axisScaling3d);
+  }, [axisScaling3d, axisScaling3dLoaded]);
+
+  // Keep transform.axisScaling synchronized with active Cartesian 2D mode
+  useEffect(() => {
+    setTransform((prev) => {
+      if (prev.axisScaling === activeAxisScaling2d) return prev;
+      return { ...prev, axisScaling: activeAxisScaling2d };
+    });
+  }, [activeAxisScaling2d]);
+
+  const handleChangeAxisScaling2d = useCallback(
+    (next: AxisScaling2D) => {
+      if (coordSystem === "cartesian") {
+        const result = remapViewTransformForAxisChange(
+          transform,
+          canvasSize.width,
+          canvasSize.height,
+          axisScaling2d,
+          next,
+        );
+        setAxisScaling2d(next);
+        setAxisScaling2dNotice(
+          result.notices.length > 0 ? result.notices.join(" ") : null,
+        );
+        setTransform({
+          ...result.transform,
+          axisScaling: isAnyAxisNonlinear2D(next) ? next : undefined,
+        });
+      } else {
+        setAxisScaling2d(next);
+        setAxisScaling2dNotice(null);
+      }
+    },
+    [
+      axisScaling2d,
+      canvasSize.height,
+      canvasSize.width,
+      coordSystem,
+      transform,
+    ],
+  );
+
+  const handleChangeAxisScaling3d = useCallback(
+    (next: AxisScaling3D) => {
+      const result = remapBounds3DForAxisChange(activeBounds3d, next);
+      setAxisScaling3d(next);
+      setAxisScaling3dNotice(
+        result.notices.length > 0 ? result.notices.join(" ") : null,
+      );
+      if (result.shiftedAxes.length > 0) {
+        setBounds3d(result.bounds);
+        setDomainMode3d("custom");
+      }
+    },
+    [activeBounds3d],
+  );
+
   const effectiveBounds3d = activeBounds3d;
 
   // In Dynamic 3D mode, attach per-axis scale multipliers so view projection keeps the
@@ -4801,7 +5235,7 @@ export default function Gpu2dPlotApp() {
 
   // Debounced, cancellable complex feature detection (opt-in only)
   useEffect(() => {
-    if (coordSystem !== "complex" || complexMode === "fractal") return;
+    if (coordSystem !== "complex" || complexMode !== "domain") return;
     const ev = activeCompiledComplex?.evaluator;
     const meta = activeCompiledComplex?.meta;
     const anyEnabled =
@@ -4855,7 +5289,7 @@ export default function Gpu2dPlotApp() {
   useEffect(() => {
     if (
       coordSystem !== "complex" ||
-      complexMode === "fractal" ||
+      complexMode !== "domain" ||
       complexContours.length === 0
     ) {
       setContourResults((prev) =>
@@ -4974,6 +5408,8 @@ export default function Gpu2dPlotApp() {
             82,
             item.colormap,
             item.opacity,
+            undefined,
+            activeAxisScaling2d,
           );
           heatmap = {
             width: hm.width,
@@ -5019,6 +5455,8 @@ export default function Gpu2dPlotApp() {
               82,
               hmColormap,
               hmOpacity,
+              undefined,
+              activeAxisScaling2d,
             );
             heatmap = {
               width: hm.width,
@@ -5346,6 +5784,7 @@ export default function Gpu2dPlotApp() {
                 hmColormap,
                 cfg.heatmapOpacity ?? 0.5,
                 rangeOverride,
+                activeAxisScaling2d,
               );
               heatmap = {
                 width: hm.width,
@@ -5729,6 +6168,8 @@ export default function Gpu2dPlotApp() {
                 82,
                 vis.residualColormap,
                 vis.residualOpacity,
+                undefined,
+                activeAxisScaling2d,
               );
               heatmap = {
                 width: hm.width,
@@ -5862,9 +6303,55 @@ export default function Gpu2dPlotApp() {
           : [0.99, 0.99, 0.985, 0.95];
 
       if (coordSystem === "complex") {
-        // --- COMPLEX DOMAIN-COLORING / FRACTAL SCENE ASSEMBLY (reuses GPU device & overlays) ---
-        // 1. Coordinate axis labels when domain grid is visible
-        if (complexRenderConfig.domainGrid !== "none") {
+        // --- COMPLEX DOMAIN-COLORING / FRACTAL / NUMBERS SCENE ASSEMBLY ---
+        // 1. Coordinate axis labels
+        if (complexMode === "numbers") {
+          const { ticks } = computeAxisTicks(
+            transform,
+            width,
+            height,
+            axisLayout,
+          );
+          for (const tk of ticks) {
+            strokes.push({
+              x1: tk.tickX1,
+              y1: tk.tickY1,
+              x2: tk.tickX2,
+              y2: tk.tickY2,
+              halfWidth: 0.85,
+              color: palette.tickMark,
+            });
+            labels.push({
+              text: tk.axis === "y" && tk.value !== 0 ? `${tk.text}i` : tk.text,
+              x: tk.x,
+              y: tk.y,
+              alignX: tk.alignX,
+              alignY: tk.alignY,
+              color: palette.labelText,
+              bg: tk.clamped ? palette.labelBg : [0, 0, 0, 0],
+              fontSizePx: 11,
+            });
+          }
+
+          const numOverlay = buildComplexNumbers2DGeometry({
+            resolvedNumbers: resolvedComplexList,
+            resolvedMap: resolvedComplexMap,
+            selectedId: selectedComplexNumberId,
+            opConfig: complexOpConfig,
+            opEval: complexOpEval,
+            guides: complexNumbersGuides,
+            transform,
+            width,
+            height,
+            angleUnit,
+            palette,
+          });
+          for (const tri of numOverlay.fillTriangles)
+            integralTriangles.push(tri);
+          for (const s of numOverlay.strokes) strokes.push(s);
+          for (const m of numOverlay.markers) markers.push(m);
+          for (const l of numOverlay.labels) labels.push(l);
+        } else if (complexRenderConfig.domainGrid !== "none") {
           const tickPalette = {
             ...palette,
             labelText: [0.98, 0.98, 0.99, 0.94] as [
@@ -5895,7 +6382,7 @@ export default function Gpu2dPlotApp() {
           }
         }
 
-        if (complexMode !== "fractal") {
+        if (complexMode === "domain") {
           // 2. Editable contours, orientation arrows, vertex/center/radius handles
           for (const c of complexContours) {
             if (!c.visible) continue;
@@ -6106,35 +6593,37 @@ export default function Gpu2dPlotApp() {
           }
         }
 
-        // 5. Pinned inspection points
-        for (const pin of complexPins) {
-          const sc = worldToScreen(pin.z.re, pin.z.im, transform);
-          if (
-            sc.x < -16 ||
-            sc.x > width + 16 ||
-            sc.y < -16 ||
-            sc.y > height + 16
-          )
-            continue;
-          markers.push({
-            cx: sc.x,
-            cy: sc.y,
-            radius: 5.8,
-            fill: [0.98, 0.98, 0.99, 1],
-            stroke: [0.26, 0.22, 0.79, 1],
-            strokeWidth: 2.3,
-          });
-          const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 120);
-          labels.push({
-            text: pin.label,
-            x: pos.x,
-            y: pos.y,
-            alignX: pos.alignX,
-            alignY: pos.alignY,
-            color: [0.98, 0.98, 0.99, 1],
-            bg: [0.12, 0.11, 0.24, 0.88],
-            fontSizePx: 11,
-          });
+        // 5. Pinned inspection points (domain & fractal modes)
+        if (complexMode !== "numbers") {
+          for (const pin of complexPins) {
+            const sc = worldToScreen(pin.z.re, pin.z.im, transform);
+            if (
+              sc.x < -16 ||
+              sc.x > width + 16 ||
+              sc.y < -16 ||
+              sc.y > height + 16
+            )
+              continue;
+            markers.push({
+              cx: sc.x,
+              cy: sc.y,
+              radius: 5.8,
+              fill: [0.98, 0.98, 0.99, 1],
+              stroke: [0.26, 0.22, 0.79, 1],
+              strokeWidth: 2.3,
+            });
+            const pos = clampCalloutPos(sc.x, sc.y, width, height, true, 120);
+            labels.push({
+              text: pin.label,
+              x: pos.x,
+              y: pos.y,
+              alignX: pos.alignX,
+              alignY: pos.alignY,
+              color: [0.98, 0.98, 0.99, 1],
+              bg: [0.12, 0.11, 0.24, 0.88],
+              fontSizePx: 11,
+            });
+          }
         }
 
         const scene: PlotSceneData = {
@@ -6148,28 +6637,30 @@ export default function Gpu2dPlotApp() {
           pointerWorld: ptr ? screenToWorld(ptr.x, ptr.y, transform) : null,
           snapHit: null,
           heatmap: null,
-          integralTriangles: [],
+          integralTriangles,
           strokes,
           markers,
           labels,
           complexDomain:
-            complexMode === "fractal"
-              ? buildFractalScenePayload(
-                  compiledFractal,
-                  complexFractalConfig,
-                  complexRenderConfig,
-                  activeCompiledFractal,
-                )
-              : activeCompiledComplex
-                ? {
-                    exprKey: activeComplexExprKey,
-                    wgslExpr: activeCompiledComplex.wgslExpr,
-                    glslExpr: activeCompiledComplex.glslExpr,
-                    config: complexRenderConfig,
-                    knownNonHolomorphic:
-                      activeCompiledComplex.meta.usesNonHolomorphic,
-                  }
-                : null,
+            complexMode === "numbers"
+              ? null
+              : complexMode === "fractal"
+                ? buildFractalScenePayload(
+                    compiledFractal,
+                    complexFractalConfig,
+                    complexRenderConfig,
+                    activeCompiledFractal,
+                  )
+                : activeCompiledComplex
+                  ? {
+                      exprKey: activeComplexExprKey,
+                      wgslExpr: activeCompiledComplex.wgslExpr,
+                      glslExpr: activeCompiledComplex.glslExpr,
+                      config: complexRenderConfig,
+                      knownNonHolomorphic:
+                        activeCompiledComplex.meta.usesNonHolomorphic,
+                    }
+                  : null,
         };
         plot.renderScene(scene);
         return;
@@ -7004,21 +7495,89 @@ export default function Gpu2dPlotApp() {
             const pt = worldToScreen(tan.x, deriv.y, transform);
 
             if (tan.showLine && deriv.differentiable && deriv.slope !== null) {
-              const x1 = bounds.xMin;
-              const x2 = bounds.xMax;
-              const y1 = deriv.y + deriv.slope * (x1 - tan.x);
-              const y2 = deriv.y + deriv.slope * (x2 - tan.x);
-              const p1 = worldToScreen(x1, y1, transform);
-              const p2 = worldToScreen(x2, y2, transform);
-              strokes.push({
-                x1: p1.x,
-                y1: p1.y,
-                x2: p2.x,
-                y2: p2.y,
-                halfWidth: 1.25,
-                color: hexToRgba(fnItem.color, 0.72),
-                dashPeriod: 10,
-              });
+              const scaling = transform.axisScaling;
+              const tanColor = hexToRgba(fnItem.color, 0.72);
+              if (scaling && isAnyAxisNonlinear2D(scaling)) {
+                if (scaling.jacobianVectors) {
+                  const td = transformDirection2D(
+                    tan.x,
+                    deriv.y,
+                    1,
+                    deriv.slope,
+                    scaling,
+                  );
+                  const vx = td.dx * transform.scaleX;
+                  const vy = -td.dy * transform.scaleY;
+                  const vlen = Math.hypot(vx, vy);
+                  if (Number.isFinite(vlen) && vlen > 1e-6) {
+                    const span = Math.hypot(width, height);
+                    const ux = (vx / vlen) * span;
+                    const uy = (vy / vlen) * span;
+                    strokes.push({
+                      x1: pt.x - ux,
+                      y1: pt.y - uy,
+                      x2: pt.x + ux,
+                      y2: pt.y + uy,
+                      halfWidth: 1.25,
+                      color: tanColor,
+                      dashPeriod: 10,
+                    });
+                  }
+                } else {
+                  const steps = 64;
+                  let prevPt: { x: number; y: number } | null = null;
+                  for (let i = 0; i <= steps; i++) {
+                    const sx = (width * i) / steps;
+                    const dispX = (sx - transform.offsetX) / transform.scaleX;
+                    const wx = displayToMath(dispX, scaling.x);
+                    if (!Number.isFinite(wx)) {
+                      prevPt = null;
+                      continue;
+                    }
+                    const wy = deriv.y + deriv.slope * (wx - tan.x);
+                    const currPt = worldToScreen(wx, wy, transform);
+                    if (
+                      !Number.isFinite(currPt.x) ||
+                      !Number.isFinite(currPt.y)
+                    ) {
+                      prevPt = null;
+                      continue;
+                    }
+                    if (
+                      prevPt &&
+                      Math.hypot(currPt.x - prevPt.x, currPt.y - prevPt.y) <
+                        4000
+                    ) {
+                      strokes.push({
+                        x1: prevPt.x,
+                        y1: prevPt.y,
+                        x2: currPt.x,
+                        y2: currPt.y,
+                        halfWidth: 1.25,
+                        color: tanColor,
+                        dashPeriod: 10,
+                      });
+                    }
+                    prevPt = currPt;
+                  }
+                }
+              } else {
+                const x1 = bounds.xMin;
+                const x2 = bounds.xMax;
+                const y1 = deriv.y + deriv.slope * (x1 - tan.x);
+                const y2 = deriv.y + deriv.slope * (x2 - tan.x);
+                const p1 = worldToScreen(x1, y1, transform);
+                const p2 = worldToScreen(x2, y2, transform);
+                strokes.push({
+                  x1: p1.x,
+                  y1: p1.y,
+                  x2: p2.x,
+                  y2: p2.y,
+                  halfWidth: 1.25,
+                  color: tanColor,
+                  dashPeriod: 10,
+                });
+              }
             }
 
             markers.push({
@@ -8469,6 +9028,12 @@ export default function Gpu2dPlotApp() {
       selectedContourId,
       contourDraftVertices,
       contourDraftCircleCenter,
+      resolvedComplexList,
+      resolvedComplexMap,
+      selectedComplexNumberId,
+      complexOpConfig,
+      complexOpEval,
+      complexNumbersGuides,
       is3DViewport,
     ],
   );
@@ -8481,6 +9046,96 @@ export default function Gpu2dPlotApp() {
     }
     push2dScene(lastPointerRef.current);
   }, [push2dScene]);
+
+  const vector3dItems = useMemo(
+    () => plot3dItems.filter((it): it is Vector3DItem => it.kind === "vector"),
+    [plot3dItems],
+  );
+  const vector3dSystem = useMemo(
+    () => resolveVector3DSystem(vector3dItems),
+    [vector3dItems],
+  );
+  const pde3dItems = useMemo(
+    () => plot3dItems.filter((it): it is Pde3DItem => it.kind === "pde"),
+    [plot3dItems],
+  );
+
+  // Auto-solve PDE items only when mathematical or solver inputs change (hash change)
+  useEffect(() => {
+    if (workspaceTab !== "3d" || pde3dItems.length === 0) return;
+    const timers: number[] = [];
+    for (const item of pde3dItems) {
+      if (!item.solver.autoSolve) continue;
+      const hash = computePdeSolverHash(item, params.values);
+      if (lastPdeHashRef.current.get(item.id) === hash) continue;
+      lastPdeHashRef.current.set(item.id, hash);
+      const t = window.setTimeout(() => {
+        pdeJobs.runJob(item, params.values);
+      }, 160);
+      timers.push(t);
+    }
+    return () => {
+      for (const t of timers) window.clearTimeout(t);
+    };
+  }, [workspaceTab, pde3dItems, params.values, pdeJobs.runJob]);
+
+  // Playback animation loop reading cached PDE snapshots (never triggers recompute)
+  const hasPlayingPde = pde3dItems.some(
+    (it) => it.visible && it.timeDependent && it.playback.playing,
+  );
+  useEffect(() => {
+    if (workspaceTab !== "3d" || !hasPlayingPde) return;
+    let rafId = 0;
+    let prevTs = performance.now();
+    const tick = (now: number) => {
+      const dtSec = Math.min(0.1, (now - prevTs) / 1000);
+      prevTs = now;
+      setPlot3dItems((prev) => {
+        let changed = false;
+        const next = prev.map((it) => {
+          if (
+            it.kind !== "pde" ||
+            !it.visible ||
+            !it.timeDependent ||
+            !it.playback.playing
+          ) {
+            return it;
+          }
+          const sol = pdeJobs.solutions.get(it.id);
+          const tStart =
+            sol && sol.snapshots.length > 0
+              ? sol.snapshots[0].time
+              : it.domain.tStart;
+          const tEnd =
+            sol && sol.snapshots.length > 0
+              ? sol.snapshots[sol.snapshots.length - 1].time
+              : it.domain.tEnd;
+          const span = Math.max(1e-6, tEnd - tStart);
+          // Default 6-second cycle at 1× speed
+          let tNext =
+            it.playback.currentTime + dtSec * (span / 6) * it.playback.speed;
+          let playing: boolean = it.playback.playing;
+          if (tNext >= tEnd) {
+            if (it.playback.loop) {
+              tNext = tStart + ((tNext - tStart) % span);
+            } else {
+              tNext = tEnd;
+              playing = false;
+            }
+          }
+          changed = true;
+          return {
+            ...it,
+            playback: { ...it.playback, currentTime: tNext, playing },
+          };
+        });
+        return changed ? next : prev;
+      });
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [workspaceTab, hasPlayingPde, pdeJobs.solutions]);
 
   // Compile 3D expressions and cache valid evaluators (with scoped dynamic parameters)
   const compiled3d = useMemo(() => {
@@ -9804,7 +10459,9 @@ export default function Gpu2dPlotApp() {
       angleUnit,
       palette,
       octantEye,
+      activeAxisScaling3d,
     );
+    const axisLabelCount = axes.labels.length;
     if (axes.gridLines.length > 0) gridLineParts.push(axes.gridLines);
     if (axes.frameLines.length > 0) lineParts.push(axes.frameLines);
     if (axes.axisLines.length > 0) axisLineParts.push(axes.axisLines);
@@ -9870,7 +10527,52 @@ export default function Gpu2dPlotApp() {
     let complexSurfacePayload: Plot3DSceneData["complexSurface"] = undefined;
 
     if (workspaceTab === "complex" && complexDim === "3d") {
-      if (complexMode === "fractal") {
+      if (complexMode === "numbers") {
+        const zBase = Math.max(
+          effectiveBounds.zMin,
+          Math.min(effectiveBounds.zMax, 0),
+        );
+        const overlay3d = buildComplexNumbers3DBaseGeometry({
+          resolvedNumbers: resolvedComplexList,
+          resolvedMap: resolvedComplexMap,
+          selectedId: selectedComplexNumberId,
+          opConfig: complexOpConfig,
+          opEval: complexOpEval,
+          guides: complexNumbersGuides,
+          bounds: effectiveBounds,
+          zBase,
+          palette,
+        });
+        for (const seg of overlay3d.lineSegments) {
+          pushSeg(seg.a, seg.b, seg.color);
+        }
+        for (const seg of overlay3d.accentSegments) {
+          contourParts.push(
+            new Float32Array([
+              seg.a.x,
+              seg.a.y,
+              seg.a.z,
+              seg.color[0],
+              seg.color[1],
+              seg.color[2],
+              seg.color[3],
+              seg.b.x,
+              seg.b.y,
+              seg.b.z,
+              seg.color[0],
+              seg.color[1],
+              seg.color[2],
+              seg.color[3],
+            ]),
+          );
+        }
+        for (const m of overlay3d.markers) {
+          screenMarkers.push(m);
+        }
+        for (const lbl of overlay3d.labels) {
+          screenLabels.push(lbl);
+        }
+      } else if (complexMode === "fractal") {
         if (activeCompiledFractal?.ok) {
           const fullFractalRes = clampPowerOf2Resolution3D(
             Math.min(128, complex3dConfig.resolution),
@@ -11215,6 +11917,71 @@ export default function Gpu2dPlotApp() {
         }
       }
 
+      if (vector3dItems.length > 0) {
+        const vecRes = buildVector3DSceneGeometry({
+          vectors: vector3dItems,
+          resolved: vector3dSystem,
+          bounds: effectiveBounds,
+          angleUnit,
+          palette,
+          lineBuilder: calcLb,
+          surfaceBuilder: calcSmb,
+          screenMarkers,
+          screenLabels,
+          selectedHandle: selectedHandle3d,
+        });
+        if (vecRes.drewTranslucent) {
+          sawTranslucent = true;
+          allTranslucentWireframe = false;
+        }
+      }
+
+      if (pde3dItems.length > 0) {
+        const pdeLb = new LineBufferBuilder();
+        const pdeSmb = new SurfaceMeshBuilder();
+        for (const pdeItem of pde3dItems) {
+          if (!pdeItem.visible) continue;
+          const sol = pdeJobs.solutions.get(pdeItem.id);
+          if (!sol) continue;
+          const res = buildPdeSceneGeometry({
+            item: pdeItem,
+            field: sol,
+            bounds: effectiveBounds,
+            palette,
+            lineBuilder: pdeLb,
+            surfaceBuilder: pdeSmb,
+            screenMarkers,
+            screenLabels,
+            selectedHandle: selectedHandle3d,
+          });
+          if (res.drewTranslucent) {
+            sawTranslucent = true;
+            allTranslucentWireframe = false;
+          }
+          if (res.legendRange) {
+            colormapLegends.push({
+              id: pdeItem.id,
+              name: pdeItem.name,
+              kind: "surface",
+              codomainLabel: res.legendRange.variable,
+              rampId: pdeItem.visual.colormap,
+              reverse: Boolean(pdeItem.visual.reverseColormap),
+              min: res.legendRange.min,
+              max: res.legendRange.max,
+            });
+          }
+        }
+        const pdeLines = pdeLb.toArray();
+        if (pdeLines.length > 0) lineParts.push(pdeLines);
+        const { opaque: pdeOpaque, translucent: pdeTrans } = pdeSmb.toArrays();
+        if (pdeOpaque.length > 0) opaqueParts.push(pdeOpaque);
+        if (pdeTrans.length > 0) {
+          transParts.push(pdeTrans);
+          sawTranslucent = true;
+          allTranslucentWireframe = false;
+        }
+      }
+
       const calcLines = calcLb.toArray();
       if (calcLines.length > 0) lineParts.push(calcLines);
       const calcAxisLines = calcAb.toArray();
@@ -11256,37 +12023,124 @@ export default function Gpu2dPlotApp() {
     }
 
     meshRev3dRef.current += 1;
+    const rawOpaque = concatFloat32(opaqueParts);
+    const rawTrans = concatFloat32(transParts);
+    const rawGrid = concatFloat32(gridLineParts);
+    const rawLines = concatFloat32(lineParts);
+    const rawAxes = concatFloat32(axisLineParts);
+    const rawContours = concatFloat32(contourParts);
+    const rawSurfTri = concatFloat32(surfOverlayTriParts);
+    const rawSurfLine = concatFloat32(surfOverlayLineParts);
+    const rawSurfAccent = concatFloat32(surfOverlayAccentParts);
+
+    const isNonlinear3d =
+      activeAxisScaling3d !== undefined &&
+      isAnyAxisNonlinear3D(activeAxisScaling3d);
+    const sceneBounds3d = isNonlinear3d
+      ? mathBoundsToDisplayBounds3D(effectiveBounds, activeAxisScaling3d)
+      : effectiveBounds;
+    const finalOpaque = isNonlinear3d
+      ? mapSurfaceVertices3D(rawOpaque, activeAxisScaling3d)
+      : rawOpaque;
+    const finalTrans = isNonlinear3d
+      ? mapSurfaceVertices3D(rawTrans, activeAxisScaling3d)
+      : rawTrans;
+    const finalSurfTri = isNonlinear3d
+      ? mapSurfaceVertices3D(rawSurfTri, activeAxisScaling3d)
+      : rawSurfTri;
+    const finalLines = isNonlinear3d
+      ? mapLineVertices3D(rawLines, activeAxisScaling3d)
+      : rawLines;
+    const finalContours = isNonlinear3d
+      ? mapLineVertices3D(rawContours, activeAxisScaling3d)
+      : rawContours;
+    const finalSurfLine = isNonlinear3d
+      ? mapLineVertices3D(rawSurfLine, activeAxisScaling3d)
+      : rawSurfLine;
+    const finalSurfAccent = isNonlinear3d
+      ? mapLineVertices3D(rawSurfAccent, activeAxisScaling3d)
+      : rawSurfAccent;
+    const finalLabels = isNonlinear3d
+      ? screenLabels.flatMap((lbl, idx) => {
+          if (idx < axisLabelCount) return [lbl];
+          const d = mathToDisplay3D(lbl.world, activeAxisScaling3d);
+          if (
+            !Number.isFinite(d.x) ||
+            !Number.isFinite(d.y) ||
+            !Number.isFinite(d.z)
+          ) {
+            return [];
+          }
+          return [{ ...lbl, world: d }];
+        })
+      : screenLabels;
+    const finalMarkers = isNonlinear3d
+      ? screenMarkers.flatMap((m) => {
+          const d = mathToDisplay3D(m.world, activeAxisScaling3d);
+          if (
+            !Number.isFinite(d.x) ||
+            !Number.isFinite(d.y) ||
+            !Number.isFinite(d.z)
+          ) {
+            return [];
+          }
+          return [{ ...m, world: d }];
+        })
+      : screenMarkers;
+    const finalSurfaces = isNonlinear3d
+      ? pickableSurfaces.map((s) => {
+          const mapped = mapPickableTris3D(s.tris, s.meta, activeAxisScaling3d);
+          return { ...s, tris: mapped.tris, meta: mapped.meta };
+        })
+      : pickableSurfaces;
+    const finalCurves = isNonlinear3d
+      ? pickableCurves.map((c) => {
+          const pts: Vec3[] = [];
+          const ps: number[] = [];
+          for (let i = 0; i < c.points.length; i++) {
+            const d = mathToDisplay3D(c.points[i], activeAxisScaling3d);
+            if (
+              Number.isFinite(d.x) &&
+              Number.isFinite(d.y) &&
+              Number.isFinite(d.z)
+            ) {
+              pts.push(d);
+              ps.push(c.params[i]);
+            }
+          }
+          return { ...c, points: pts, params: ps };
+        })
+      : pickableCurves;
+
     return {
       sceneBase: {
-        bounds: effectiveBounds,
+        bounds: sceneBounds3d,
         coordSystem: effectiveCoordSys,
         angleUnit,
         axisLayout: axisLayout3d,
         theme: palette,
         meshes: {
-          opaqueVertices: concatFloat32(opaqueParts),
-          translucentVertices: concatFloat32(transParts),
-          gridLineVertices: concatFloat32(gridLineParts),
-          lineVertices: concatFloat32(lineParts),
-          axisLineVertices: concatFloat32(axisLineParts),
-          contourLineVertices: concatFloat32(contourParts),
-          surfaceOverlayTriVertices: concatFloat32(surfOverlayTriParts),
-          surfaceOverlayLineVertices: concatFloat32(surfOverlayLineParts),
-          surfaceOverlayAccentLineVertices: concatFloat32(
-            surfOverlayAccentParts,
-          ),
+          opaqueVertices: finalOpaque,
+          translucentVertices: finalTrans,
+          gridLineVertices: rawGrid,
+          lineVertices: finalLines,
+          axisLineVertices: rawAxes,
+          contourLineVertices: finalContours,
+          surfaceOverlayTriVertices: finalSurfTri,
+          surfaceOverlayLineVertices: finalSurfLine,
+          surfaceOverlayAccentLineVertices: finalSurfAccent,
           meshRevision: meshRev3dRef.current,
           useTranslucentDepthPrepass:
             sawTranslucent && !allTranslucentWireframe,
           wireframeMask: wireframeWeight > 0 ? 1 : 0,
         },
-        screenLabels,
-        screenMarkers,
+        screenLabels: finalLabels,
+        screenMarkers: finalMarkers,
         wireframeWeight,
         complexSurface: complexSurfacePayload,
       },
-      surfaces: pickableSurfaces,
-      curves: pickableCurves,
+      surfaces: finalSurfaces,
+      curves: finalCurves,
       legend,
       colormapLegends,
     };
@@ -11311,11 +12165,22 @@ export default function Gpu2dPlotApp() {
     contourDraftCircleCenter,
     selectedContourId,
     contourResults,
+    resolvedComplexList,
+    resolvedComplexMap,
+    selectedComplexNumberId,
+    complexOpConfig,
+    complexOpEval,
+    complexNumbersGuides,
     plot3dItems,
+    vector3dItems,
+    vector3dSystem,
+    pde3dItems,
+    pdeJobs.solutions,
     compiled3d,
     coordSystem3d,
     domainMode3d,
     effectiveBounds3d,
+    activeAxisScaling3d,
     backWallOctantKey,
     axisLayout3d,
     angleUnit,
@@ -11361,7 +12226,9 @@ export default function Gpu2dPlotApp() {
     let markers = scene3dContent.sceneBase.screenMarkers;
 
     if (isValidHover && hoverWorld) {
-      const p = hoverWorld;
+      const p = activeAxisScaling3d
+        ? mathToDisplay3D(hoverWorld, activeAxisScaling3d)
+        : hoverWorld;
       const hoverMarker = {
         world: p,
         radius: 5.5,
@@ -11370,8 +12237,15 @@ export default function Gpu2dPlotApp() {
         strokeWidth: 1.5,
         shape: 0 as const,
       };
-      if (showInspectProjections) {
-        const b = effectiveBounds3d;
+      if (
+        showInspectProjections &&
+        Number.isFinite(p.x) &&
+        Number.isFinite(p.y) &&
+        Number.isFinite(p.z)
+      ) {
+        const b = activeAxisScaling3d
+          ? mathBoundsToDisplayBounds3D(effectiveBounds3d, activeAxisScaling3d)
+          : effectiveBounds3d;
         const hasValidBounds =
           Number.isFinite(b.xMin) &&
           Number.isFinite(b.xMax) &&
@@ -11564,6 +12438,7 @@ export default function Gpu2dPlotApp() {
         (it) => calc3d.curvePosFns.get(it.id) ?? null,
         (it) => calc3d.surfaceLineParamFns.get(it.id) ?? null,
         (it) => calc3d.vfLineParamFns.get(it.id) ?? null,
+        pdeJobs.solutions,
       );
       const origin =
         isActivelyDraggingTarget && isParametricHandle && activeDragState
@@ -11645,6 +12520,7 @@ export default function Gpu2dPlotApp() {
           (it) => calc3d.curvePosFns.get(it.id) ?? null,
           (it) => calc3d.surfaceLineParamFns.get(it.id) ?? null,
           (it) => calc3d.vfLineParamFns.get(it.id) ?? null,
+          pdeJobs.solutions,
         ) ??
         activeDragState?.anchorOrigin ??
         null;
@@ -11705,10 +12581,13 @@ export default function Gpu2dPlotApp() {
                 ? [0.95, 0.62, 0.12, 1]
                 : [0.6, 0.6, 0.65, 1];
         const shape = cp.kind === "max" ? 2 : cp.kind === "min" ? 3 : 1;
+        const cpWorld = activeAxisScaling3d
+          ? mathToDisplay3D({ x: cp.x, y: cp.y, z: cp.z }, activeAxisScaling3d)
+          : { x: cp.x, y: cp.y, z: cp.z };
         markers = [
           ...markers,
           {
-            world: { x: cp.x, y: cp.y, z: cp.z },
+            world: cpWorld,
             radius: 11,
             fill: [1, 0.9, 0.25, 0.28],
             stroke: [1, 0.88, 0.2, 0.98],
@@ -11716,7 +12595,7 @@ export default function Gpu2dPlotApp() {
             shape: 0,
           },
           {
-            world: { x: cp.x, y: cp.y, z: cp.z },
+            world: cpWorld,
             radius: 7.4,
             fill,
             stroke: [1, 0.94, 0.35, 1],
@@ -11729,7 +12608,7 @@ export default function Gpu2dPlotApp() {
           ...labels,
           {
             text: `${cp.kind}${suffix} (${cp.x.toFixed(2)}, ${cp.y.toFixed(2)}, ${cp.z.toFixed(2)})`,
-            world: { x: cp.x, y: cp.y, z: cp.z },
+            world: cpWorld,
             color: palette.labelText,
             bg: palette.labelBg,
             fontSizePx: 10,
@@ -11754,6 +12633,7 @@ export default function Gpu2dPlotApp() {
     hoverHit3d,
     mode3d,
     effectiveBounds3d,
+    activeAxisScaling3d,
     selectedHandle3d,
     hoveredHandle3d,
     hoveredCriticalPoint3d,
@@ -11775,6 +12655,29 @@ export default function Gpu2dPlotApp() {
       let best: DragState | null = null;
 
       if (coordSystem === "complex") {
+        if (complexMode === "numbers") {
+          for (const entry of resolvedComplexList) {
+            if (
+              !entry.object.visible ||
+              entry.object.linked ||
+              !entry.value ||
+              !cIsFinite(entry.value)
+            ) {
+              continue;
+            }
+            const p = worldToScreen(entry.value.re, entry.value.im, transform);
+            const d = Math.hypot(p.x - sx, p.y - sy);
+            if (d < bestDist) {
+              bestDist = d;
+              best = {
+                kind: "complexNumber",
+                pointerId: -1,
+                numberId: entry.object.id,
+              };
+            }
+          }
+          return best;
+        }
         // Check pinned inspection points first
         for (const pin of complexPins) {
           const p = worldToScreen(pin.z.re, pin.z.im, transform);
@@ -12056,6 +12959,8 @@ export default function Gpu2dPlotApp() {
       polarFunctions,
       compiled.polarMap,
       transform,
+      complexMode,
+      resolvedComplexList,
       complexPins,
       complexContours,
       mode,
@@ -12268,6 +13173,7 @@ export default function Gpu2dPlotApp() {
           (it) => calc3d.curvePosFns.get(it.id) ?? null,
           (it) => calc3d.surfaceLineParamFns.get(it.id) ?? null,
           (it) => calc3d.vfLineParamFns.get(it.id) ?? null,
+          pdeJobs.solutions,
         );
         let bestHandle: { handle: SelectedHandle3D; world: Vec3 } | null = null;
         let bestDist = 15;
@@ -12499,7 +13405,9 @@ export default function Gpu2dPlotApp() {
     // 1. Always allow directly dragging existing tangent/integral/pin/contour handles
     const handleHit = hitTestHandle(pos.x, pos.y);
     if (handleHit) {
-      if (
+      if (handleHit.kind === "complexNumber") {
+        setSelectedComplexNumberId(handleHit.numberId);
+      } else if (
         handleHit.kind === "complexVertex" ||
         handleHit.kind === "complexCenter" ||
         handleHit.kind === "complexRadius" ||
@@ -13234,6 +14142,98 @@ export default function Gpu2dPlotApp() {
                 }
               }
             } else if (
+              h.kind === "vector3dOrigin" &&
+              targetItem.kind === "vector"
+            ) {
+              const nx = round4(targetWorld.x);
+              const ny = round4(targetWorld.y);
+              const nz = round4(targetWorld.z);
+              setGizmoDragReadout(
+                formatHandleDragReadout(h, { x: nx, y: ny, z: nz }),
+              );
+              setPlot3dItems((prev) =>
+                prev.map((it) =>
+                  it.id === h.itemId && it.kind === "vector"
+                    ? { ...it, originX: nx, originY: ny, originZ: nz }
+                    : it,
+                ),
+              );
+            } else if (
+              h.kind === "vector3dTip" &&
+              targetItem.kind === "vector"
+            ) {
+              const nvx = round4(targetWorld.x - targetItem.originX);
+              const nvy = round4(targetWorld.y - targetItem.originY);
+              const nvz = round4(targetWorld.z - targetItem.originZ);
+              setGizmoDragReadout(
+                formatHandleDragReadout(
+                  h,
+                  {
+                    x: targetItem.originX + nvx,
+                    y: targetItem.originY + nvy,
+                    z: targetItem.originZ + nvz,
+                  },
+                  `(${nvx.toFixed(2)}, ${nvy.toFixed(2)}, ${nvz.toFixed(2)})`,
+                ),
+              );
+              setPlot3dItems((prev) =>
+                prev.map((it) =>
+                  it.id === h.itemId && it.kind === "vector"
+                    ? { ...it, vx: nvx, vy: nvy, vz: nvz }
+                    : it,
+                ),
+              );
+            } else if (h.kind === "pdeProbe" && targetItem.kind === "pde") {
+              const n = pdeWorldToNormalized(targetItem.domain, targetWorld);
+              setGizmoDragReadout(formatHandleDragReadout(h, targetWorld));
+              setPlot3dItems((prev) =>
+                prev.map((it) =>
+                  it.id === h.itemId && it.kind === "pde"
+                    ? {
+                        ...it,
+                        probes: it.probes.map((p) =>
+                          p.id === h.probeId
+                            ? { ...p, u: n.u, v: n.v, w: n.w }
+                            : p,
+                        ),
+                      }
+                    : it,
+                ),
+              );
+            } else if (
+              h.kind === "pdeSlice" &&
+              targetItem.kind === "pde" &&
+              targetItem.dimension === 3
+            ) {
+              const n = pdeWorldToNormalized(targetItem.domain, targetWorld);
+              const off = h.axis === "x" ? n.u : h.axis === "y" ? n.v : n.w;
+              setGizmoDragReadout(
+                formatHandleDragReadout(
+                  h,
+                  targetWorld,
+                  `${Math.round(off * 100)}%`,
+                ),
+              );
+              setPlot3dItems((prev) =>
+                prev.map((it) =>
+                  it.id === h.itemId && it.kind === "pde"
+                    ? {
+                        ...it,
+                        visual: {
+                          ...it.visual,
+                          slicePlanes: {
+                            ...it.visual.slicePlanes,
+                            [h.axis]: {
+                              ...it.visual.slicePlanes[h.axis],
+                              offset: off,
+                            },
+                          },
+                        },
+                      }
+                    : it,
+                ),
+              );
+            } else if (
               h.kind === "vectorFieldOdeIC" &&
               targetItem.kind === "quiver" &&
               targetItem.dynamicalSystem
@@ -13587,6 +14587,7 @@ export default function Gpu2dPlotApp() {
             (it) => calc3d.curvePosFns.get(it.id) ?? null,
             (it) => calc3d.surfaceLineParamFns.get(it.id) ?? null,
             (it) => calc3d.vfLineParamFns.get(it.id) ?? null,
+            pdeJobs.solutions,
           );
           let bestDist = 17;
           for (const cand of selectable) {
@@ -13668,12 +14669,19 @@ export default function Gpu2dPlotApp() {
           canvasSize.width,
           canvasSize.height,
         );
-        const hit = pickScene3D(
+        const rawHit = pickScene3D(
           ray.origin,
           ray.dir,
           scene3dPickRef.current.surfaces,
           scene3dPickRef.current.curves,
         );
+        const hit =
+          rawHit && activeAxisScaling3d
+            ? {
+                ...rawHit,
+                world: displayToMath3D(rawHit.world, activeAxisScaling3d),
+              }
+            : rawHit;
         setHoverHit3d((prev) => (prev === null && hit === null ? prev : hit));
       } else if (hoverHit3d) {
         setHoverHit3d(null);
@@ -13830,6 +14838,15 @@ export default function Gpu2dPlotApp() {
           item.id === drag.integralId
             ? { ...item, [drag.end]: nextAngle }
             : item,
+        ),
+      );
+    } else if (drag.kind === "complexNumber") {
+      const w = screenToWorld(pos.x, pos.y, transform);
+      setComplexNumbers((prev) =>
+        prev.map((n) =>
+          n.id === drag.numberId && !n.linked
+            ? { ...n, value: { re: w.x, im: w.y } }
+            : n,
         ),
       );
     } else if (drag.kind === "complexPin") {
@@ -14197,12 +15214,19 @@ export default function Gpu2dPlotApp() {
               canvasSize.width,
               canvasSize.height,
             );
-            const hit = pickScene3D(
+            const rawHit = pickScene3D(
               ray.origin,
               ray.dir,
               scene3dPickRef.current.surfaces,
               scene3dPickRef.current.curves,
             );
+            const hit =
+              rawHit && activeAxisScaling3d
+                ? {
+                    ...rawHit,
+                    world: displayToMath3D(rawHit.world, activeAxisScaling3d),
+                  }
+                : rawHit;
             if (hit) {
               setPins3d((prev) => [
                 ...prev,
@@ -14267,14 +15291,18 @@ export default function Gpu2dPlotApp() {
               canvasSize.width,
               canvasSize.height,
             );
-            const hit = pickScene3D(
+            const rawHit = pickScene3D(
               ray.origin,
               ray.dir,
               scene3dPickRef.current.surfaces,
               scene3dPickRef.current.curves,
             );
+            const rawPlaneHit =
+              rawHit?.world ?? intersectRayPlaneZ(ray.origin, ray.dir, 0);
             const planeHit =
-              hit?.world ?? intersectRayPlaneZ(ray.origin, ray.dir, 0);
+              rawPlaneHit && activeAxisScaling3d
+                ? displayToMath3D(rawPlaneHit, activeAxisScaling3d)
+                : rawPlaneHit;
             if (planeHit && selectedPlot3dId) {
               setPlot3dItems((prev) =>
                 prev.map((raw) => {
@@ -14417,11 +15445,27 @@ export default function Gpu2dPlotApp() {
 
     // Short click in Complex mode
     if (coordSystem === "complex") {
+      if (complexMode === "numbers") {
+        let hitNumId: string | null = null;
+        let minD = 15;
+        for (const entry of resolvedComplexList) {
+          if (!entry.object.visible || !entry.value || !cIsFinite(entry.value))
+            continue;
+          const sc = worldToScreen(entry.value.re, entry.value.im, transform);
+          const d = Math.hypot(sc.x - pos.x, sc.y - pos.y);
+          if (d < minD) {
+            minD = d;
+            hitNumId = entry.object.id;
+          }
+        }
+        if (hitNumId) setSelectedComplexNumberId(hitNumId);
+        return;
+      }
       const w = screenToWorld(pos.x, pos.y, transform);
       const zClick: Complex = { re: w.x, im: w.y };
 
       // Check feature marker selection first (works in Pan and Inspect modes)
-      if (mode !== "contour" && complexMode !== "fractal") {
+      if (mode !== "contour" && complexMode === "domain") {
         let hitFeat: ComplexFeature | null = null;
         let minD = 14;
         for (const f of complexFeatures) {
@@ -15023,6 +16067,9 @@ export default function Gpu2dPlotApp() {
           fractalFramedOnceRef.current = true;
           frameComplexViewport(complexFractalConfig.recommendedViewport);
         }
+      } else if (nextMode === "numbers") {
+        if (mode !== "pan") setMode("pan");
+        if (mode3d !== "orbit") setMode3d("orbit");
       }
     },
     [
@@ -15032,6 +16079,137 @@ export default function Gpu2dPlotApp() {
       mode3d,
     ],
   );
+
+  const handleAddComplexNumber = useCallback(
+    (initial?: Partial<ComplexNumberObject>) => {
+      setComplexNumbers((prev) => {
+        const id = nextId("cn", idCounterRef);
+        const rawLabel = initial?.label
+          ? sanitizeComplexLabel(initial.label)
+          : "";
+        const used = new Set(prev.map((n) => n.label));
+        const label =
+          rawLabel && !used.has(rawLabel)
+            ? rawLabel
+            : makeNextComplexLabel(prev);
+        const color =
+          initial?.color ??
+          COMPLEX_NUMBER_PALETTE[prev.length % COMPLEX_NUMBER_PALETTE.length];
+        const nextObj: ComplexNumberObject = {
+          id,
+          label,
+          value: initial?.value ?? { re: 1, im: 1 },
+          inputForm: initial?.inputForm ?? "cartesian",
+          color,
+          showVector: initial?.showVector ?? true,
+          visible: initial?.visible ?? true,
+          linked: initial?.linked ?? null,
+        };
+        setSelectedComplexNumberId(id);
+        return [...prev, nextObj];
+      });
+    },
+    [],
+  );
+
+  const handleUpdateComplexNumber = useCallback(
+    (id: string, patch: Partial<ComplexNumberObject>) => {
+      setComplexNumbers((prev) =>
+        prev.map((item) => {
+          if (item.id !== id) return item;
+          let nextLabel = item.label;
+          if (typeof patch.label === "string") {
+            const cleaned = sanitizeComplexLabel(patch.label);
+            if (cleaned) {
+              const dup = prev.some((o) => o.id !== id && o.label === cleaned);
+              if (!dup) nextLabel = cleaned;
+            }
+          }
+          return { ...item, ...patch, label: nextLabel };
+        }),
+      );
+    },
+    [],
+  );
+
+  const handleRemoveComplexNumber = useCallback(
+    (id: string) => {
+      setComplexNumbers((prev) => {
+        const remaining = prev.filter((item) => item.id !== id);
+        if (selectedComplexNumberId === id) {
+          setSelectedComplexNumberId(remaining[0]?.id ?? null);
+        }
+        setComplexOpConfig((opPrev) => {
+          const fallbackA = remaining[0]?.id ?? "";
+          const fallbackB = remaining[1]?.id ?? remaining[0]?.id ?? "";
+          return {
+            ...opPrev,
+            operandAId:
+              opPrev.operandAId === id ? fallbackA : opPrev.operandAId,
+            operandBId:
+              opPrev.operandBId === id ? fallbackB : opPrev.operandBId,
+          };
+        });
+        return remaining;
+      });
+    },
+    [selectedComplexNumberId],
+  );
+
+  const handleUnlinkComplexNumber = useCallback(
+    (id: string) => {
+      const resolved = resolvedComplexMap.get(id);
+      const fallbackVal =
+        resolved?.value && cIsFinite(resolved.value)
+          ? resolved.value
+          : { re: 0, im: 0 };
+      setComplexNumbers((prev) =>
+        prev.map((item) =>
+          item.id === id
+            ? {
+                ...item,
+                linked: null,
+                value: fallbackVal,
+              }
+            : item,
+        ),
+      );
+    },
+    [resolvedComplexMap],
+  );
+
+  const handleSaveComplexOpIndependent = useCallback(() => {
+    if (!complexOpEval.value || !cIsFinite(complexOpEval.value)) return;
+    handleAddComplexNumber({
+      value: { ...complexOpEval.value },
+      inputForm: "cartesian",
+      showVector: true,
+      visible: true,
+    });
+  }, [complexOpEval.value, handleAddComplexNumber]);
+
+  const handleSaveComplexOpLinked = useCallback(() => {
+    const val =
+      complexOpEval.value && cIsFinite(complexOpEval.value)
+        ? { ...complexOpEval.value }
+        : { re: 0, im: 0 };
+    handleAddComplexNumber({
+      value: val,
+      inputForm: "cartesian",
+      showVector: true,
+      visible: true,
+      linked: {
+        mode: complexOpConfig.mode,
+        op: complexOpConfig.op,
+        operandAId: complexOpConfig.operandAId,
+        operandBId: complexOpConfig.operandBId,
+        exponent: { ...complexOpConfig.exponent },
+        rootDegree: complexOpConfig.rootDegree,
+        branchK: complexOpConfig.branchK,
+        expression: complexOpConfig.expression,
+      },
+    });
+  }, [complexOpConfig, complexOpEval.value, handleAddComplexNumber]);
 
   const handleSelectFractalPreset = useCallback(
     (presetId: string) => {
@@ -15087,7 +16265,44 @@ export default function Gpu2dPlotApp() {
         offsetY: canvasSize.height * 0.5,
       });
     } else {
-      setTransform(base);
+      if (activeAxisScaling2d) {
+        const defBounds = getWorldBounds(
+          base,
+          canvasSize.width,
+          canvasSize.height,
+        );
+        const safeXMin =
+          activeAxisScaling2d.x.mode === "log"
+            ? Math.max(0.1, defBounds.xMin)
+            : defBounds.xMin;
+        const safeXMax =
+          activeAxisScaling2d.x.mode === "log"
+            ? Math.max(100, defBounds.xMax)
+            : defBounds.xMax;
+        const safeYMin =
+          activeAxisScaling2d.y.mode === "log"
+            ? Math.max(0.1, defBounds.yMin)
+            : defBounds.yMin;
+        const safeYMax =
+          activeAxisScaling2d.y.mode === "log"
+            ? Math.max(100, defBounds.yMax)
+            : defBounds.yMax;
+        const dx0 = mathToDisplay(safeXMin, activeAxisScaling2d.x);
+        const dx1 = mathToDisplay(safeXMax, activeAxisScaling2d.x);
+        const dy0 = mathToDisplay(safeYMin, activeAxisScaling2d.y);
+        const dy1 = mathToDisplay(safeYMax, activeAxisScaling2d.y);
+        const sx = canvasSize.width / Math.max(1e-6, dx1 - dx0);
+        const sy = canvasSize.height / Math.max(1e-6, dy1 - dy0);
+        setTransform({
+          scaleX: sx,
+          scaleY: sy,
+          offsetX: -dx0 * sx,
+          offsetY: dy1 * sy,
+          axisScaling: activeAxisScaling2d,
+        });
+      } else {
+        setTransform(base);
+      }
     }
   };
 
@@ -16066,9 +17281,10 @@ export default function Gpu2dPlotApp() {
         scaleY: scale,
         offsetX: w * 0.5 - cx * scale,
         offsetY: h * 0.5 + cy * scale,
+        axisScaling: activeAxisScaling2d,
       });
     },
-    [params, canvasSize.width, canvasSize.height],
+    [params, canvasSize.width, canvasSize.height, activeAxisScaling2d],
   );
 
   const addTangentForFn = (functionId: string) => {
@@ -16295,45 +17511,62 @@ export default function Gpu2dPlotApp() {
     : null;
 
   const toolbarModes: ToolbarModeOption[] = is3DViewport
-    ? [
-        {
-          id: "orbit",
-          label: "Orbit",
-          title:
-            "Drag to orbit, Shift+drag or right-drag to pan, scroll to zoom",
-        },
-        {
-          id: "inspect",
-          label: "Inspect/Pick",
-          title: "Hover to inspect surface coordinates and click to pin",
-        },
-        {
-          id: "edit",
-          label: workspaceTab === "3d" ? "Edit Path/Region" : "Edit Contour",
-          title:
-            workspaceTab === "3d"
-              ? "Click to add line-integral vertices or drag handles"
-              : "Create, drag, and edit complex integration contours on the 3D surface",
-        },
-      ]
-    : workspaceTab === "complex"
+    ? workspaceTab === "complex" && complexMode === "numbers"
       ? [
           {
-            id: "pan",
-            label: "Pan",
-            title: "Pan and zoom complex plane; hover inspects values",
+            id: "orbit",
+            label: "Orbit",
+            title:
+              "Drag to orbit, Shift+drag or right-drag to pan, scroll to zoom",
+          },
+        ]
+      : [
+          {
+            id: "orbit",
+            label: "Orbit",
+            title:
+              "Drag to orbit, Shift+drag or right-drag to pan, scroll to zoom",
           },
           {
             id: "inspect",
-            label: "Inspect/Pin",
-            title: "Click to pin inspection points on the complex plane",
+            label: "Inspect/Pick",
+            title: "Hover to inspect surface coordinates and click to pin",
           },
           {
-            id: "contour",
-            label: "Contour Edit",
-            title: "Create, drag, and edit integration contours",
+            id: "edit",
+            label: workspaceTab === "3d" ? "Edit Path/Region" : "Edit Contour",
+            title:
+              workspaceTab === "3d"
+                ? "Click to add line-integral vertices or drag handles"
+                : "Create, drag, and edit complex integration contours on the 3D surface",
           },
         ]
+    : workspaceTab === "complex"
+      ? complexMode === "numbers"
+        ? [
+            {
+              id: "pan",
+              label: "Pan",
+              title: "Pan/zoom plane and drag complex number points",
+            },
+          ]
+        : [
+            {
+              id: "pan",
+              label: "Pan",
+              title: "Pan and zoom complex plane; hover inspects values",
+            },
+            {
+              id: "inspect",
+              label: "Inspect/Pin",
+              title: "Click to pin inspection points on the complex plane",
+            },
+            {
+              id: "contour",
+              label: "Contour Edit",
+              title: "Create, drag, and edit integration contours",
+            },
+          ]
       : [
           {
             id: "pan",
@@ -16609,6 +17842,9 @@ export default function Gpu2dPlotApp() {
               angleUnit={angleUnit}
               axisLayout3d={axisLayout3d}
               onAxisLayoutChange={setAxisLayout3d}
+              axisScaling3d={axisScaling3d}
+              onChangeAxisScaling3d={handleChangeAxisScaling3d}
+              axisScaling3dNotice={axisScaling3dNotice}
               projection3d={projection3d}
               onProjectionChange={setProjection3d}
               showColormapLegend={showColormapLegend}
@@ -16842,6 +18078,16 @@ export default function Gpu2dPlotApp() {
                       lineWidth: 2,
                       visible: true,
                     };
+                  } else if (kind === "vector") {
+                    const existingVecCount = prev.filter(
+                      (it) => it.kind === "vector",
+                    ).length;
+                    item = makeDefaultVector3DItem(id, existingVecCount);
+                  } else if (kind === "pde") {
+                    const existingPdeCount = prev.filter(
+                      (it) => it.kind === "pde",
+                    ).length;
+                    item = makeDefaultPde3DItem(id, existingPdeCount);
                   } else {
                     item = {
                       id,
@@ -16878,6 +18124,8 @@ export default function Gpu2dPlotApp() {
               }
               onRemoveItem={(id) => {
                 setPlot3dItems((prev) => prev.filter((it) => it.id !== id));
+                pdeJobs.removeItem(id);
+                lastPdeHashRef.current.delete(id);
                 if (selectedPlot3dId === id) setSelectedPlot3dId(null);
                 setSelectedHandle3d((prev) =>
                   prev && prev.itemId === id ? null : prev,
@@ -16889,6 +18137,17 @@ export default function Gpu2dPlotApp() {
               }
               onClearPins={() => setPins3d([])}
               params={params}
+              pdeSolutions={pdeJobs.solutions}
+              pdeStatuses={pdeJobs.statuses}
+              pdeGpuAvailable={pdeJobs.gpuAvailable}
+              onSolvePde={(item) => {
+                lastPdeHashRef.current.set(
+                  item.id,
+                  computePdeSolverHash(item, params.values),
+                );
+                pdeJobs.runJob(item, params.values);
+              }}
+              onCancelPde={(id) => pdeJobs.cancelJob(id)}
             />
           ) : workspaceTab === "complex" ? (
             <ComplexControlsPanel
@@ -17008,6 +18267,26 @@ export default function Gpu2dPlotApp() {
               }
               onSelectFractalPreset={handleSelectFractalPreset}
               onResetFractalView={handleResetFractalView}
+              complexNumbers={complexNumbers}
+              resolvedComplexNumbers={resolvedComplexList}
+              resolvedComplexMap={resolvedComplexMap}
+              selectedComplexNumberId={selectedComplexNumberId}
+              complexOpConfig={complexOpConfig}
+              complexOpEval={complexOpEval}
+              complexNumbersGuides={complexNumbersGuides}
+              onSelectComplexNumber={setSelectedComplexNumberId}
+              onAddComplexNumber={handleAddComplexNumber}
+              onUpdateComplexNumber={handleUpdateComplexNumber}
+              onRemoveComplexNumber={handleRemoveComplexNumber}
+              onUnlinkComplexNumber={handleUnlinkComplexNumber}
+              onUpdateComplexOpConfig={(patch) =>
+                setComplexOpConfig((prev) => ({ ...prev, ...patch }))
+              }
+              onUpdateComplexNumbersGuides={(patch) =>
+                setComplexNumbersGuides((prev) => ({ ...prev, ...patch }))
+              }
+              onSaveComplexOpIndependent={handleSaveComplexOpIndependent}
+              onSaveComplexOpLinked={handleSaveComplexOpLinked}
             />
           ) : coordSystem === "polar" ? (
             <>
@@ -17086,6 +18365,10 @@ export default function Gpu2dPlotApp() {
                 defaultOpen={true}
                 axisLayout={axisLayout}
                 onAxisLayoutChange={setAxisLayout}
+                axisScaling={axisScaling2d}
+                onChangeAxisScaling={handleChangeAxisScaling2d}
+                axisScalingDisabled={coordSystem !== "cartesian"}
+                axisScalingNotice={axisScaling2dNotice}
                 showColormapLegend={showColormapLegend}
                 onToggleColormapLegend={setShowColormapLegend}
                 colormapLegendCount={fieldSceneData.colormapLegends.length}
@@ -18018,6 +19301,7 @@ export default function Gpu2dPlotApp() {
             {/* Optional Complex argument hue / fractal ramp legend (2D) */}
             {!is3DViewport &&
               coordSystem === "complex" &&
+              complexMode !== "numbers" &&
               complexRenderConfig.showHueLegend &&
               (complexMode === "fractal" ? (
                 <div className="pointer-events-none absolute top-2.5 right-2.5 bg-primary/92 border border-text/15 dark:border-white/15 px-2.5 py-1.5 w-48 space-y-1">
@@ -18155,6 +19439,37 @@ export default function Gpu2dPlotApp() {
                 }
               />
             )}
+            {is3DViewport &&
+              (() => {
+                const activePde =
+                  pde3dItems.find(
+                    (it) =>
+                      it.id === selectedPlot3dId &&
+                      it.visible &&
+                      it.timeDependent,
+                  ) ?? pde3dItems.find((it) => it.visible && it.timeDependent);
+                if (!activePde) return null;
+                return (
+                  <div className="pointer-events-none flex justify-center pb-2">
+                    <PdePlaybackBar
+                      item={activePde}
+                      solution={pdeJobs.solutions.get(activePde.id)}
+                      onUpdatePlayback={(patch) =>
+                        setPlot3dItems((prev) =>
+                          prev.map((it) =>
+                            it.id === activePde.id && it.kind === "pde"
+                              ? {
+                                  ...it,
+                                  playback: { ...it.playback, ...patch },
+                                }
+                              : it,
+                          ),
+                        )
+                      }
+                    />
+                  </div>
+                );
+              })()}
             <MathKeyboardTray />
           </>
         }

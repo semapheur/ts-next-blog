@@ -1,9 +1,9 @@
-import type { ComplexRenderConfig } from "./complexTypes";
-import type { PlotSceneData } from "./types";
+import type { ComplexRenderConfig } from "./complexTypes"
+import type { PlotSceneData } from "./types"
 
 // 60 float32 values = 240 bytes (15 vec4f blocks, 16-byte aligned)
-export const COMPLEX_UNIFORM_FLOATS = 60;
-export const COMPLEX_UNIFORM_BYTES = COMPLEX_UNIFORM_FLOATS * 4;
+export const COMPLEX_UNIFORM_FLOATS = 60
+export const COMPLEX_UNIFORM_BYTES = COMPLEX_UNIFORM_FLOATS * 4
 
 export function packComplexUniforms(
   scene: PlotSceneData,
@@ -14,13 +14,13 @@ export function packComplexUniforms(
   cfg: ComplexRenderConfig,
   knownNonHolomorphic: boolean,
 ): Float32Array {
-  const b = new Float32Array(COMPLEX_UNIFORM_FLOATS);
+  const b = new Float32Array(COMPLEX_UNIFORM_FLOATS)
   const colorSpaceIdx =
-    cfg.colorSpace === "oklch" ? 0 : cfg.colorSpace === "hsl" ? 1 : 2;
+    cfg.colorSpace === "oklch" ? 0 : cfg.colorSpace === "hsl" ? 1 : 2
   const modModeIdx =
-    cfg.modulusMode === "off" ? 0 : cfg.modulusMode === "continuous" ? 1 : 2;
+    cfg.modulusMode === "off" ? 0 : cfg.modulusMode === "continuous" ? 1 : 2
   const domGridIdx =
-    cfg.domainGrid === "none" ? 0 : cfg.domainGrid === "cartesian" ? 1 : 2;
+    cfg.domainGrid === "none" ? 0 : cfg.domainGrid === "cartesian" ? 1 : 2
   const patIdx =
     cfg.transformedPattern === "none"
       ? 0
@@ -28,83 +28,83 @@ export function packComplexUniforms(
         ? 1
         : cfg.transformedPattern === "polar"
           ? 2
-          : 3;
+          : 3
   const confModeIdx =
     cfg.conformalityMode === "mask"
       ? 0
       : cfg.conformalityMode === "scale"
         ? 1
-        : 2;
+        : 2
 
-  const chPos = scene.pointerScreen;
+  const chPos = scene.pointerScreen
 
   // 0..3: view0 = (resX, resY, scaleX, scaleY)
-  b[0] = cssWidth;
-  b[1] = cssHeight;
-  b[2] = scene.transform.scaleX;
-  b[3] = scene.transform.scaleY;
+  b[0] = cssWidth
+  b[1] = cssHeight
+  b[2] = scene.transform.scaleX
+  b[3] = scene.transform.scaleY
   // 4..7: view1 = (offsetX, offsetY, majorX, majorY)
-  b[4] = scene.transform.offsetX;
-  b[5] = scene.transform.offsetY;
-  b[6] = majorX;
-  b[7] = majorY;
+  b[4] = scene.transform.offsetX
+  b[5] = scene.transform.offsetY
+  b[6] = majorX
+  b[7] = majorY
   // 8..11: pointer = (showCrosshair, ptrX, ptrY, knownNonHolo)
-  b[8] = scene.showCrosshair && chPos ? 1 : 0;
-  b[9] = chPos ? chPos.x : -9999;
-  b[10] = chPos ? chPos.y : -9999;
-  b[11] = knownNonHolomorphic ? 1 : 0;
+  b[8] = scene.showCrosshair && chPos ? 1 : 0
+  b[9] = chPos ? chPos.x : -9999
+  b[10] = chPos ? chPos.y : -9999
+  b[11] = knownNonHolomorphic ? 1 : 0
   // 12..15: color0 = (colorSpace, hueRotRad, invertHue, modulusMode)
-  b[12] = colorSpaceIdx;
-  b[13] = (cfg.hueRotationDeg * Math.PI) / 180;
-  b[14] = cfg.invertHue ? 1 : 0;
-  b[15] = modModeIdx;
+  b[12] = colorSpaceIdx
+  b[13] = (cfg.hueRotationDeg * Math.PI) / 180
+  b[14] = cfg.invertHue ? 1 : 0
+  b[15] = modModeIdx
   // 16..19: color1 = (oklchL, oklchC, bandFreq, modContrast)
-  b[16] = cfg.oklchLightness;
-  b[17] = cfg.oklchChroma;
-  b[18] = Math.max(0.05, cfg.bandFrequency);
-  b[19] = cfg.modulusContrast;
+  b[16] = cfg.oklchLightness
+  b[17] = cfg.oklchChroma
+  b[18] = Math.max(0.05, cfg.bandFrequency)
+  b[19] = cfg.modulusContrast
   // 20..23: color2 = (modIntensity, invertMod, showModContours, modContourSpacing)
-  b[20] = cfg.modulusIntensity;
-  b[21] = cfg.invertModulus ? 1 : 0;
-  b[22] = cfg.showModulusContours ? 1 : 0;
-  b[23] = Math.max(0.05, cfg.modulusContourSpacing);
+  b[20] = cfg.modulusIntensity
+  b[21] = cfg.invertModulus ? 1 : 0
+  b[22] = cfg.showModulusContours ? 1 : 0
+  b[23] = Math.max(0.05, cfg.modulusContourSpacing)
   // 24..27: color3 = (showArgContours, argDivs, domainGrid, transformedPattern)
-  b[24] = cfg.showArgumentContours ? 1 : 0;
-  b[25] = Math.max(2, Math.round(cfg.argumentContourDivisions));
-  b[26] = domGridIdx;
-  b[27] = patIdx;
+  b[24] = cfg.showArgumentContours ? 1 : 0
+  b[25] = Math.max(2, Math.round(cfg.argumentContourDivisions))
+  b[26] = domGridIdx
+  b[27] = patIdx
   // 28..31: pattern0 = (gridSpacing, polarRadialLog, polarAngularDivs, checkerStyle)
-  b[28] = Math.max(0.02, cfg.gridSpacing);
-  b[29] = cfg.polarRadialLog ? 1 : 0;
-  b[30] = Math.max(2, Math.round(cfg.polarAngularDivisions));
-  b[31] = cfg.checkerStyle === "saturation" ? 1 : 0;
+  b[28] = Math.max(0.02, cfg.gridSpacing)
+  b[29] = cfg.polarRadialLog ? 1 : 0
+  b[30] = Math.max(2, Math.round(cfg.polarAngularDivisions))
+  b[31] = cfg.checkerStyle === "saturation" ? 1 : 0
   // 32..35: pattern1 = (patternDensity, patternContrast, patternOpacity, derivModEnabled)
-  b[32] = Math.max(0.1, cfg.patternDensity);
-  b[33] = cfg.patternContrast;
-  b[34] = cfg.patternOpacity;
-  b[35] = cfg.derivativeModulation ? 1 : 0;
+  b[32] = Math.max(0.1, cfg.patternDensity)
+  b[33] = cfg.patternContrast
+  b[34] = cfg.patternOpacity
+  b[35] = cfg.derivativeModulation ? 1 : 0
   // 36..39: deriv0 = (lowThresh, highThresh, strength, smoothness)
-  b[36] = Math.max(1e-5, cfg.derivLowThreshold);
-  b[37] = Math.max(1e-4, cfg.derivHighThreshold);
-  b[38] = cfg.derivStrength;
-  b[39] = Math.max(0.05, cfg.derivSmoothness);
+  b[36] = Math.max(1e-5, cfg.derivLowThreshold)
+  b[37] = Math.max(1e-4, cfg.derivHighThreshold)
+  b[38] = cfg.derivStrength
+  b[39] = Math.max(0.05, cfg.derivSmoothness)
   // 40..43: conf0 = (enabled, mode, threshold, opacity)
-  b[40] = cfg.conformalityEnabled ? 1 : 0;
-  b[41] = confModeIdx;
-  b[42] = Math.max(1e-5, cfg.conformalityThreshold);
-  b[43] = cfg.conformalityOpacity;
+  b[40] = cfg.conformalityEnabled ? 1 : 0
+  b[41] = confModeIdx
+  b[42] = Math.max(1e-5, cfg.conformalityThreshold)
+  b[43] = cfg.conformalityOpacity
   // 44..47: conf1 = (crTolerance, 0, 0, 0)
-  b[44] = Math.max(1e-4, cfg.crTolerance);
+  b[44] = Math.max(1e-4, cfg.crTolerance)
   // 48..51: bgColor
-  b.set(scene.theme.background, 48);
+  b.set(scene.theme.background, 48)
   // 52..55: gridAxisColor (minor/major/axis packed cleanly)
-  b[52] = scene.theme.minorGrid[0];
-  b[53] = scene.theme.minorGrid[1];
-  b[54] = scene.theme.minorGrid[2];
-  b[55] = Math.max(0.14, scene.theme.axis[3] * 0.45);
+  b[52] = scene.theme.minorGrid[0]
+  b[53] = scene.theme.minorGrid[1]
+  b[54] = scene.theme.minorGrid[2]
+  b[55] = Math.max(0.14, scene.theme.axis[3] * 0.45)
   // 56..59: crosshairColor
-  b.set(scene.theme.crosshair, 56);
-  return b;
+  b.set(scene.theme.crosshair, 56)
+  return b
 }
 
 // ============================================================================
@@ -715,7 +715,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 
   return vec4f(rgb, 1.0);
 }
-`;
+`
 }
 
 // ============================================================================
@@ -729,7 +729,7 @@ void main() {
   gl_Position = vec4(a_position, 0.0, 1.0);
   v_uv = vec2((a_position.x + 1.0) * 0.5, (1.0 - a_position.y) * 0.5);
 }
-`;
+`
 
 export function buildComplexGlslFragment(glslExpr: string): string {
   return `#version 300 es
@@ -1263,7 +1263,7 @@ void main() {
 
   fragColor = vec4(rgb, 1.0);
 }
-`;
+`
 }
 
 // ============================================================================
@@ -1280,13 +1280,13 @@ export function packComplex3DUniforms(
   zMinClip: number,
   zMaxClip: number,
 ): Float32Array {
-  const b = new Float32Array(COMPLEX_UNIFORM_FLOATS);
+  const b = new Float32Array(COMPLEX_UNIFORM_FLOATS)
   const colorSpaceIdx =
-    cfg.colorSpace === "oklch" ? 0 : cfg.colorSpace === "hsl" ? 1 : 2;
+    cfg.colorSpace === "oklch" ? 0 : cfg.colorSpace === "hsl" ? 1 : 2
   const modModeIdx =
-    cfg.modulusMode === "off" ? 0 : cfg.modulusMode === "continuous" ? 1 : 2;
+    cfg.modulusMode === "off" ? 0 : cfg.modulusMode === "continuous" ? 1 : 2
   const domGridIdx =
-    cfg.domainGrid === "none" ? 0 : cfg.domainGrid === "cartesian" ? 1 : 2;
+    cfg.domainGrid === "none" ? 0 : cfg.domainGrid === "cartesian" ? 1 : 2
   const patIdx =
     cfg.transformedPattern === "none"
       ? 0
@@ -1294,121 +1294,119 @@ export function packComplex3DUniforms(
         ? 1
         : cfg.transformedPattern === "polar"
           ? 2
-          : 3;
+          : 3
   const confModeIdx =
     cfg.conformalityMode === "mask"
       ? 0
       : cfg.conformalityMode === "scale"
         ? 1
-        : 2;
+        : 2
 
   // 0..3: view0 = (opacity, clampCeiling, zMinClip, zMaxClip)
-  b[0] = opacity;
-  b[1] = clampCeiling;
-  b[2] = zMinClip;
-  b[3] = zMaxClip;
+  b[0] = opacity
+  b[1] = clampCeiling
+  b[2] = zMinClip
+  b[3] = zMaxClip
   // 4..7: view1 = (0, 0, majorX, majorY)
-  b[6] = Math.max(0.05, majorX);
-  b[7] = Math.max(0.05, majorY);
+  b[6] = Math.max(0.05, majorX)
+  b[7] = Math.max(0.05, majorY)
   // 8..11: pointer = (0, 0, 0, knownNonHolo)
-  b[11] = knownNonHolomorphic ? 1 : 0;
+  b[11] = knownNonHolomorphic ? 1 : 0
   // 12..15: color0 = (colorSpace, hueRotRad, invertHue, modulusMode)
-  b[12] = colorSpaceIdx;
-  b[13] = (cfg.hueRotationDeg * Math.PI) / 180;
-  b[14] = cfg.invertHue ? 1 : 0;
-  b[15] = modModeIdx;
+  b[12] = colorSpaceIdx
+  b[13] = (cfg.hueRotationDeg * Math.PI) / 180
+  b[14] = cfg.invertHue ? 1 : 0
+  b[15] = modModeIdx
   // 16..19: color1 = (oklchL, oklchC, bandFreq, modContrast)
-  b[16] = cfg.oklchLightness;
-  b[17] = cfg.oklchChroma;
-  b[18] = Math.max(0.05, cfg.bandFrequency);
-  b[19] = cfg.modulusContrast;
+  b[16] = cfg.oklchLightness
+  b[17] = cfg.oklchChroma
+  b[18] = Math.max(0.05, cfg.bandFrequency)
+  b[19] = cfg.modulusContrast
   // 20..23: color2 = (modIntensity, invertMod, showModContours, modContourSpacing)
-  b[20] = cfg.modulusIntensity;
-  b[21] = cfg.invertModulus ? 1 : 0;
-  b[22] = cfg.showModulusContours ? 1 : 0;
-  b[23] = Math.max(0.05, cfg.modulusContourSpacing);
+  b[20] = cfg.modulusIntensity
+  b[21] = cfg.invertModulus ? 1 : 0
+  b[22] = cfg.showModulusContours ? 1 : 0
+  b[23] = Math.max(0.05, cfg.modulusContourSpacing)
   // 24..27: color3 = (showArgContours, argDivs, domainGrid, transformedPattern)
-  b[24] = cfg.showArgumentContours ? 1 : 0;
-  b[25] = Math.max(2, Math.round(cfg.argumentContourDivisions));
-  b[26] = domGridIdx;
-  b[27] = patIdx;
+  b[24] = cfg.showArgumentContours ? 1 : 0
+  b[25] = Math.max(2, Math.round(cfg.argumentContourDivisions))
+  b[26] = domGridIdx
+  b[27] = patIdx
   // 28..31: pattern0 = (gridSpacing, polarRadialLog, polarAngularDivs, checkerStyle)
-  b[28] = Math.max(0.02, cfg.gridSpacing);
-  b[29] = cfg.polarRadialLog ? 1 : 0;
-  b[30] = Math.max(2, Math.round(cfg.polarAngularDivisions));
-  b[31] = cfg.checkerStyle === "saturation" ? 1 : 0;
+  b[28] = Math.max(0.02, cfg.gridSpacing)
+  b[29] = cfg.polarRadialLog ? 1 : 0
+  b[30] = Math.max(2, Math.round(cfg.polarAngularDivisions))
+  b[31] = cfg.checkerStyle === "saturation" ? 1 : 0
   // 32..35: pattern1 = (patternDensity, patternContrast, patternOpacity, derivModEnabled)
-  b[32] = Math.max(0.1, cfg.patternDensity);
-  b[33] = cfg.patternContrast;
-  b[34] = cfg.patternOpacity;
-  b[35] = cfg.derivativeModulation ? 1 : 0;
+  b[32] = Math.max(0.1, cfg.patternDensity)
+  b[33] = cfg.patternContrast
+  b[34] = cfg.patternOpacity
+  b[35] = cfg.derivativeModulation ? 1 : 0
   // 36..39: deriv0 = (lowThresh, highThresh, strength, smoothness)
-  b[36] = Math.max(1e-5, cfg.derivLowThreshold);
-  b[37] = Math.max(1e-4, cfg.derivHighThreshold);
-  b[38] = cfg.derivStrength;
-  b[39] = Math.max(0.05, cfg.derivSmoothness);
+  b[36] = Math.max(1e-5, cfg.derivLowThreshold)
+  b[37] = Math.max(1e-4, cfg.derivHighThreshold)
+  b[38] = cfg.derivStrength
+  b[39] = Math.max(0.05, cfg.derivSmoothness)
   // 40..43: conf0 = (enabled, mode, threshold, opacity)
-  b[40] = cfg.conformalityEnabled ? 1 : 0;
-  b[41] = confModeIdx;
-  b[42] = Math.max(1e-5, cfg.conformalityThreshold);
-  b[43] = cfg.conformalityOpacity;
+  b[40] = cfg.conformalityEnabled ? 1 : 0
+  b[41] = confModeIdx
+  b[42] = Math.max(1e-5, cfg.conformalityThreshold)
+  b[43] = cfg.conformalityOpacity
   // 44..47: conf1 = (crTolerance, 0, 0, 0)
-  b[44] = Math.max(1e-4, cfg.crTolerance);
-  return b;
+  b[44] = Math.max(1e-4, cfg.crTolerance)
+  return b
 }
 
 export function extractWgslComplexMathLib(uniformVar: "u" | "c" = "u"): string {
-  const full = buildComplexWgslShader("z");
-  const start = full.indexOf("const PI: f32");
-  const end = full.indexOf("fn eval_f(z: vec2f)");
-  if (start < 0 || end < 0) return "";
-  return full
-    .slice(start, end)
-    .replaceAll("u.view0.x", `${uniformVar}.view0.x`);
+  const full = buildComplexWgslShader("z")
+  const start = full.indexOf("const PI: f32")
+  const end = full.indexOf("fn eval_f(z: vec2f)")
+  if (start < 0 || end < 0) return ""
+  return full.slice(start, end).replaceAll("u.view0.x", `${uniformVar}.view0.x`)
 }
 
 export function extractWgslComplexColorLib(): string {
-  const full = buildComplexWgslShader("z");
-  const start = full.indexOf("fn linearToSrgb(x: f32)");
-  const end = full.indexOf("@fragment");
-  if (start < 0 || end < 0) return "";
-  return full.slice(start, end);
+  const full = buildComplexWgslShader("z")
+  const start = full.indexOf("fn linearToSrgb(x: f32)")
+  const end = full.indexOf("@fragment")
+  if (start < 0 || end < 0) return ""
+  return full.slice(start, end)
 }
 
 export function extractGlslComplexMathLib(): string {
-  const full = buildComplexGlslFragment("z");
-  const start = full.indexOf("const float PI =");
-  const end = full.indexOf("vec2 eval_f(vec2 z)");
-  if (start < 0 || end < 0) return "";
-  return full.slice(start, end);
+  const full = buildComplexGlslFragment("z")
+  const start = full.indexOf("const float PI =")
+  const end = full.indexOf("vec2 eval_f(vec2 z)")
+  if (start < 0 || end < 0) return ""
+  return full.slice(start, end)
 }
 
 export function extractGlslComplexColorLib(): string {
-  const full = buildComplexGlslFragment("z");
-  const start = full.indexOf("float linearToSrgb(float x)");
-  const end = full.indexOf("void main()");
-  if (start < 0 || end < 0) return "";
-  return full.slice(start, end);
+  const full = buildComplexGlslFragment("z")
+  const start = full.indexOf("float linearToSrgb(float x)")
+  const end = full.indexOf("void main()")
+  if (start < 0 || end < 0) return ""
+  return full.slice(start, end)
 }
 
 function extractWgslComplexLib(wgslExpr: string): string {
-  const full = buildComplexWgslShader(wgslExpr);
-  const start = full.indexOf("const PI: f32");
-  const end = full.indexOf("@fragment");
-  if (start < 0 || end < 0) return "";
-  return full.slice(start, end).replaceAll("u.view0.x", "c.view0.x");
+  const full = buildComplexWgslShader(wgslExpr)
+  const start = full.indexOf("const PI: f32")
+  const end = full.indexOf("@fragment")
+  if (start < 0 || end < 0) return ""
+  return full.slice(start, end).replaceAll("u.view0.x", "c.view0.x")
 }
 
 function extractGlslComplexLib(glslExpr: string): string {
-  const full = buildComplexGlslFragment(glslExpr);
-  const start = full.indexOf("const float PI =");
-  const end = full.indexOf("void main()");
-  if (start < 0 || end < 0) return "";
-  return full.slice(start, end);
+  const full = buildComplexGlslFragment(glslExpr)
+  const start = full.indexOf("const float PI =")
+  const end = full.indexOf("void main()")
+  if (start < 0 || end < 0) return ""
+  return full.slice(start, end)
 }
 
 export function buildComplex3DWgslShader(wgslExpr: string): string {
-  const lib = extractWgslComplexLib(wgslExpr);
+  const lib = extractWgslComplexLib(wgslExpr)
   return /* wgsl */ `
 struct Scene3D {
   viewProj: mat4x4f,
@@ -1728,7 +1726,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   }
   return vec4f(rgb, alpha);
 }
-`;
+`
 }
 
 export const GLSL_COMPLEX_3D_VS = `#version 300 es
@@ -1749,10 +1747,10 @@ void main() {
   v_color = a_color;
   v_bary = a_bary;
 }
-`;
+`
 
 export function buildComplex3DGlslFragment(glslExpr: string): string {
-  const lib = extractGlslComplexLib(glslExpr);
+  const lib = extractGlslComplexLib(glslExpr)
   return `#version 300 es
 precision highp float;
 uniform vec4 u_eyeAndWire;
@@ -2018,5 +2016,6 @@ void main() {
   }
   fragColor = vec4(rgb, alpha);
 }
-`;
+`
 }
+

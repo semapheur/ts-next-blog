@@ -3,6 +3,14 @@ import {
   extractParametersFromExpression,
 } from "lib/mathEditor/mathParameters";
 import {
+  computeScaledAxisTicks,
+  displayToMath,
+  isAnyAxisNonlinear2D,
+  mathToDisplay,
+  transformDirection2D,
+  type AxisScaling2D,
+} from "lib/graphing/axisScaling";
+import {
   buildIntegralFillTriangles,
   buildQuiverSegments,
   compileParametricFunction,
@@ -217,6 +225,7 @@ export interface SvgSceneState {
   angleUnit: AngleUnit;
   axisLayout: AxisLayout;
   showMinorGrid: boolean;
+  axisScaling?: AxisScaling2D;
   mode: SvgInteractionMode;
   snapping: SnappingConfig;
   realFunctions: RealFunctionItem[];
@@ -2420,6 +2429,14 @@ export class Svg2dPlot {
 
   public setState(state: SvgSceneState) {
     this.#state = state;
+    const nextScaling =
+      state.coordMode === "cartesian" && isAnyAxisNonlinear2D(state.axisScaling)
+        ? state.axisScaling
+        : undefined;
+    this.#transform = {
+      ...this.#transform,
+      axisScaling: nextScaling,
+    };
     this.#compiled = compileSvgSceneItems(state);
     this.#resetContourSettle();
     this.#updateCursor();
@@ -2428,14 +2445,63 @@ export class Svg2dPlot {
 
   public resetView() {
     this.#resetContourSettle();
-    this.#transform = this.#createDefaultTransform(this.#width, this.#height);
+    const base = this.#createDefaultTransform(this.#width, this.#height);
+    const activeScaling =
+      this.#state?.coordMode === "cartesian" &&
+      isAnyAxisNonlinear2D(this.#state?.axisScaling)
+        ? this.#state.axisScaling
+        : undefined;
+    if (activeScaling) {
+      const defBounds = getWorldBounds(base, this.#width, this.#height);
+      const safeXMin =
+        activeScaling.x.mode === "log"
+          ? Math.max(0.1, defBounds.xMin)
+          : defBounds.xMin;
+      const safeXMax =
+        activeScaling.x.mode === "log"
+          ? Math.max(100, defBounds.xMax)
+          : defBounds.xMax;
+      const safeYMin =
+        activeScaling.y.mode === "log"
+          ? Math.max(0.1, defBounds.yMin)
+          : defBounds.yMin;
+      const safeYMax =
+        activeScaling.y.mode === "log"
+          ? Math.max(100, defBounds.yMax)
+          : defBounds.yMax;
+      const dx0 = mathToDisplay(safeXMin, activeScaling.x);
+      const dx1 = mathToDisplay(safeXMax, activeScaling.x);
+      const dy0 = mathToDisplay(safeYMin, activeScaling.y);
+      const dy1 = mathToDisplay(safeYMax, activeScaling.y);
+      const spanX = Math.max(1e-6, dx1 - dx0);
+      const spanY = Math.max(1e-6, dy1 - dy0);
+      const sx = this.#width / spanX;
+      const sy = this.#height / spanY;
+      this.#transform = {
+        scaleX: sx,
+        scaleY: sy,
+        offsetX: -dx0 * sx,
+        offsetY: dy1 * sy,
+        axisScaling: activeScaling,
+      };
+    } else {
+      this.#transform = base;
+    }
     this.#callbacks.onViewChange?.({ ...this.#transform });
     this.#scheduleRender();
   }
 
   public setTransform(transform: ViewTransform) {
     this.#resetContourSettle();
-    this.#transform = { ...transform };
+    const activeScaling =
+      this.#state?.coordMode === "cartesian" &&
+      isAnyAxisNonlinear2D(transform.axisScaling ?? this.#state?.axisScaling)
+        ? (transform.axisScaling ?? this.#state?.axisScaling)
+        : undefined;
+    this.#transform = {
+      ...transform,
+      axisScaling: activeScaling,
+    };
     this.#callbacks.onViewChange?.({ ...this.#transform });
     this.#scheduleRender();
   }
@@ -2507,6 +2573,51 @@ export class Svg2dPlot {
       return;
     }
 
+    const scaling = this.#transform.axisScaling;
+    const nonlinear = isAnyAxisNonlinear2D(scaling);
+    this.#resetContourSettle();
+    if (nonlinear && scaling) {
+      const dx0 = mathToDisplay(
+        scaling.x.mode === "log" ? Math.max(1e-6, xMin) : xMin,
+        scaling.x,
+      );
+      const dx1 = mathToDisplay(
+        scaling.x.mode === "log" ? Math.max(1e-5, xMax) : xMax,
+        scaling.x,
+      );
+      const dy0 = mathToDisplay(
+        scaling.y.mode === "log" ? Math.max(1e-6, yMin) : yMin,
+        scaling.y,
+      );
+      const dy1 = mathToDisplay(
+        scaling.y.mode === "log" ? Math.max(1e-5, yMax) : yMax,
+        scaling.y,
+      );
+      if (
+        Number.isFinite(dx0) &&
+        Number.isFinite(dx1) &&
+        Number.isFinite(dy0) &&
+        Number.isFinite(dy1)
+      ) {
+        const spanDx = Math.max(1e-3, Math.abs(dx1 - dx0));
+        const spanDy = Math.max(1e-3, Math.abs(dy1 - dy0));
+        const sx = Math.max(4, Math.min(4000, this.#width / (spanDx * 1.28)));
+        const sy = Math.max(4, Math.min(4000, this.#height / (spanDy * 1.36)));
+        const cdx = (dx0 + dx1) * 0.5;
+        const cdy = (dy0 + dy1) * 0.5;
+        this.#transform = {
+          scaleX: sx,
+          scaleY: sy,
+          offsetX: this.#width * 0.5 - cdx * sx,
+          offsetY: this.#height * 0.5 + cdy * sy,
+          axisScaling: scaling,
+        };
+        this.#callbacks.onViewChange?.({ ...this.#transform });
+        this.#scheduleRender();
+        return;
+      }
+    }
+
     const spanX = Math.max(2, xMax - xMin);
     const spanY = Math.max(2, yMax - yMin);
     const padX = spanX * 0.14;
@@ -2517,12 +2628,12 @@ export class Svg2dPlot {
     const cx = (xMin + xMax) * 0.5;
     const cy = (yMin + yMax) * 0.5;
 
-    this.#resetContourSettle();
     this.#transform = {
       scaleX: uniformScale,
       scaleY: uniformScale,
       offsetX: this.#width * 0.5 - cx * uniformScale,
       offsetY: this.#height * 0.5 + cy * uniformScale,
+      axisScaling: scaling,
     };
     this.#callbacks.onViewChange?.({ ...this.#transform });
     this.#scheduleRender();
@@ -2655,17 +2766,18 @@ export class Svg2dPlot {
           this.#transform = this.#createDefaultTransform(w, h);
           this.#hasInitializedTransform = true;
         } else {
-          const prevCenterWorld = screenToWorld(
-            this.#width * 0.5,
-            this.#height * 0.5,
-            this.#transform,
-          );
+          const prevCenterDispX =
+            (this.#width * 0.5 - this.#transform.offsetX) /
+            this.#transform.scaleX;
+          const prevCenterDispY =
+            (this.#transform.offsetY - this.#height * 0.5) /
+            this.#transform.scaleY;
           this.#width = w;
           this.#height = h;
           this.#transform = {
             ...this.#transform,
-            offsetX: w * 0.5 - prevCenterWorld.x * this.#transform.scaleX,
-            offsetY: h * 0.5 + prevCenterWorld.y * this.#transform.scaleY,
+            offsetX: w * 0.5 - prevCenterDispX * this.#transform.scaleX,
+            offsetY: h * 0.5 + prevCenterDispY * this.#transform.scaleY,
           };
         }
         setAttributes(this.#svg, {
@@ -3120,12 +3232,20 @@ export class Svg2dPlot {
               : Array.from(validIds)[0];
           if (!targetId) return;
           const startX = hit && validIds.has(hit.functionId) ? hit.x : world.x;
-          const step = Math.max(0.5, niceGridUnit(68 / this.#transform.scaleX));
-          this.#callbacks.onAddOrUpdateIntegral?.(
-            targetId,
-            startX,
-            startX + step * 2,
-          );
+          const scaling = this.#transform.axisScaling;
+          const startSx = worldToScreen(startX, 0, this.#transform).x;
+          const endX =
+            scaling && isAnyAxisNonlinear2D(scaling)
+              ? displayToMath(
+                  (startSx + 136 - this.#transform.offsetX) /
+                    this.#transform.scaleX,
+                  scaling.x,
+                )
+              : startX +
+                Math.max(0.5, niceGridUnit(68 / this.#transform.scaleX)) * 2;
+          const safeEndX =
+            Number.isFinite(endX) && endX > startX ? endX : startX + 1;
+          this.#callbacks.onAddOrUpdateIntegral?.(targetId, startX, safeEndX);
         }
         return;
       }
@@ -3572,24 +3692,23 @@ export class Svg2dPlot {
           Math.abs(pos.x - drag.startX) > 12 &&
           Math.abs(pos.y - drag.startY) > 12
         ) {
-          const w0 = screenToWorld(
-            Math.min(drag.startX, pos.x),
-            Math.min(drag.startY, pos.y),
-            this.#transform,
-          );
-          const w1 = screenToWorld(
-            Math.max(drag.startX, pos.x),
-            Math.max(drag.startY, pos.y),
-            this.#transform,
-          );
-          const spanX = Math.max(1e-6, w1.x - w0.x);
-          const spanY = Math.max(1e-6, w0.y - w1.y);
+          const sx0 = Math.min(drag.startX, pos.x);
+          const sx1 = Math.max(drag.startX, pos.x);
+          const sy0 = Math.min(drag.startY, pos.y);
+          const sy1 = Math.max(drag.startY, pos.y);
+          const d0x = (sx0 - this.#transform.offsetX) / this.#transform.scaleX;
+          const d1x = (sx1 - this.#transform.offsetX) / this.#transform.scaleX;
+          const d0y = (this.#transform.offsetY - sy0) / this.#transform.scaleY;
+          const d1y = (this.#transform.offsetY - sy1) / this.#transform.scaleY;
+          const spanX = Math.max(1e-6, d1x - d0x);
+          const spanY = Math.max(1e-6, d0y - d1y);
           this.#resetContourSettle();
           this.#transform = {
             scaleX: Math.min(1e6, Math.max(2, this.#width / spanX)),
             scaleY: Math.min(1e6, Math.max(2, this.#height / spanY)),
-            offsetX: -w0.x * (this.#width / spanX),
-            offsetY: w0.y * (this.#height / spanY),
+            offsetX: -d0x * (this.#width / spanX),
+            offsetY: d0y * (this.#height / spanY),
+            axisScaling: this.#transform.axisScaling,
           };
           this.#callbacks.onViewChange?.({ ...this.#transform });
           this.#scheduleRender();
@@ -3980,6 +4099,8 @@ export class Svg2dPlot {
               hmH,
               vis.residualColormap,
               vis.residualOpacity,
+              undefined,
+              this.#transform.axisScaling,
             );
             const canvas = document.createElement("canvas");
             canvas.width = hm.width;
@@ -4148,65 +4269,169 @@ export class Svg2dPlot {
     const labelColor = rgbaCss(this.#palette.labelText);
     const labelBg = rgbaCss(this.#palette.labelBg);
 
-    if (this.#state.showMinorGrid) {
-      const subX = getGridSubdivisions(majorX);
-      const subY = getGridSubdivisions(majorY);
-      const stepX = majorX / subX;
-      const stepY = majorY / subY;
-      const minorParts: string[] = [];
+    const scaling = this.#transform.axisScaling;
+    const nonlinear = isAnyAxisNonlinear2D(scaling);
 
-      const x0 = Math.ceil(bounds.xMin / stepX) * stepX;
-      const xCount = Math.min(260, Math.floor((bounds.xMax - x0) / stepX) + 1);
-      for (let i = 0; i < xCount; i++) {
-        const wx = x0 + i * stepX;
+    if (nonlinear && scaling) {
+      const dispXMin = -this.#transform.offsetX / this.#transform.scaleX;
+      const dispXMax =
+        (this.#width - this.#transform.offsetX) / this.#transform.scaleX;
+      const dispYMin =
+        (this.#transform.offsetY - this.#height) / this.#transform.scaleY;
+      const dispYMax = this.#transform.offsetY / this.#transform.scaleY;
+
+      const xTicks = computeScaledAxisTicks(
+        dispXMin,
+        dispXMax,
+        this.#width,
+        scaling.x,
+        72,
+      );
+      const yTicks = computeScaledAxisTicks(
+        dispYMin,
+        dispYMax,
+        this.#height,
+        scaling.y,
+        68,
+      );
+
+      if (this.#state.showMinorGrid) {
+        const minorParts: string[] = [];
+        for (const tk of xTicks) {
+          if (tk.major) continue;
+          const sx =
+            tk.displayValue * this.#transform.scaleX + this.#transform.offsetX;
+          if (sx < 0 || sx > this.#width) continue;
+          minorParts.push(
+            `M${sx.toFixed(1)},0L${sx.toFixed(1)},${this.#height}`,
+          );
+        }
+        for (const tk of yTicks) {
+          if (tk.major) continue;
+          const sy =
+            this.#transform.offsetY - tk.displayValue * this.#transform.scaleY;
+          if (sy < 0 || sy > this.#height) continue;
+          minorParts.push(
+            `M0,${sy.toFixed(1)}L${this.#width},${sy.toFixed(1)}`,
+          );
+        }
+        if (minorParts.length > 0) {
+          addChildElement(this.#gridGroup, "path", {
+            d: minorParts.join(""),
+            stroke: minorColor,
+            "stroke-width": "0.8",
+          });
+        }
+      }
+
+      const majorParts: string[] = [];
+      for (const tk of xTicks) {
+        if (!tk.major) continue;
+        const sx =
+          tk.displayValue * this.#transform.scaleX + this.#transform.offsetX;
+        if (sx < 0 || sx > this.#width) continue;
+        majorParts.push(`M${sx.toFixed(1)},0L${sx.toFixed(1)},${this.#height}`);
+      }
+      for (const tk of yTicks) {
+        if (!tk.major) continue;
+        const sy =
+          this.#transform.offsetY - tk.displayValue * this.#transform.scaleY;
+        if (sy < 0 || sy > this.#height) continue;
+        majorParts.push(`M0,${sy.toFixed(1)}L${this.#width},${sy.toFixed(1)}`);
+      }
+      if (majorParts.length > 0) {
+        addChildElement(this.#gridGroup, "path", {
+          d: majorParts.join(""),
+          stroke: majorColor,
+          "stroke-width": "1.1",
+        });
+      }
+    } else {
+      if (this.#state.showMinorGrid) {
+        const subX = getGridSubdivisions(majorX);
+        const subY = getGridSubdivisions(majorY);
+        const stepX = majorX / subX;
+        const stepY = majorY / subY;
+        const minorParts: string[] = [];
+
+        const x0 = Math.ceil(bounds.xMin / stepX) * stepX;
+        const xCount = Math.min(
+          260,
+          Math.floor((bounds.xMax - x0) / stepX) + 1,
+        );
+        for (let i = 0; i < xCount; i++) {
+          const wx = x0 + i * stepX;
+          const sx = wx * this.#transform.scaleX + this.#transform.offsetX;
+          if (sx < 0 || sx > this.#width) continue;
+          minorParts.push(
+            `M${sx.toFixed(1)},0L${sx.toFixed(1)},${this.#height}`,
+          );
+        }
+
+        const y0 = Math.ceil(bounds.yMin / stepY) * stepY;
+        const yCount = Math.min(
+          260,
+          Math.floor((bounds.yMax - y0) / stepY) + 1,
+        );
+        for (let i = 0; i < yCount; i++) {
+          const wy = y0 + i * stepY;
+          const sy = this.#transform.offsetY - wy * this.#transform.scaleY;
+          if (sy < 0 || sy > this.#height) continue;
+          minorParts.push(
+            `M0,${sy.toFixed(1)}L${this.#width},${sy.toFixed(1)}`,
+          );
+        }
+
+        if (minorParts.length > 0) {
+          addChildElement(this.#gridGroup, "path", {
+            d: minorParts.join(""),
+            stroke: minorColor,
+            "stroke-width": "0.8",
+          });
+        }
+      }
+
+      // Major grid
+      const majorParts: string[] = [];
+      const mx0 = Math.ceil(bounds.xMin / majorX) * majorX;
+      const mxCount = Math.min(
+        100,
+        Math.floor((bounds.xMax - mx0) / majorX) + 1,
+      );
+      for (let i = 0; i < mxCount; i++) {
+        const wx = mx0 + i * majorX;
         const sx = wx * this.#transform.scaleX + this.#transform.offsetX;
         if (sx < 0 || sx > this.#width) continue;
-        minorParts.push(`M${sx.toFixed(1)},0L${sx.toFixed(1)},${this.#height}`);
+        majorParts.push(`M${sx.toFixed(1)},0L${sx.toFixed(1)},${this.#height}`);
       }
-
-      const y0 = Math.ceil(bounds.yMin / stepY) * stepY;
-      const yCount = Math.min(260, Math.floor((bounds.yMax - y0) / stepY) + 1);
-      for (let i = 0; i < yCount; i++) {
-        const wy = y0 + i * stepY;
+      const my0 = Math.ceil(bounds.yMin / majorY) * majorY;
+      const myCount = Math.min(
+        100,
+        Math.floor((bounds.yMax - my0) / majorY) + 1,
+      );
+      for (let i = 0; i < myCount; i++) {
+        const wy = my0 + i * majorY;
         const sy = this.#transform.offsetY - wy * this.#transform.scaleY;
         if (sy < 0 || sy > this.#height) continue;
-        minorParts.push(`M0,${sy.toFixed(1)}L${this.#width},${sy.toFixed(1)}`);
+        majorParts.push(`M0,${sy.toFixed(1)}L${this.#width},${sy.toFixed(1)}`);
       }
-
-      if (minorParts.length > 0) {
+      if (majorParts.length > 0) {
         addChildElement(this.#gridGroup, "path", {
-          d: minorParts.join(""),
-          stroke: minorColor,
-          "stroke-width": "0.8",
+          d: majorParts.join(""),
+          stroke: majorColor,
+          "stroke-width": "1.1",
         });
       }
     }
 
-    // Major grid
-    const majorParts: string[] = [];
-    const mx0 = Math.ceil(bounds.xMin / majorX) * majorX;
-    const mxCount = Math.min(100, Math.floor((bounds.xMax - mx0) / majorX) + 1);
-    for (let i = 0; i < mxCount; i++) {
-      const wx = mx0 + i * majorX;
-      const sx = wx * this.#transform.scaleX + this.#transform.offsetX;
-      if (sx < 0 || sx > this.#width) continue;
-      majorParts.push(`M${sx.toFixed(1)},0L${sx.toFixed(1)},${this.#height}`);
-    }
-    const my0 = Math.ceil(bounds.yMin / majorY) * majorY;
-    const myCount = Math.min(100, Math.floor((bounds.yMax - my0) / majorY) + 1);
-    for (let i = 0; i < myCount; i++) {
-      const wy = my0 + i * majorY;
-      const sy = this.#transform.offsetY - wy * this.#transform.scaleY;
-      if (sy < 0 || sy > this.#height) continue;
-      majorParts.push(`M0,${sy.toFixed(1)}L${this.#width},${sy.toFixed(1)}`);
-    }
-    if (majorParts.length > 0) {
-      addChildElement(this.#gridGroup, "path", {
-        d: majorParts.join(""),
-        stroke: majorColor,
-        "stroke-width": "1.1",
-      });
-    }
+    const dispZeroX = nonlinear && scaling ? mathToDisplay(0, scaling.x) : 0;
+    const dispZeroY = nonlinear && scaling ? mathToDisplay(0, scaling.y) : 0;
+    const ox = Number.isFinite(dispZeroX)
+      ? dispZeroX * this.#transform.scaleX + this.#transform.offsetX
+      : Number.NaN;
+    const oy = Number.isFinite(dispZeroY)
+      ? this.#transform.offsetY - dispZeroY * this.#transform.scaleY
+      : Number.NaN;
 
     // Main Axes
     if (this.#state.axisLayout === "border") {
@@ -4220,9 +4445,7 @@ export class Svg2dPlot {
         "stroke-width": "1.2",
       });
     } else {
-      const ox = this.#transform.offsetX;
-      const oy = this.#transform.offsetY;
-      if (oy >= 0 && oy <= this.#height) {
+      if (Number.isFinite(oy) && oy >= 0 && oy <= this.#height) {
         addChildElement(this.#axisGroup, "line", {
           x1: "0",
           y1: oy.toFixed(1),
@@ -4232,7 +4455,7 @@ export class Svg2dPlot {
           "stroke-width": "1.4",
         });
       }
-      if (ox >= 0 && ox <= this.#width) {
+      if (Number.isFinite(ox) && ox >= 0 && ox <= this.#width) {
         addChildElement(this.#axisGroup, "line", {
           x1: ox.toFixed(1),
           y1: "0",
@@ -4270,19 +4493,21 @@ export class Svg2dPlot {
       });
     }
 
-    // Origin label when cross axes are in view
+    // Origin label when cross axes are in view and (0,0) is valid
     if (
       this.#state.axisLayout === "cross" &&
-      this.#transform.offsetX > 22 &&
-      this.#transform.offsetX < this.#width - 12 &&
-      this.#transform.offsetY > 12 &&
-      this.#transform.offsetY < this.#height - 22
+      Number.isFinite(ox) &&
+      Number.isFinite(oy) &&
+      ox > 22 &&
+      ox < this.#width - 12 &&
+      oy > 12 &&
+      oy < this.#height - 22
     ) {
       drawCallout(
         this.#axisGroup,
         "0",
-        this.#transform.offsetX - 6,
-        this.#transform.offsetY + 6,
+        ox - 6,
+        oy + 6,
         "right",
         "top",
         labelColor,
@@ -5547,22 +5772,87 @@ export class Svg2dPlot {
         const pt = worldToScreen(tg.x, deriv.y, this.#transform);
 
         if (tg.showLine && deriv.differentiable && deriv.slope !== null) {
-          const x1 = bounds.xMin;
-          const x2 = bounds.xMax;
-          const y1 = deriv.y + deriv.slope * (x1 - tg.x);
-          const y2 = deriv.y + deriv.slope * (x2 - tg.x);
-          const p1 = worldToScreen(x1, y1, this.#transform);
-          const p2 = worldToScreen(x2, y2, this.#transform);
-          addChildElement(this.#tangentGroup, "line", {
-            x1: p1.x.toFixed(1),
-            y1: p1.y.toFixed(1),
-            x2: p2.x.toFixed(1),
-            y2: p2.y.toFixed(1),
-            stroke: entry.item.color,
-            "stroke-width": "1.6",
-            "stroke-dasharray": "6 4",
-            opacity: "0.9",
-          });
+          const scaling = this.#transform.axisScaling;
+          if (scaling && isAnyAxisNonlinear2D(scaling)) {
+            if (scaling.jacobianVectors) {
+              const td = transformDirection2D(
+                tg.x,
+                deriv.y,
+                1,
+                deriv.slope,
+                scaling,
+              );
+              const vx = td.dx * this.#transform.scaleX;
+              const vy = -td.dy * this.#transform.scaleY;
+              const vlen = Math.hypot(vx, vy);
+              if (Number.isFinite(vlen) && vlen > 1e-6) {
+                const span = Math.hypot(this.#width, this.#height);
+                const ux = (vx / vlen) * span;
+                const uy = (vy / vlen) * span;
+                addChildElement(this.#tangentGroup, "line", {
+                  x1: (pt.x - ux).toFixed(1),
+                  y1: (pt.y - uy).toFixed(1),
+                  x2: (pt.x + ux).toFixed(1),
+                  y2: (pt.y + uy).toFixed(1),
+                  stroke: entry.item.color,
+                  "stroke-width": "1.6",
+                  "stroke-dasharray": "6 4",
+                  opacity: "0.9",
+                });
+              }
+            } else {
+              const pathParts: string[] = [];
+              let penDown = false;
+              const steps = 80;
+              for (let i = 0; i <= steps; i++) {
+                const sx = (this.#width * i) / steps;
+                const dispX =
+                  (sx - this.#transform.offsetX) / this.#transform.scaleX;
+                const wx = displayToMath(dispX, scaling.x);
+                if (!Number.isFinite(wx)) {
+                  penDown = false;
+                  continue;
+                }
+                const wy = deriv.y + deriv.slope * (wx - tg.x);
+                const p = worldToScreen(wx, wy, this.#transform);
+                if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+                  penDown = false;
+                  continue;
+                }
+                pathParts.push(
+                  `${penDown ? "L" : "M"}${p.x.toFixed(1)},${p.y.toFixed(1)}`,
+                );
+                penDown = true;
+              }
+              if (pathParts.length > 1) {
+                addChildElement(this.#tangentGroup, "path", {
+                  d: pathParts.join(""),
+                  fill: "none",
+                  stroke: entry.item.color,
+                  "stroke-width": "1.6",
+                  "stroke-dasharray": "6 4",
+                  opacity: "0.9",
+                });
+              }
+            }
+          } else {
+            const x1 = bounds.xMin;
+            const x2 = bounds.xMax;
+            const y1 = deriv.y + deriv.slope * (x1 - tg.x);
+            const y2 = deriv.y + deriv.slope * (x2 - tg.x);
+            const p1 = worldToScreen(x1, y1, this.#transform);
+            const p2 = worldToScreen(x2, y2, this.#transform);
+            addChildElement(this.#tangentGroup, "line", {
+              x1: p1.x.toFixed(1),
+              y1: p1.y.toFixed(1),
+              x2: p2.x.toFixed(1),
+              y2: p2.y.toFixed(1),
+              stroke: entry.item.color,
+              "stroke-width": "1.6",
+              "stroke-dasharray": "6 4",
+              opacity: "0.9",
+            });
+          }
         }
 
         drawMarkerShape(

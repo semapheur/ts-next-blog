@@ -6,6 +6,15 @@ import {
   PlotTangentsSection,
 } from "lib/components/plot/PlotCalculusSections";
 import PlotDisplaySettingsSection from "lib/components/plot/PlotDisplaySettingsSection";
+import {
+  AXIS_SCALE_STORAGE_KEYS,
+  DEFAULT_AXIS_SCALING_2D,
+  isAnyAxisNonlinear2D,
+  loadAxisScaling2D,
+  remapViewTransformForAxisChange,
+  saveAxisScaling2D,
+  type AxisScaling2D,
+} from "lib/graphing/axisScaling";
 import PlotExpressionsSection, {
   type CodomainLegendMeta,
   type CompiledExprEntry,
@@ -258,6 +267,13 @@ export default function InteractiveSvgPlotApp() {
   const [angleUnit, setAngleUnit] = useState<AngleUnit>("rad");
   const [axisLayout, setAxisLayout] = useState<AxisLayout>("cross");
   const [showMinorGrid, setShowMinorGrid] = useState(true);
+  const [axisScaling, setAxisScaling] = useState<AxisScaling2D>(
+    DEFAULT_AXIS_SCALING_2D,
+  );
+  const [axisScalingNotice, setAxisScalingNotice] = useState<string | null>(
+    null,
+  );
+  const [axisScalingLoaded, setAxisScalingLoaded] = useState(false);
   const [showColormapLegend, setShowColormapLegend] = useState(true);
   const [mode, setMode] = useState<SvgInteractionMode>("pan");
   const [snapping, setSnapping] = useState<SnappingConfig>({
@@ -495,12 +511,52 @@ export default function InteractiveSvgPlotApp() {
     return out;
   }, [discreteJobs.resultsByItem]);
 
+  useEffect(() => {
+    setAxisScaling(loadAxisScaling2D(AXIS_SCALE_STORAGE_KEYS.svg2d));
+    setAxisScalingLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!axisScalingLoaded) return;
+    saveAxisScaling2D(AXIS_SCALE_STORAGE_KEYS.svg2d, axisScaling);
+  }, [axisScaling, axisScalingLoaded]);
+
+  const handleChangeAxisScaling = useCallback(
+    (next: AxisScaling2D) => {
+      const ctrl = controllerRef.current;
+      if (ctrl && coordMode === "cartesian") {
+        const size = ctrl.getViewportSize();
+        const prev = axisScaling;
+        const result = remapViewTransformForAxisChange(
+          ctrl.getTransform(),
+          size.width,
+          size.height,
+          prev,
+          next,
+        );
+        setAxisScaling(next);
+        setAxisScalingNotice(
+          result.notices.length > 0 ? result.notices.join(" ") : null,
+        );
+        ctrl.setTransform(result.transform);
+      } else {
+        setAxisScaling(next);
+        setAxisScalingNotice(null);
+      }
+    },
+    [axisScaling, coordMode],
+  );
+
   const sceneState: SvgSceneState = useMemo(
     () => ({
       coordMode,
       angleUnit,
       axisLayout,
       showMinorGrid,
+      axisScaling:
+        coordMode === "cartesian" && isAnyAxisNonlinear2D(axisScaling)
+          ? axisScaling
+          : undefined,
       mode,
       snapping,
       realFunctions,
@@ -541,6 +597,7 @@ export default function InteractiveSvgPlotApp() {
       angleUnit,
       axisLayout,
       showMinorGrid,
+      axisScaling,
       mode,
       snapping,
       realFunctions,
@@ -1534,15 +1591,20 @@ export default function InteractiveSvgPlotApp() {
         const scale = Math.min(w / (spanX * pad), h / (spanY * pad));
         const cx = (b.xMin + b.xMax) * 0.5;
         const cy = (b.yMin + b.yMax) * 0.5;
+        const prevScaling =
+          coordMode === "cartesian" && isAnyAxisNonlinear2D(axisScaling)
+            ? axisScaling
+            : undefined;
         ctrl.setTransform({
           scaleX: scale,
           scaleY: scale,
           offsetX: w * 0.5 - cx * scale,
           offsetY: h * 0.5 + cy * scale,
+          axisScaling: prevScaling,
         });
       }
     },
-    [params],
+    [params, coordMode, axisScaling],
   );
 
   // Store latest handlers in ref so the controller always invokes fresh state setters
@@ -2631,6 +2693,10 @@ export default function InteractiveSvgPlotApp() {
               }
               showMinorGrid={showMinorGrid}
               onToggleMinorGrid={setShowMinorGrid}
+              axisScaling={axisScaling}
+              onChangeAxisScaling={handleChangeAxisScaling}
+              axisScalingDisabled={coordMode !== "cartesian"}
+              axisScalingNotice={axisScalingNotice}
               showColormapLegend={showColormapLegend}
               onToggleColormapLegend={setShowColormapLegend}
               colormapLegendCount={colormapLegends.length}

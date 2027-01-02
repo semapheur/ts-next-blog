@@ -1,21 +1,21 @@
-"use client"
+"use client";
 
-import { useState } from "react"
-import CanvasMathInput from "lib/components/math/CanvasMathInput"
-import InlineParameterSliders from "lib/components/math/InlineParameterSliders"
-import RampSelect from "lib/components/RampSelect"
-import Slider from "lib/components/Slider"
-import type { MathExprContextKind } from "lib/mathEditor/mathCatalog"
+import { useState } from "react";
+import CanvasMathInput from "lib/components/math/CanvasMathInput";
+import InlineParameterSliders from "lib/components/math/InlineParameterSliders";
+import RampSelect from "lib/components/RampSelect";
+import Slider from "lib/components/Slider";
+import type { MathExprContextKind } from "lib/mathEditor/mathCatalog";
 import {
   extractParametersFromExpression,
   extractParametersFromExpressions,
   type ParameterStoreController,
-} from "lib/mathEditor/mathParameters"
+} from "lib/mathEditor/mathParameters";
 import {
   formatCoordReadout3D,
   getMeshResolutionRange3D,
   snapPowerOf2Exp3D,
-} from "lib/graphing/plot3dMath"
+} from "lib/graphing/plot3dMath";
 import {
   DEFAULT_BOUNDS_3D,
   DEFAULT_DIFF_CONFIG,
@@ -41,45 +41,45 @@ import {
   type SurfaceRenderStyle3D,
   type VectorCalculusConfig,
   type VectorField3DItem,
-} from "lib/graphing/plot3dTypes"
-import type { AngleUnit } from "lib/graphing/types"
+} from "lib/graphing/plot3dTypes";
+import type { AngleUnit } from "lib/graphing/types";
 
 interface Plot3dControlsPanelProps {
-  coordSystem3d: CoordSystem3D
-  angleUnit: AngleUnit
-  domainMode: DomainMode3D
-  bounds: Bounds3D
-  activeBounds: Bounds3D
-  items: Plot3DItem[]
-  selectedItemId: string | null
-  itemErrors: Map<string, string>
-  diffConfig: DifferentialAnalysisConfig
-  diffProbe: DifferentialProbeResult | null
-  criticalPoints: CriticalPoint3D[]
-  lineIntConfig: LineIntegralConfig
-  lineIntResult: IntegralResult3D | null
-  surfIntConfig: SurfaceIntegralConfig
-  surfIntResult: IntegralResult3D | null
-  vecCalcConfig: VectorCalculusConfig
-  fluxResult: IntegralResult3D | null
-  divergenceProbe: DivergenceProbeResult | null
-  pins: PinnedPoint3D[]
-  onChangeDomainMode: (mode: DomainMode3D) => void
-  onUpdateBounds: (patch: Partial<Bounds3D>) => void
-  onSelectItem: (id: string | null) => void
-  onAddItem: (kind: Plot3DItem["kind"]) => void
-  onUpdateItem: (id: string, patch: Record<string, unknown>) => void
-  onRemoveItem: (id: string) => void
-  onUpdateDiffConfig: (patch: Partial<DifferentialAnalysisConfig>) => void
-  onUpdateLineIntConfig: (patch: Partial<LineIntegralConfig>) => void
-  onAddLineVertex: () => void
-  onRemoveLineVertex: (idx: number) => void
-  onUpdateLineVertex: (idx: number, axis: "x" | "y" | "z", val: number) => void
-  onUpdateSurfIntConfig: (patch: Partial<SurfaceIntegralConfig>) => void
-  onUpdateVecCalcConfig: (patch: Partial<VectorCalculusConfig>) => void
-  onRemovePin: (id: string) => void
-  onClearPins: () => void
-  params?: ParameterStoreController
+  coordSystem3d: CoordSystem3D;
+  angleUnit: AngleUnit;
+  domainMode: DomainMode3D;
+  bounds: Bounds3D;
+  activeBounds: Bounds3D;
+  items: Plot3DItem[];
+  selectedItemId: string | null;
+  itemErrors: Map<string, string>;
+  diffConfig: DifferentialAnalysisConfig;
+  diffProbe: DifferentialProbeResult | null;
+  criticalPoints: CriticalPoint3D[];
+  lineIntConfig: LineIntegralConfig;
+  lineIntResult: IntegralResult3D | null;
+  surfIntConfig: SurfaceIntegralConfig;
+  surfIntResult: IntegralResult3D | null;
+  vecCalcConfig: VectorCalculusConfig;
+  fluxResult: IntegralResult3D | null;
+  divergenceProbe: DivergenceProbeResult | null;
+  pins: PinnedPoint3D[];
+  onChangeDomainMode: (mode: DomainMode3D) => void;
+  onUpdateBounds: (patch: Partial<Bounds3D>) => void;
+  onSelectItem: (id: string | null) => void;
+  onAddItem: (kind: Plot3DItem["kind"]) => void;
+  onUpdateItem: (id: string, patch: Record<string, unknown>) => void;
+  onRemoveItem: (id: string) => void;
+  onUpdateDiffConfig: (patch: Partial<DifferentialAnalysisConfig>) => void;
+  onUpdateLineIntConfig: (patch: Partial<LineIntegralConfig>) => void;
+  onAddLineVertex: () => void;
+  onRemoveLineVertex: (idx: number) => void;
+  onUpdateLineVertex: (idx: number, axis: "x" | "y" | "z", val: number) => void;
+  onUpdateSurfIntConfig: (patch: Partial<SurfaceIntegralConfig>) => void;
+  onUpdateVecCalcConfig: (patch: Partial<VectorCalculusConfig>) => void;
+  onRemovePin: (id: string) => void;
+  onClearPins: () => void;
+  params?: ParameterStoreController;
 }
 
 function Section({
@@ -88,12 +88,12 @@ function Section({
   summary,
   children,
 }: {
-  title: string
-  defaultOpen?: boolean
-  summary?: string
-  children: React.ReactNode
+  title: string;
+  defaultOpen?: boolean;
+  summary?: string;
+  children: React.ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen)
+  const [open, setOpen] = useState(defaultOpen);
   return (
     <div className="border-b border-text/12 dark:border-white/12">
       <button
@@ -110,9 +110,11 @@ function Section({
           <span aria-hidden="true">{open ? "−" : "+"}</span>
         </span>
       </button>
-      {open && <div className="px-3.5 pb-3.5 pt-0.5 space-y-2.5">{children}</div>}
+      {open && (
+        <div className="px-3.5 pb-3.5 pt-0.5 space-y-2.5">{children}</div>
+      )}
     </div>
-  )
+  );
 }
 
 function SliderRow({
@@ -125,14 +127,14 @@ function SliderRow({
   format,
   onChange,
 }: {
-  label: string
-  value: number
-  defaultValue: number
-  min: number
-  max: number
-  step: number
-  format?: (v: number) => string
-  onChange: (v: number) => void
+  label: string;
+  value: number;
+  defaultValue: number;
+  min: number;
+  max: number;
+  step: number;
+  format?: (v: number) => string;
+  onChange: (v: number) => void;
 }) {
   return (
     <label className="block">
@@ -152,7 +154,7 @@ function SliderRow({
         className="w-full h-1.5 accent-secondary cursor-pointer"
       />
     </label>
-  )
+  );
 }
 
 function ToggleRow({
@@ -161,16 +163,18 @@ function ToggleRow({
   onChange,
   hint,
 }: {
-  label: string
-  checked: boolean
-  onChange: (v: boolean) => void
-  hint?: string
+  label: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  hint?: string;
 }) {
   return (
     <label className="flex items-center justify-between gap-2 text-xs text-text/85 cursor-pointer select-none">
       <span className="min-w-0">
         {label}
-        {hint && <span className="ml-1.5 text-[11px] text-text/50">{hint}</span>}
+        {hint && (
+          <span className="ml-1.5 text-[11px] text-text/50">{hint}</span>
+        )}
       </span>
       <input
         type="checkbox"
@@ -179,7 +183,7 @@ function ToggleRow({
         className="h-3.5 w-3.5 accent-secondary shrink-0"
       />
     </label>
-  )
+  );
 }
 
 function NumField({
@@ -188,10 +192,10 @@ function NumField({
   step = 0.2,
   onChange,
 }: {
-  label: string
-  value: number
-  step?: number
-  onChange: (v: number) => void
+  label: string;
+  value: number;
+  step?: number;
+  onChange: (v: number) => void;
 }) {
   return (
     <label className="flex flex-col gap-0.5">
@@ -201,25 +205,29 @@ function NumField({
         step={step}
         value={Number.isFinite(value) ? Number(value.toFixed(3)) : 0}
         onChange={(e) => {
-          const n = Number(e.target.value)
-          if (Number.isFinite(n)) onChange(n)
+          const n = Number(e.target.value);
+          if (Number.isFinite(n)) onChange(n);
         }}
         className="w-full min-w-0 rounded-sm border border-text/18 dark:border-white/18 bg-primary px-1.5 py-1 text-[11px] font-mono tabular-nums text-text focus:border-secondary focus:outline-none"
       />
     </label>
-  )
+  );
 }
 
 function kindTag(kind: Plot3DItem["kind"]): string {
   switch (kind) {
     case "surface":
-      return "Surf"
+      return "Surf";
     case "parametricSurface":
-      return "Param"
+      return "Param";
     case "curve":
-      return "Curve"
+      return "Curve";
     case "quiver":
-      return "Field"
+      return "Field";
+    case "vector":
+      return "Vec";
+    case "pde":
+      return "PDE";
   }
 }
 
@@ -260,29 +268,30 @@ export default function Plot3dControlsPanel({
   onClearPins,
   params,
 }: Plot3dControlsPanelProps) {
-  const selected = items.find((it) => it.id === selectedItemId) ?? items[0] ?? null
+  const selected =
+    items.find((it) => it.id === selectedItemId) ?? items[0] ?? null;
   const explicitSurfaces = items.filter(
     (it): it is ExplicitSurface3DItem => it.kind === "surface",
-  )
+  );
   const surfacesAll = items.filter(
     (it): it is ExplicitSurface3DItem | ParametricSurface3DItem =>
       it.kind === "surface" || it.kind === "parametricSurface",
-  )
+  );
   const vectorFields = items.filter(
     (it): it is VectorField3DItem => it.kind === "quiver",
-  )
+  );
 
   const coordLabels =
     coordSystem3d === "cylindrical"
       ? { c1: "r", c2: "θ", c3: "z", lhs: "z(r, θ)" }
       : coordSystem3d === "spherical"
         ? { c1: "ρ", c2: "θ", c3: "φ", lhs: "ρ(θ, φ)" }
-        : { c1: "x", c2: "y", c3: "z", lhs: "z(x, y)" }
+        : { c1: "x", c2: "y", c3: "z", lhs: "z(x, y)" };
 
-  const presets = PLOT3D_PRESETS[coordSystem3d]
+  const presets = PLOT3D_PRESETS[coordSystem3d];
 
   const isSurface =
-    selected?.kind === "surface" || selected?.kind === "parametricSurface"
+    selected?.kind === "surface" || selected?.kind === "parametricSurface";
 
   return (
     <div className="divide-y-0 text-text">
@@ -321,8 +330,8 @@ export default function Plot3dControlsPanel({
 
         <div className="space-y-1">
           {items.map((item) => {
-            const active = selected?.id === item.id
-            const err = itemErrors.get(item.id)
+            const active = selected?.id === item.id;
+            const err = itemErrors.get(item.id);
             return (
               <div
                 key={item.id}
@@ -336,7 +345,9 @@ export default function Plot3dControlsPanel({
                   type="checkbox"
                   checked={item.visible}
                   aria-label={`Toggle ${item.name} visibility`}
-                  onChange={(e) => onUpdateItem(item.id, { visible: e.target.checked })}
+                  onChange={(e) =>
+                    onUpdateItem(item.id, { visible: e.target.checked })
+                  }
                   className="h-3.5 w-3.5 accent-secondary shrink-0"
                 />
                 <button
@@ -365,7 +376,7 @@ export default function Plot3dControlsPanel({
                   ×
                 </button>
               </div>
-            )
+            );
           })}
         </div>
 
@@ -375,13 +386,16 @@ export default function Plot3dControlsPanel({
             {coordSystem3d === "cylindrical" && (
               <div className="grid grid-cols-2 border border-text/18 dark:border-white/18 rounded-sm overflow-hidden">
                 {(["z", "r"] as const).map((solveFor) => {
-                  const active = (selected.cylindricalSolveFor ?? "z") === solveFor
+                  const active =
+                    (selected.cylindricalSolveFor ?? "z") === solveFor;
                   return (
                     <button
                       key={solveFor}
                       type="button"
                       onClick={() =>
-                        onUpdateItem(selected.id, { cylindricalSolveFor: solveFor })
+                        onUpdateItem(selected.id, {
+                          cylindricalSolveFor: solveFor,
+                        })
                       }
                       className={`py-1 text-[11px] font-mono ${
                         active
@@ -391,7 +405,7 @@ export default function Plot3dControlsPanel({
                     >
                       {solveFor === "z" ? "z = f(r, θ)" : "r = f(θ, z)"}
                     </button>
-                  )
+                  );
                 })}
               </div>
             )}
@@ -417,20 +431,27 @@ export default function Plot3dControlsPanel({
               />
             </div>
 
-            {params && (() => {
-              const ctx: MathExprContextKind =
-                coordSystem3d === "cylindrical"
-                  ? selected.cylindricalSolveFor === "r"
-                    ? "surface3d_cylindrical_r"
-                    : "surface3d_cylindrical_z"
-                  : coordSystem3d === "spherical"
-                    ? "surface3d_spherical"
-                    : "surface3d_cartesian"
-              const rowParams = extractParametersFromExpression(selected.expression, ctx)
-              return rowParams.length > 0 ? (
-                <InlineParameterSliders paramNames={rowParams} params={params} />
-              ) : null
-            })()}
+            {params &&
+              (() => {
+                const ctx: MathExprContextKind =
+                  coordSystem3d === "cylindrical"
+                    ? selected.cylindricalSolveFor === "r"
+                      ? "surface3d_cylindrical_r"
+                      : "surface3d_cylindrical_z"
+                    : coordSystem3d === "spherical"
+                      ? "surface3d_spherical"
+                      : "surface3d_cartesian";
+                const rowParams = extractParametersFromExpression(
+                  selected.expression,
+                  ctx,
+                );
+                return rowParams.length > 0 ? (
+                  <InlineParameterSliders
+                    paramNames={rowParams}
+                    params={params}
+                  />
+                ) : null;
+              })()}
 
             {itemErrors.get(selected.id) && (
               <p className="text-[11px] text-red-600 dark:text-red-400">
@@ -446,7 +467,9 @@ export default function Plot3dControlsPanel({
                   onClick={() =>
                     onUpdateItem(selected.id, {
                       expression: p.expr,
-                      ...("solveFor" in p ? { cylindricalSolveFor: p.solveFor } : {}),
+                      ...("solveFor" in p
+                        ? { cylindricalSolveFor: p.solveFor }
+                        : {}),
                     })
                   }
                   className="px-2 py-1 text-[10px] font-mono rounded-sm border border-text/15 dark:border-white/15 text-left truncate text-text/80 hover:bg-text/5 dark:hover:bg-white/10"
@@ -537,16 +560,20 @@ export default function Plot3dControlsPanel({
                 />
               </div>
             ))}
-            {params && (() => {
-              const rowParams = extractParametersFromExpressions([
-                { expr: selected.comp1Expr, context: "parametric3d_surface" },
-                { expr: selected.comp2Expr, context: "parametric3d_surface" },
-                { expr: selected.comp3Expr, context: "parametric3d_surface" },
-              ])
-              return rowParams.length > 0 ? (
-                <InlineParameterSliders paramNames={rowParams} params={params} />
-              ) : null
-            })()}
+            {params &&
+              (() => {
+                const rowParams = extractParametersFromExpressions([
+                  { expr: selected.comp1Expr, context: "parametric3d_surface" },
+                  { expr: selected.comp2Expr, context: "parametric3d_surface" },
+                  { expr: selected.comp3Expr, context: "parametric3d_surface" },
+                ]);
+                return rowParams.length > 0 ? (
+                  <InlineParameterSliders
+                    paramNames={rowParams}
+                    params={params}
+                  />
+                ) : null;
+              })()}
             {itemErrors.get(selected.id) && (
               <p className="text-[11px] text-red-600 dark:text-red-400">
                 {itemErrors.get(selected.id)}
@@ -606,16 +633,20 @@ export default function Plot3dControlsPanel({
                 />
               </div>
             ))}
-            {params && (() => {
-              const rowParams = extractParametersFromExpressions([
-                { expr: selected.comp1Expr, context: "parametric3d_curve" },
-                { expr: selected.comp2Expr, context: "parametric3d_curve" },
-                { expr: selected.comp3Expr, context: "parametric3d_curve" },
-              ])
-              return rowParams.length > 0 ? (
-                <InlineParameterSliders paramNames={rowParams} params={params} />
-              ) : null
-            })()}
+            {params &&
+              (() => {
+                const rowParams = extractParametersFromExpressions([
+                  { expr: selected.comp1Expr, context: "parametric3d_curve" },
+                  { expr: selected.comp2Expr, context: "parametric3d_curve" },
+                  { expr: selected.comp3Expr, context: "parametric3d_curve" },
+                ]);
+                return rowParams.length > 0 ? (
+                  <InlineParameterSliders
+                    paramNames={rowParams}
+                    params={params}
+                  />
+                ) : null;
+              })()}
             {itemErrors.get(selected.id) && (
               <p className="text-[11px] text-red-600 dark:text-red-400">
                 {itemErrors.get(selected.id)}
@@ -641,14 +672,18 @@ export default function Plot3dControlsPanel({
               max={600}
               step={20}
               format={(v) => `${Math.round(v)}`}
-              onChange={(v) => onUpdateItem(selected.id, { samples: Math.round(v) })}
+              onChange={(v) =>
+                onUpdateItem(selected.id, { samples: Math.round(v) })
+              }
             />
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-text/75">Color</span>
               <input
                 type="color"
                 value={selected.color}
-                onChange={(e) => onUpdateItem(selected.id, { color: e.target.value })}
+                onChange={(e) =>
+                  onUpdateItem(selected.id, { color: e.target.value })
+                }
                 className="h-5 w-8 cursor-pointer rounded-sm border border-text/20 bg-transparent"
               />
             </div>
@@ -679,16 +714,20 @@ export default function Plot3dControlsPanel({
                 />
               </div>
             ))}
-            {params && (() => {
-              const rowParams = extractParametersFromExpressions([
-                { expr: selected.pExpr, context: "scalar3d" },
-                { expr: selected.qExpr, context: "scalar3d" },
-                { expr: selected.rExpr, context: "scalar3d" },
-              ])
-              return rowParams.length > 0 ? (
-                <InlineParameterSliders paramNames={rowParams} params={params} />
-              ) : null
-            })()}
+            {params &&
+              (() => {
+                const rowParams = extractParametersFromExpressions([
+                  { expr: selected.pExpr, context: "scalar3d" },
+                  { expr: selected.qExpr, context: "scalar3d" },
+                  { expr: selected.rExpr, context: "scalar3d" },
+                ]);
+                return rowParams.length > 0 ? (
+                  <InlineParameterSliders
+                    paramNames={rowParams}
+                    params={params}
+                  />
+                ) : null;
+              })()}
             {itemErrors.get(selected.id) && (
               <p className="text-[11px] text-red-600 dark:text-red-400">
                 {itemErrors.get(selected.id)}
@@ -702,7 +741,9 @@ export default function Plot3dControlsPanel({
               max={9}
               step={1}
               format={(v) => `${Math.round(v)}³`}
-              onChange={(v) => onUpdateItem(selected.id, { density: Math.round(v) })}
+              onChange={(v) =>
+                onUpdateItem(selected.id, { density: Math.round(v) })
+              }
             />
             <SliderRow
               label="Arrow scale"
@@ -716,7 +757,9 @@ export default function Plot3dControlsPanel({
             <ToggleRow
               label="Color by magnitude"
               checked={selected.colorByMagnitude}
-              onChange={(v) => onUpdateItem(selected.id, { colorByMagnitude: v })}
+              onChange={(v) =>
+                onUpdateItem(selected.id, { colorByMagnitude: v })
+              }
             />
             <ToggleRow
               label="Color by divergence sign"
@@ -731,7 +774,9 @@ export default function Plot3dControlsPanel({
                   label="Magnitude ramp"
                   value={selected.colormap ?? "plasma"}
                   reverse={Boolean(selected.reverseColormap)}
-                  onChange={(colormap) => onUpdateItem(selected.id, { colormap })}
+                  onChange={(colormap) =>
+                    onUpdateItem(selected.id, { colormap })
+                  }
                 />
                 <ToggleRow
                   label="Reverse ramp"
@@ -778,13 +823,15 @@ export default function Plot3dControlsPanel({
                 { id: "wireframe", label: "Wireframe" },
               ] as Array<{ id: SurfaceRenderStyle3D; label: string }>
             ).map((st) => {
-              const active = selected.renderStyle === st.id
+              const active = selected.renderStyle === st.id;
               return (
                 <button
                   key={st.id}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => onUpdateItem(selected.id, { renderStyle: st.id })}
+                  onClick={() =>
+                    onUpdateItem(selected.id, { renderStyle: st.id })
+                  }
                   className={`px-2 py-1 text-[11px] font-medium whitespace-nowrap ${
                     active
                       ? "bg-text text-primary dark:bg-white dark:text-stone-900"
@@ -793,7 +840,7 @@ export default function Plot3dControlsPanel({
                 >
                   {st.label}
                 </button>
-              )
+              );
             })}
           </div>
 
@@ -820,7 +867,9 @@ export default function Plot3dControlsPanel({
               <input
                 type="color"
                 value={selected.color}
-                onChange={(e) => onUpdateItem(selected.id, { color: e.target.value })}
+                onChange={(e) =>
+                  onUpdateItem(selected.id, { color: e.target.value })
+                }
                 className="h-5 w-8 cursor-pointer rounded-sm border border-text/20 bg-transparent"
               />
             </div>
@@ -839,17 +888,17 @@ export default function Plot3dControlsPanel({
 
           {selected.kind === "surface" &&
             (() => {
-              const resRange = getMeshResolutionRange3D(activeBounds)
+              const resRange = getMeshResolutionRange3D(activeBounds);
               const expValue = snapPowerOf2Exp3D(
                 selected.resolution,
                 resRange.minExp,
                 resRange.maxExp,
-              )
+              );
               const defaultExp = snapPowerOf2Exp3D(
                 resRange.recommended,
                 resRange.minExp,
                 resRange.maxExp,
-              )
+              );
               return (
                 <SliderRow
                   label="Mesh resolution"
@@ -859,8 +908,8 @@ export default function Plot3dControlsPanel({
                   max={resRange.maxExp}
                   step={1}
                   format={(exp) => {
-                    const n = 1 << Math.round(exp)
-                    return `${n}×${n}`
+                    const n = 1 << Math.round(exp);
+                    return `${n}×${n}`;
                   }}
                   onChange={(exp) =>
                     onUpdateItem(selected.id, {
@@ -868,7 +917,7 @@ export default function Plot3dControlsPanel({
                     })
                   }
                 />
-              )
+              );
             })()}
 
           <div className="space-y-1.5 pt-1.5 border-t border-text/10 dark:border-white/10">
@@ -892,7 +941,10 @@ export default function Plot3dControlsPanel({
                   step={0.05}
                   onChange={(v) =>
                     onUpdateItem(selected.id, {
-                      surfaceContours: { ...selected.surfaceContours, interval: v },
+                      surfaceContours: {
+                        ...selected.surfaceContours,
+                        interval: v,
+                      },
                     })
                   }
                 />
@@ -904,7 +956,9 @@ export default function Plot3dControlsPanel({
                       surfaceContours: {
                         ...selected.surfaceContours,
                         useColormap,
-                        colormap: selected.surfaceContours.colormap ?? selected.colormap,
+                        colormap:
+                          selected.surfaceContours.colormap ??
+                          selected.colormap,
                       },
                     })
                   }
@@ -913,8 +967,12 @@ export default function Plot3dControlsPanel({
                   <div className="space-y-1.5">
                     <RampSelect
                       label="Contour ramp"
-                      value={selected.surfaceContours.colormap ?? selected.colormap}
-                      reverse={Boolean(selected.surfaceContours.reverseColormap)}
+                      value={
+                        selected.surfaceContours.colormap ?? selected.colormap
+                      }
+                      reverse={Boolean(
+                        selected.surfaceContours.reverseColormap,
+                      )}
                       onChange={(colormap) =>
                         onUpdateItem(selected.id, {
                           surfaceContours: {
@@ -926,7 +984,9 @@ export default function Plot3dControlsPanel({
                     />
                     <ToggleRow
                       label="Reverse ramp"
-                      checked={Boolean(selected.surfaceContours.reverseColormap)}
+                      checked={Boolean(
+                        selected.surfaceContours.reverseColormap,
+                      )}
                       onChange={(reverseColormap) =>
                         onUpdateItem(selected.id, {
                           surfaceContours: {
@@ -958,10 +1018,12 @@ export default function Plot3dControlsPanel({
               </div>
             )}
 
-            <div className="text-[11px] text-text/65 pt-1">Projected contours</div>
+            <div className="text-[11px] text-text/65 pt-1">
+              Projected contours
+            </div>
             <div className="grid grid-cols-3 gap-1">
               {(["xy", "xz", "yz"] as const).map((plane) => {
-                const active = selected.projectedContours[plane]
+                const active = selected.projectedContours[plane];
                 return (
                   <button
                     key={plane}
@@ -983,7 +1045,7 @@ export default function Plot3dControlsPanel({
                   >
                     {plane}
                   </button>
-                )
+                );
               })}
             </div>
             {(selected.projectedContours.xy ||
@@ -1014,7 +1076,9 @@ export default function Plot3dControlsPanel({
                       projectedContours: {
                         ...selected.projectedContours,
                         useColormap,
-                        colormap: selected.projectedContours.colormap ?? selected.colormap,
+                        colormap:
+                          selected.projectedContours.colormap ??
+                          selected.colormap,
                       },
                     })
                   }
@@ -1023,8 +1087,12 @@ export default function Plot3dControlsPanel({
                   <div className="space-y-1.5">
                     <RampSelect
                       label="Proj. contour ramp"
-                      value={selected.projectedContours.colormap ?? selected.colormap}
-                      reverse={Boolean(selected.projectedContours.reverseColormap)}
+                      value={
+                        selected.projectedContours.colormap ?? selected.colormap
+                      }
+                      reverse={Boolean(
+                        selected.projectedContours.reverseColormap,
+                      )}
                       onChange={(colormap) =>
                         onUpdateItem(selected.id, {
                           projectedContours: {
@@ -1036,7 +1104,9 @@ export default function Plot3dControlsPanel({
                     />
                     <ToggleRow
                       label="Reverse ramp"
-                      checked={Boolean(selected.projectedContours.reverseColormap)}
+                      checked={Boolean(
+                        selected.projectedContours.reverseColormap,
+                      )}
                       onChange={(reverseColormap) =>
                         onUpdateItem(selected.id, {
                           projectedContours: {
@@ -1088,7 +1158,7 @@ export default function Plot3dControlsPanel({
               { id: "custom", label: "Custom" },
             ] as Array<{ id: DomainMode3D; label: string }>
           ).map((dm) => {
-            const active = domainMode === dm.id
+            const active = domainMode === dm.id;
             return (
               <button
                 key={dm.id}
@@ -1103,40 +1173,44 @@ export default function Plot3dControlsPanel({
               >
                 {dm.label}
               </button>
-            )
+            );
           })}
         </div>
 
         {domainMode === "dynamic" ? (
           <div className="space-y-1.5">
             <p className="text-[11px] text-text/60 leading-snug">
-              Bounds follow camera zoom and pan automatically with a fixed aspect ratio.
+              Bounds follow camera zoom and pan automatically with a fixed
+              aspect ratio.
             </p>
             <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono tabular-nums text-text/80 pt-0.5">
               <div>
                 <div className="text-text/50">x</div>
                 <div>
-                  [{activeBounds.xMin.toFixed(1)}, {activeBounds.xMax.toFixed(1)}]
+                  [{activeBounds.xMin.toFixed(1)},{" "}
+                  {activeBounds.xMax.toFixed(1)}]
                 </div>
               </div>
               <div>
                 <div className="text-text/50">y</div>
                 <div>
-                  [{activeBounds.yMin.toFixed(1)}, {activeBounds.yMax.toFixed(1)}]
+                  [{activeBounds.yMin.toFixed(1)},{" "}
+                  {activeBounds.yMax.toFixed(1)}]
                 </div>
               </div>
               <div>
                 <div className="text-text/50">z</div>
                 <div>
-                  [{activeBounds.zMin.toFixed(1)}, {activeBounds.zMax.toFixed(1)}]
+                  [{activeBounds.zMin.toFixed(1)},{" "}
+                  {activeBounds.zMax.toFixed(1)}]
                 </div>
               </div>
             </div>
             <button
               type="button"
               onClick={() => {
-                onUpdateBounds(activeBounds)
-                onChangeDomainMode("custom")
+                onUpdateBounds(activeBounds);
+                onChangeDomainMode("custom");
               }}
               className="text-[11px] text-secondary hover:underline"
             >
@@ -1149,32 +1223,44 @@ export default function Plot3dControlsPanel({
               <NumField
                 label="x min"
                 value={bounds.xMin}
-                onChange={(v) => onUpdateBounds({ xMin: Math.min(v, bounds.xMax - 0.5) })}
+                onChange={(v) =>
+                  onUpdateBounds({ xMin: Math.min(v, bounds.xMax - 0.5) })
+                }
               />
               <NumField
                 label="x max"
                 value={bounds.xMax}
-                onChange={(v) => onUpdateBounds({ xMax: Math.max(v, bounds.xMin + 0.5) })}
+                onChange={(v) =>
+                  onUpdateBounds({ xMax: Math.max(v, bounds.xMin + 0.5) })
+                }
               />
               <NumField
                 label="y min"
                 value={bounds.yMin}
-                onChange={(v) => onUpdateBounds({ yMin: Math.min(v, bounds.yMax - 0.5) })}
+                onChange={(v) =>
+                  onUpdateBounds({ yMin: Math.min(v, bounds.yMax - 0.5) })
+                }
               />
               <NumField
                 label="y max"
                 value={bounds.yMax}
-                onChange={(v) => onUpdateBounds({ yMax: Math.max(v, bounds.yMin + 0.5) })}
+                onChange={(v) =>
+                  onUpdateBounds({ yMax: Math.max(v, bounds.yMin + 0.5) })
+                }
               />
               <NumField
                 label="z min"
                 value={bounds.zMin}
-                onChange={(v) => onUpdateBounds({ zMin: Math.min(v, bounds.zMax - 0.5) })}
+                onChange={(v) =>
+                  onUpdateBounds({ zMin: Math.min(v, bounds.zMax - 0.5) })
+                }
               />
               <NumField
                 label="z max"
                 value={bounds.zMax}
-                onChange={(v) => onUpdateBounds({ zMax: Math.max(v, bounds.zMin + 0.5) })}
+                onChange={(v) =>
+                  onUpdateBounds({ zMax: Math.max(v, bounds.zMin + 0.5) })
+                }
               />
             </div>
             <button
@@ -1267,7 +1353,8 @@ export default function Plot3dControlsPanel({
                 <div className="flex justify-between">
                   <span className="text-text/60">∇f</span>
                   <span>
-                    ({diffProbe.gradient.gx.toFixed(3)}, {diffProbe.gradient.gy.toFixed(3)})
+                    ({diffProbe.gradient.gx.toFixed(3)},{" "}
+                    {diffProbe.gradient.gy.toFixed(3)})
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -1375,7 +1462,9 @@ export default function Plot3dControlsPanel({
               ))}
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-mono text-text/60 shrink-0">f =</span>
+              <span className="text-[11px] font-mono text-text/60 shrink-0">
+                f =
+              </span>
               <CanvasMathInput
                 ariaLabel="Line integral integrand"
                 keyboardLabel="Line integral f"
@@ -1386,17 +1475,27 @@ export default function Plot3dControlsPanel({
                 compact={true}
               />
             </div>
-            {params && (() => {
-              const rowParams = extractParametersFromExpression(lineIntConfig.integrandExpr, "scalar3d")
-              return rowParams.length > 0 ? (
-                <InlineParameterSliders paramNames={rowParams} params={params} />
-              ) : null
-            })()}
+            {params &&
+              (() => {
+                const rowParams = extractParametersFromExpression(
+                  lineIntConfig.integrandExpr,
+                  "scalar3d",
+                );
+                return rowParams.length > 0 ? (
+                  <InlineParameterSliders
+                    paramNames={rowParams}
+                    params={params}
+                  />
+                ) : null;
+              })()}
 
             {lineIntConfig.mode === "polyline" ? (
               <div className="space-y-1">
                 {lineIntConfig.vertices.map((pt, idx) => (
-                  <div key={idx} className="grid grid-cols-[1fr_1fr_1fr_auto] gap-1 items-end">
+                  <div
+                    key={idx}
+                    className="grid grid-cols-[1fr_1fr_1fr_auto] gap-1 items-end"
+                  >
                     <NumField
                       label={`P${idx + 1} x`}
                       value={pt.x}
@@ -1446,16 +1545,29 @@ export default function Plot3dControlsPanel({
                     />
                   </div>
                 ))}
-                {params && (() => {
-                  const rowParams = extractParametersFromExpressions([
-                    { expr: lineIntConfig.xExpr, context: "parametric3d_curve" },
-                    { expr: lineIntConfig.yExpr, context: "parametric3d_curve" },
-                    { expr: lineIntConfig.zExpr, context: "parametric3d_curve" },
-                  ])
-                  return rowParams.length > 0 ? (
-                    <InlineParameterSliders paramNames={rowParams} params={params} />
-                  ) : null
-                })()}
+                {params &&
+                  (() => {
+                    const rowParams = extractParametersFromExpressions([
+                      {
+                        expr: lineIntConfig.xExpr,
+                        context: "parametric3d_curve",
+                      },
+                      {
+                        expr: lineIntConfig.yExpr,
+                        context: "parametric3d_curve",
+                      },
+                      {
+                        expr: lineIntConfig.zExpr,
+                        context: "parametric3d_curve",
+                      },
+                    ]);
+                    return rowParams.length > 0 ? (
+                      <InlineParameterSliders
+                        paramNames={rowParams}
+                        params={params}
+                      />
+                    ) : null;
+                  })()}
                 <div className="grid grid-cols-2 gap-1.5">
                   <NumField
                     label="t min"
@@ -1531,7 +1643,9 @@ export default function Plot3dControlsPanel({
               </select>
             )}
             <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-mono text-text/60 shrink-0">f =</span>
+              <span className="text-[11px] font-mono text-text/60 shrink-0">
+                f =
+              </span>
               <CanvasMathInput
                 ariaLabel="Surface integral integrand"
                 keyboardLabel="Surface integral f"
@@ -1542,12 +1656,19 @@ export default function Plot3dControlsPanel({
                 compact={true}
               />
             </div>
-            {params && (() => {
-              const rowParams = extractParametersFromExpression(surfIntConfig.integrandExpr, "scalar3d")
-              return rowParams.length > 0 ? (
-                <InlineParameterSliders paramNames={rowParams} params={params} />
-              ) : null
-            })()}
+            {params &&
+              (() => {
+                const rowParams = extractParametersFromExpression(
+                  surfIntConfig.integrandExpr,
+                  "scalar3d",
+                );
+                return rowParams.length > 0 ? (
+                  <InlineParameterSliders
+                    paramNames={rowParams}
+                    params={params}
+                  />
+                ) : null;
+              })()}
             <div className="grid grid-cols-2 gap-1.5">
               <NumField
                 label="u min"
@@ -1736,10 +1857,15 @@ export default function Plot3dControlsPanel({
       </Section>
 
       {/* 7. Inspection & Pins */}
-      <Section title="Pinned Points" defaultOpen={false} summary={`${pins.length}`}>
+      <Section
+        title="Pinned Points"
+        defaultOpen={false}
+        summary={`${pins.length}`}
+      >
         {pins.length === 0 ? (
           <p className="text-[11px] text-text/55">
-            Switch to Inspect / Pick mode and click a surface or curve to pin coordinates.
+            Switch to Inspect / Pick mode and click a surface or curve to pin
+            coordinates.
           </p>
         ) : (
           <div className="space-y-1.5">
@@ -1787,5 +1913,5 @@ export default function Plot3dControlsPanel({
         )}
       </Section>
     </div>
-  )
+  );
 }

@@ -194,7 +194,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
 
   return color;
 }
-`;
+`
 
 export const WGSL_FILL = /* wgsl */ `
 struct ScreenUniforms {
@@ -241,7 +241,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   }
   return vec4f(in.color.rgb, alpha);
 }
-`;
+`
 
 export const WGSL_STROKE = /* wgsl */ `
 struct ScreenUniforms {
@@ -313,7 +313,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   }
   return vec4f(in.color.rgb, alpha);
 }
-`;
+`
 
 export const WGSL_MARKER = /* wgsl */ `
 struct ScreenUniforms {
@@ -413,7 +413,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   let a = mix(in.stroke.a, in.fill.a, fillMask) * outerMask;
   return vec4f(rgb, a);
 }
-`;
+`
 
 export const WGSL_BOX = /* wgsl */ `
 struct ScreenUniforms {
@@ -453,7 +453,7 @@ fn vs_main(in: VsIn, @builtin(vertex_index) vIdx: u32) -> VsOut {
 fn fs_main(in: VsOut) -> @location(0) vec4f {
   return in.color;
 }
-`;
+`
 
 export const WGSL_TEXT = /* wgsl */ `
 struct ScreenUniforms {
@@ -499,7 +499,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4f {
   let mask = textureSample(uAtlas, uSampler, in.uv).a;
   return vec4f(in.color.rgb, in.color.a * mask);
 }
-`;
+`
 
 // ============================================================================
 // GLSL ES 3.00 (WebGL2 fallback) Shaders
@@ -512,7 +512,7 @@ void main() {
   gl_Position = vec4(a_position, 0.0, 1.0);
   v_uv = vec2((a_position.x + 1.0) * 0.5, (1.0 - a_position.y) * 0.5);
 }
-`;
+`
 
 export const GLSL_BG_FS = `#version 300 es
 precision highp float;
@@ -683,7 +683,7 @@ void main() {
 
   fragColor = color;
 }
-`;
+`
 
 export const GLSL_FILL_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -703,7 +703,7 @@ void main() {
   v_sign = a_sign;
   v_color = a_color;
 }
-`;
+`
 
 export const GLSL_FILL_FS = `#version 300 es
 precision highp float;
@@ -721,7 +721,7 @@ void main() {
   }
   fragColor = vec4(v_color.rgb, alpha);
 }
-`;
+`
 
 export const GLSL_STROKE_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -758,7 +758,7 @@ void main() {
   v_dashPeriod = a_dashPeriod;
   v_color = a_color;
 }
-`;
+`
 
 export const GLSL_STROKE_FS = `#version 300 es
 precision highp float;
@@ -781,7 +781,7 @@ void main() {
   }
   fragColor = vec4(v_color.rgb, alpha);
 }
-`;
+`
 
 export const GLSL_MARKER_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -814,7 +814,7 @@ void main() {
   v_stroke = a_stroke;
   v_shape = a_shape;
 }
-`;
+`
 
 export const GLSL_MARKER_FS = `#version 300 es
 precision highp float;
@@ -868,7 +868,7 @@ void main() {
   float a = mix(v_stroke.a, v_fill.a, fillMask) * outerMask;
   fragColor = vec4(rgb, a);
 }
-`;
+`
 
 export const GLSL_BOX_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -885,7 +885,7 @@ void main() {
   gl_Position = vec4(ndc, 0.0, 1.0);
   v_color = a_color;
 }
-`;
+`
 
 export const GLSL_BOX_FS = `#version 300 es
 precision highp float;
@@ -894,7 +894,7 @@ out vec4 fragColor;
 void main() {
   fragColor = v_color;
 }
-`;
+`
 
 export const GLSL_TEXT_VS = `#version 300 es
 uniform vec2 u_resolution;
@@ -914,7 +914,7 @@ void main() {
   v_uv = mix(a_uvRect.xy, a_uvRect.zw, a_corner);
   v_color = a_color;
 }
-`;
+`
 
 export const GLSL_TEXT_FS = `#version 300 es
 precision highp float;
@@ -926,4 +926,4 @@ void main() {
   float mask = texture(u_atlas, v_uv).a;
   fragColor = vec4(v_color.rgb, v_color.a * mask);
 }
-`;
+`

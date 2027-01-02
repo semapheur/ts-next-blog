@@ -1,4 +1,9 @@
 import {
+  computeScaledAxisTicks,
+  isAnyAxisNonlinear2D,
+  mathToDisplay,
+} from "lib/graphing/axisScaling";
+import {
   createGlyphAtlas,
   layoutLabelsToQuads,
   type GlyphAtlas,
@@ -144,10 +149,14 @@ function packBgUniforms(
     : scene.pointerScreen;
   buf[10] = chPos ? chPos.x : -9999;
   buf[11] = chPos ? chPos.y : -9999;
+  const nonlinear =
+    scene.coordSystem === "cartesian" &&
+    isAnyAxisNonlinear2D(scene.transform.axisScaling);
+  const zeroColor: [number, number, number, number] = [0, 0, 0, 0];
   buf.set(scene.theme.background, 12);
-  buf.set(scene.theme.minorGrid, 16);
-  buf.set(scene.theme.majorGrid, 20);
-  buf.set(scene.theme.axis, 24);
+  buf.set(nonlinear ? zeroColor : scene.theme.minorGrid, 16);
+  buf.set(nonlinear ? zeroColor : scene.theme.majorGrid, 20);
+  buf.set(nonlinear ? zeroColor : scene.theme.axis, 24);
   buf.set(scene.theme.crosshair, 28);
   buf.set(scene.theme.borderLine, 32);
   buf[36] = scene.heatmap ? 1 : 0;
@@ -2507,21 +2516,25 @@ class WebGL2Backend implements GpuBackend {
         chPos ? chPos.x : -9999,
         chPos ? chPos.y : -9999,
       );
+      const nonlinear =
+        scene.coordSystem === "cartesian" &&
+        isAnyAxisNonlinear2D(scene.transform.axisScaling);
+      const zeroColor = [0, 0, 0, 0];
       gl.uniform4fv(
         gl.getUniformLocation(this.#bgProg, "u_bgColor"),
         scene.theme.background,
       );
       gl.uniform4fv(
         gl.getUniformLocation(this.#bgProg, "u_minorColor"),
-        scene.theme.minorGrid,
+        nonlinear ? zeroColor : scene.theme.minorGrid,
       );
       gl.uniform4fv(
         gl.getUniformLocation(this.#bgProg, "u_majorColor"),
-        scene.theme.majorGrid,
+        nonlinear ? zeroColor : scene.theme.majorGrid,
       );
       gl.uniform4fv(
         gl.getUniformLocation(this.#bgProg, "u_axisColor"),
-        scene.theme.axis,
+        nonlinear ? zeroColor : scene.theme.axis,
       );
       gl.uniform4fv(
         gl.getUniformLocation(this.#bgProg, "u_crosshairColor"),
@@ -3255,7 +3268,95 @@ export class Gpu2dPlot {
       return true;
     }
     if (this.#scene) {
-      this.#backend.render(this.#scene, width, height, dpr);
+      const s = this.#scene;
+      const scaling = s.transform.axisScaling;
+      if (
+        s.coordSystem === "cartesian" &&
+        isAnyAxisNonlinear2D(scaling) &&
+        scaling
+      ) {
+        const gridStrokes: PlotSceneData["strokes"] = [];
+        const dispXMin = -s.transform.offsetX / s.transform.scaleX;
+        const dispXMax = (width - s.transform.offsetX) / s.transform.scaleX;
+        const dispYMin = (s.transform.offsetY - height) / s.transform.scaleY;
+        const dispYMax = s.transform.offsetY / s.transform.scaleY;
+        const xTicks = computeScaledAxisTicks(
+          dispXMin,
+          dispXMax,
+          width,
+          scaling.x,
+          72,
+        );
+        const yTicks = computeScaledAxisTicks(
+          dispYMin,
+          dispYMax,
+          height,
+          scaling.y,
+          68,
+        );
+        for (const tk of xTicks) {
+          const sx = tk.displayValue * s.transform.scaleX + s.transform.offsetX;
+          if (sx < 0 || sx > width) continue;
+          gridStrokes.push({
+            x1: sx,
+            y1: 0,
+            x2: sx,
+            y2: height,
+            halfWidth: tk.major ? 0.55 : 0.4,
+            color: tk.major ? s.theme.majorGrid : s.theme.minorGrid,
+          });
+        }
+        for (const tk of yTicks) {
+          const sy = s.transform.offsetY - tk.displayValue * s.transform.scaleY;
+          if (sy < 0 || sy > height) continue;
+          gridStrokes.push({
+            x1: 0,
+            y1: sy,
+            x2: width,
+            y2: sy,
+            halfWidth: tk.major ? 0.55 : 0.4,
+            color: tk.major ? s.theme.majorGrid : s.theme.minorGrid,
+          });
+        }
+        if (s.axisLayout !== "border") {
+          const dzx = mathToDisplay(0, scaling.x);
+          const dzy = mathToDisplay(0, scaling.y);
+          if (Number.isFinite(dzy)) {
+            const oy = s.transform.offsetY - dzy * s.transform.scaleY;
+            if (oy >= 0 && oy <= height) {
+              gridStrokes.push({
+                x1: 0,
+                y1: oy,
+                x2: width,
+                y2: oy,
+                halfWidth: 0.75,
+                color: s.theme.axis,
+              });
+            }
+          }
+          if (Number.isFinite(dzx)) {
+            const ox = dzx * s.transform.scaleX + s.transform.offsetX;
+            if (ox >= 0 && ox <= width) {
+              gridStrokes.push({
+                x1: ox,
+                y1: 0,
+                x2: ox,
+                y2: height,
+                halfWidth: 0.75,
+                color: s.theme.axis,
+              });
+            }
+          }
+        }
+        this.#backend.render(
+          { ...s, strokes: [...gridStrokes, ...s.strokes] },
+          width,
+          height,
+          dpr,
+        );
+      } else {
+        this.#backend.render(s, width, height, dpr);
+      }
       return true;
     }
     return false;

@@ -1,5 +1,5 @@
-import { worldToScreen, type Scalar2DEvaluator } from "./mathEngine";
-import { getRampDef, makeRamp } from "./ramp";
+import { worldToScreen, type Scalar2DEvaluator } from "./mathEngine"
+import { getRampDef, makeRamp } from "./ramp"
 import type {
   DiscreteMapAttractorConfig,
   DiscreteMapBasinConfig,
@@ -10,26 +10,29 @@ import type {
   RGBA,
   ViewTransform,
   WorldBounds,
-} from "./types";
+} from "./types"
 
 export interface DiscreteIteratePoint {
-  x: number;
-  y: number;
-  n: number;
+  x: number
+  y: number
+  n: number
 }
 
-export type DiscreteOrbitTermination = "complete" | "escaped" | "nonfinite";
+export type DiscreteOrbitTermination = "complete" | "escaped" | "nonfinite"
 
 export interface DiscreteOrbitResult {
-  points: DiscreteIteratePoint[];
-  termination: DiscreteOrbitTermination;
-  stepsTaken: number;
-  finalPoint: { x: number; y: number };
-  escapedAtStep: number | null;
+  points: DiscreteIteratePoint[]
+  termination: DiscreteOrbitTermination
+  stepsTaken: number
+  finalPoint: { x: number; y: number }
+  escapedAtStep: number | null
 }
 
 export type DiscreteStabilityCategory =
-  "sink" | "source" | "saddle" | "nonhyperbolic";
+  | "sink"
+  | "source"
+  | "saddle"
+  | "nonhyperbolic"
 
 export type DiscreteStabilitySubtype =
   | "attracting node"
@@ -42,77 +45,81 @@ export type DiscreteStabilitySubtype =
   | "flip saddle"
   | "fold / unit"
   | "Neimark-Sacker"
-  | "degenerate";
+  | "degenerate"
 
 export interface ComplexMultiplier {
-  re: number;
-  im: number;
-  abs: number;
+  re: number
+  im: number
+  abs: number
 }
 
 export interface PeriodicOrbitAnalysis {
-  id: string;
-  label: string;
-  period: number;
+  id: string
+  label: string
+  period: number
   /** Points along the cycle: [p_0, p_1, ..., p_{period-1}] */
-  points: Array<{ x: number; y: number }>;
+  points: Array<{ x: number; y: number }>
   /** Jacobian DF^p at p_0 */
-  jacobian: [[number, number], [number, number]];
-  multipliers: [ComplexMultiplier, ComplexMultiplier];
-  category: DiscreteStabilityCategory;
-  subtype: DiscreteStabilitySubtype;
+  jacobian: [[number, number], [number, number]]
+  multipliers: [ComplexMultiplier, ComplexMultiplier]
+  category: DiscreteStabilityCategory
+  subtype: DiscreteStabilitySubtype
 }
 
 export type LyapunovRegime =
-  "chaotic" | "periodic" | "marginal" | "divergent" | "unknown";
+  | "chaotic"
+  | "periodic"
+  | "marginal"
+  | "divergent"
+  | "unknown"
 
 export interface DiscreteLyapunovResult {
-  valid: boolean;
-  lambda1: number | null;
-  lambda2: number | null;
-  kaplanYorkeDim: number | null;
-  stepsUsed: number;
-  regime: LyapunovRegime;
-  note: string | null;
+  valid: boolean
+  lambda1: number | null
+  lambda2: number | null
+  kaplanYorkeDim: number | null
+  stepsUsed: number
+  regime: LyapunovRegime
+  note: string | null
 }
 
 export interface AttractorCloudResult {
-  points: Array<{ x: number; y: number }>;
-  divergedAll: boolean;
+  points: Array<{ x: number; y: number }>
+  divergedAll: boolean
 }
 
 export interface AttractorDensityHeatmapResult {
-  width: number;
-  height: number;
-  data: Uint8Array;
-  opacity: number;
-  min: number;
-  max: number;
-  nonZeroCells: number;
-  bounds?: WorldBounds;
+  width: number
+  height: number
+  data: Uint8Array
+  opacity: number
+  min: number
+  max: number
+  nonZeroCells: number
+  bounds?: WorldBounds
 }
 
 export interface BasinLegendEntry {
-  key: string;
-  label: string;
-  color: string;
-  fraction: number;
-  kind: "attractor" | "bounded" | "escaped" | "unresolved";
+  key: string
+  label: string
+  color: string
+  fraction: number
+  kind: "attractor" | "bounded" | "escaped" | "unresolved"
 }
 
 export interface DiscreteBasinResult {
-  width: number;
-  height: number;
-  data: Uint8Array;
-  opacity: number;
-  legend: BasinLegendEntry[];
-  bounds?: WorldBounds;
+  width: number
+  height: number
+  data: Uint8Array
+  opacity: number
+  legend: BasinLegendEntry[]
+  bounds?: WorldBounds
 }
 
 export const HENON_DEFAULT_MAP = {
   xExpr: "1 - a*x^2 + y",
   yExpr: "b*x",
-};
+}
 
 export const HENON_DEFAULT_PARAMETERS: Record<
   string,
@@ -120,29 +127,26 @@ export const HENON_DEFAULT_PARAMETERS: Record<
 > = {
   a: { value: 1.4, min: -2, max: 2, step: 0.01 },
   b: { value: 0.3, min: -1, max: 1, step: 0.01 },
-};
-
-export interface DiscreteAttractorPreset2D {
-  id: string;
-  name: string;
-  summary: string;
-  paramLabel: string;
-  xExpr: string;
-  yExpr: string;
-  params: Record<
-    string,
-    { value: number; min: number; max: number; step: number }
-  >;
-  ic: { x: number; y: number };
-  bounds: WorldBounds;
-  escapeRadius: number;
-  attractorIterations: number;
-  attractorTransient: number;
-  orbitIterations: number;
-  renderMode?: "cloud" | "density";
 }
 
-const GM_X_EXPR = "y + a*(1 - b*y^2)*y + μ*x + (2*(1 - μ)*x^2)/(1 + x^2)";
+export interface DiscreteAttractorPreset2D {
+  id: string
+  name: string
+  summary: string
+  paramLabel: string
+  xExpr: string
+  yExpr: string
+  params: Record<string, { value: number; min: number; max: number; step: number }>
+  ic: { x: number; y: number }
+  bounds: WorldBounds
+  escapeRadius: number
+  attractorIterations: number
+  attractorTransient: number
+  orbitIterations: number
+  renderMode?: "cloud" | "density"
+}
+
+const GM_X_EXPR = "y + a*(1 - b*y^2)*y + μ*x + (2*(1 - μ)*x^2)/(1 + x^2)"
 
 /**
  * Canonical 2D discrete-time strange attractor presets with verified bounded
@@ -190,8 +194,7 @@ export const DISCRETE_ATTRACTOR_PRESETS_2D: DiscreteAttractorPreset2D[] = [
     name: "Ikeda map",
     summary: "Nonlinear optical-cavity chaotic map",
     paramLabel: "u = 0.9, t0 = 0.4",
-    xExpr:
-      "1 + u*(x*cos(t0 - 6/(1 + x^2 + y^2)) - y*sin(t0 - 6/(1 + x^2 + y^2)))",
+    xExpr: "1 + u*(x*cos(t0 - 6/(1 + x^2 + y^2)) - y*sin(t0 - 6/(1 + x^2 + y^2)))",
     yExpr: "u*(x*sin(t0 - 6/(1 + x^2 + y^2)) + y*cos(t0 - 6/(1 + x^2 + y^2)))",
     params: {
       u: { value: 0.9, min: 0.2, max: 1.0, step: 0.005 },
@@ -340,7 +343,7 @@ export const DISCRETE_ATTRACTOR_PRESETS_2D: DiscreteAttractorPreset2D[] = [
     attractorTransient: 80,
     orbitIterations: 200,
   },
-];
+]
 
 export const DEFAULT_DISCRETE_ATTRACTOR: DiscreteMapAttractorConfig = {
   enabled: true,
@@ -351,20 +354,20 @@ export const DEFAULT_DISCRETE_ATTRACTOR: DiscreteMapAttractorConfig = {
   pointOpacity: 0.72,
   rampId: "inferno",
   heatmapOpacity: 0.88,
-};
+}
 
 export const DEFAULT_DISCRETE_PERIODIC: DiscreteMapPeriodicConfig = {
   enabled: true,
   maxPeriod: 4,
   showLabels: true,
-};
+}
 
 export const DEFAULT_DISCRETE_BASINS: DiscreteMapBasinConfig = {
   enabled: false,
   resolution: 120,
   opacity: 0.56,
   maxIterations: 75,
-};
+}
 
 export const DEFAULT_DISCRETE_MAP_SETTINGS = {
   iterations: 160,
@@ -376,7 +379,7 @@ export const DEFAULT_DISCRETE_MAP_SETTINGS = {
   lineWidth: 1.25,
   showLyapunov: true,
   animationSpeed: 24,
-};
+}
 
 export const DISCRETE_STABILITY_COLORS: Record<
   DiscreteStabilityCategory,
@@ -386,7 +389,7 @@ export const DISCRETE_STABILITY_COLORS: Record<
   source: "#dc2626", // crimson
   saddle: "#d97706", // amber
   nonhyperbolic: "#6366f1", // indigo
-};
+}
 
 export const DISCRETE_STABILITY_LABELS: Record<
   DiscreteStabilityCategory,
@@ -396,7 +399,7 @@ export const DISCRETE_STABILITY_LABELS: Record<
   source: "Repelling",
   saddle: "Saddle",
   nonhyperbolic: "Marginal",
-};
+}
 
 /** 0 = circle, 1 = diamond, 4 = square (matching CircleMarkerInstance.shape) */
 export const DISCRETE_STABILITY_SHAPES: Record<
@@ -407,7 +410,7 @@ export const DISCRETE_STABILITY_SHAPES: Record<
   source: 0,
   saddle: 1,
   nonhyperbolic: 4,
-};
+}
 
 export const BASIN_ATTRACTOR_PALETTE: string[] = [
   "#0284c7", // sky blue
@@ -418,11 +421,11 @@ export const BASIN_ATTRACTOR_PALETTE: string[] = [
   "#14b8a6", // teal
   "#6366f1", // indigo
   "#84cc16", // lime
-];
+]
 
-export const BASIN_BOUNDED_COLOR = "#0ea5e9";
-export const BASIN_ESCAPE_COLOR = "#334155";
-export const BASIN_UNRESOLVED_COLOR = "#94a3b8";
+export const BASIN_BOUNDED_COLOR = "#0ea5e9"
+export const BASIN_ESCAPE_COLOR = "#334155"
+export const BASIN_UNRESOLVED_COLOR = "#94a3b8"
 
 export function makeDefaultDiscreteMapItem(
   id: string,
@@ -460,31 +463,31 @@ export function makeDefaultDiscreteMapItem(
     ],
     color,
     visible: true,
-  };
+  }
 }
 
 function hexToRgbBytes(hex: string): [number, number, number] {
-  const clean = hex.replace("#", "");
+  const clean = hex.replace("#", "")
   if (clean.length === 3) {
     return [
       Number.parseInt(clean[0] + clean[0], 16) || 0,
       Number.parseInt(clean[1] + clean[1], 16) || 0,
       Number.parseInt(clean[2] + clean[2], 16) || 0,
-    ];
+    ]
   }
-  const r = Number.parseInt(clean.slice(0, 2), 16);
-  const g = Number.parseInt(clean.slice(2, 4), 16);
-  const b = Number.parseInt(clean.slice(4, 6), 16);
+  const r = Number.parseInt(clean.slice(0, 2), 16)
+  const g = Number.parseInt(clean.slice(2, 4), 16)
+  const b = Number.parseInt(clean.slice(4, 6), 16)
   if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
-    return [59, 130, 246];
+    return [59, 130, 246]
   }
-  return [r, g, b];
+  return [r, g, b]
 }
 
 function isEscaped(x: number, y: number, escapeRadius: number): boolean {
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return true;
-  const rEsc = Math.max(1, escapeRadius);
-  return x * x + y * y > rEsc * rEsc;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return true
+  const rEsc = Math.max(1, escapeRadius)
+  return x * x + y * y > rEsc * rEsc
 }
 
 /**
@@ -496,35 +499,35 @@ export function computeMapJacobian(
   x: number,
   y: number,
 ): [[number, number], [number, number]] | null {
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-  const h = Math.max(1e-6, 1e-6 * (1 + Math.max(Math.abs(x), Math.abs(y))));
-  const inv2h = 0.5 / h;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+  const h = Math.max(1e-6, 1e-6 * (1 + Math.max(Math.abs(x), Math.abs(y))))
+  const inv2h = 0.5 / h
 
-  const fpx = f(x + h, y);
-  const fmx = f(x - h, y);
-  const fpy = f(x, y + h);
-  const fmy = f(x, y - h);
-  const gpx = g(x + h, y);
-  const gmx = g(x - h, y);
-  const gpy = g(x, y + h);
-  const gmy = g(x, y - h);
+  const fpx = f(x + h, y)
+  const fmx = f(x - h, y)
+  const fpy = f(x, y + h)
+  const fmy = f(x, y - h)
+  const gpx = g(x + h, y)
+  const gmx = g(x - h, y)
+  const gpy = g(x, y + h)
+  const gmy = g(x, y - h)
 
   if (
     ![fpx, fmx, fpy, fmy, gpx, gmx, gpy, gmy].every((v) => Number.isFinite(v))
   ) {
-    return null;
+    return null
   }
 
-  const dfdx = (fpx - fmx) * inv2h;
-  const dfdy = (fpy - fmy) * inv2h;
-  const dgdx = (gpx - gmx) * inv2h;
-  const dgdy = (gpy - gmy) * inv2h;
+  const dfdx = (fpx - fmx) * inv2h
+  const dfdy = (fpy - fmy) * inv2h
+  const dgdx = (gpx - gmx) * inv2h
+  const dgdy = (gpy - gmy) * inv2h
 
-  if (![dfdx, dfdy, dgdx, dgdy].every((v) => Number.isFinite(v))) return null;
+  if (![dfdx, dfdy, dgdx, dgdy].every((v) => Number.isFinite(v))) return null
   return [
     [dfdx, dfdy],
     [dgdx, dgdy],
-  ];
+  ]
 }
 
 function mulMat2(
@@ -532,15 +535,9 @@ function mulMat2(
   B: [[number, number], [number, number]],
 ): [[number, number], [number, number]] {
   return [
-    [
-      A[0][0] * B[0][0] + A[0][1] * B[1][0],
-      A[0][0] * B[0][1] + A[0][1] * B[1][1],
-    ],
-    [
-      A[1][0] * B[0][0] + A[1][1] * B[1][0],
-      A[1][0] * B[0][1] + A[1][1] * B[1][1],
-    ],
-  ];
+    [A[0][0] * B[0][0] + A[0][1] * B[1][0], A[0][0] * B[0][1] + A[0][1] * B[1][1]],
+    [A[1][0] * B[0][0] + A[1][1] * B[1][0], A[1][0] * B[0][1] + A[1][1] * B[1][1]],
+  ]
 }
 
 /**
@@ -564,7 +561,7 @@ export function iterateDiscreteOrbit(
         ? Math.min(iterations, Math.max(0, Math.floor(revealedSteps)))
         : Math.floor(iterations),
     ),
-  );
+  )
 
   if (!Number.isFinite(x0) || !Number.isFinite(y0)) {
     return {
@@ -573,10 +570,10 @@ export function iterateDiscreteOrbit(
       stepsTaken: 0,
       finalPoint: { x: x0, y: y0 },
       escapedAtStep: 0,
-    };
+    }
   }
 
-  const points: DiscreteIteratePoint[] = [{ x: x0, y: y0, n: 0 }];
+  const points: DiscreteIteratePoint[] = [{ x: x0, y: y0, n: 0 }]
   if (isEscaped(x0, y0, escapeRadius)) {
     return {
       points,
@@ -584,14 +581,14 @@ export function iterateDiscreteOrbit(
       stepsTaken: 0,
       finalPoint: { x: x0, y: y0 },
       escapedAtStep: 0,
-    };
+    }
   }
 
-  let x = x0;
-  let y = y0;
+  let x = x0
+  let y = y0
   for (let n = 1; n <= maxN; n++) {
-    const nx = f(x, y);
-    const ny = g(x, y);
+    const nx = f(x, y)
+    const ny = g(x, y)
     if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
       return {
         points,
@@ -599,7 +596,7 @@ export function iterateDiscreteOrbit(
         stepsTaken: n - 1,
         finalPoint: { x, y },
         escapedAtStep: n,
-      };
+      }
     }
     if (isEscaped(nx, ny, escapeRadius)) {
       return {
@@ -608,11 +605,11 @@ export function iterateDiscreteOrbit(
         stepsTaken: n - 1,
         finalPoint: { x, y },
         escapedAtStep: n,
-      };
+      }
     }
-    x = nx;
-    y = ny;
-    points.push({ x, y, n });
+    x = nx
+    y = ny
+    points.push({ x, y, n })
   }
 
   return {
@@ -621,7 +618,7 @@ export function iterateDiscreteOrbit(
     stepsTaken: maxN,
     finalPoint: { x, y },
     escapedAtStep: null,
-  };
+  }
 }
 
 /**
@@ -638,71 +635,60 @@ export function sampleDiscreteAttractor(
   escapeRadius: number,
   maxPointsCap = 12000,
 ): AttractorCloudResult {
-  const targetN = Math.max(100, Math.min(maxPointsCap, Math.floor(iterations)));
-  const burnIn = Math.max(0, Math.min(5000, Math.floor(transient)));
+  const targetN = Math.max(100, Math.min(maxPointsCap, Math.floor(iterations)))
+  const burnIn = Math.max(0, Math.min(5000, Math.floor(transient)))
 
-  const seeds: Array<{ x: number; y: number }> = [];
+  const seeds: Array<{ x: number; y: number }> = []
   for (const ic of initialConditions) {
-    if (ic.visible) seeds.push({ x: ic.x, y: ic.y });
+    if (ic.visible) seeds.push({ x: ic.x, y: ic.y })
   }
   if (seeds.length === 0) {
-    const cx = 0.5 * (bounds.xMin + bounds.xMax);
-    const cy = 0.5 * (bounds.yMin + bounds.yMax);
-    seeds.push({ x: 0.1, y: 0.1 }, { x: cx, y: cy });
+    const cx = 0.5 * (bounds.xMin + bounds.xMax)
+    const cy = 0.5 * (bounds.yMin + bounds.yMax)
+    seeds.push({ x: 0.1, y: 0.1 }, { x: cx, y: cy })
   }
 
-  const perSeed = Math.max(
-    100,
-    Math.floor(targetN / Math.max(1, seeds.length)),
-  );
-  const points: Array<{ x: number; y: number }> = [];
-  let boundedSeedFound = false;
+  const perSeed = Math.max(100, Math.floor(targetN / Math.max(1, seeds.length)))
+  const points: Array<{ x: number; y: number }> = []
+  let boundedSeedFound = false
 
   for (const seed of seeds) {
-    let x = seed.x;
-    let y = seed.y;
-    if (isEscaped(x, y, escapeRadius)) continue;
+    let x = seed.x
+    let y = seed.y
+    if (isEscaped(x, y, escapeRadius)) continue
 
-    let escaped = false;
+    let escaped = false
     for (let t = 0; t < burnIn; t++) {
-      const nx = f(x, y);
-      const ny = g(x, y);
-      if (
-        !Number.isFinite(nx) ||
-        !Number.isFinite(ny) ||
-        isEscaped(nx, ny, escapeRadius)
-      ) {
-        escaped = true;
-        break;
+      const nx = f(x, y)
+      const ny = g(x, y)
+      if (!Number.isFinite(nx) || !Number.isFinite(ny) || isEscaped(nx, ny, escapeRadius)) {
+        escaped = true
+        break
       }
-      x = nx;
-      y = ny;
+      x = nx
+      y = ny
     }
-    if (escaped) continue;
+    if (escaped) continue
 
-    boundedSeedFound = true;
+    boundedSeedFound = true
     for (let k = 0; k < perSeed; k++) {
-      const nx = f(x, y);
-      const ny = g(x, y);
-      if (
-        !Number.isFinite(nx) ||
-        !Number.isFinite(ny) ||
-        isEscaped(nx, ny, escapeRadius)
-      ) {
-        break;
+      const nx = f(x, y)
+      const ny = g(x, y)
+      if (!Number.isFinite(nx) || !Number.isFinite(ny) || isEscaped(nx, ny, escapeRadius)) {
+        break
       }
-      x = nx;
-      y = ny;
-      points.push({ x, y });
-      if (points.length >= maxPointsCap) break;
+      x = nx
+      y = ny
+      points.push({ x, y })
+      if (points.length >= maxPointsCap) break
     }
-    if (points.length >= maxPointsCap) break;
+    if (points.length >= maxPointsCap) break
   }
 
   return {
     points,
     divergedAll: !boundedSeedFound && points.length === 0,
-  };
+  }
 }
 
 /**
@@ -717,48 +703,48 @@ export function buildAttractorDensityHeatmap(
   rampId: RampId,
   opacity: number,
 ): AttractorDensityHeatmapResult {
-  const w = Math.max(16, Math.min(512, Math.round(width)));
-  const h = Math.max(16, Math.min(512, Math.round(height)));
-  const counts = new Uint32Array(w * h);
-  const dx = bounds.xMax - bounds.xMin;
-  const dy = bounds.yMax - bounds.yMin;
+  const w = Math.max(16, Math.min(512, Math.round(width)))
+  const h = Math.max(16, Math.min(512, Math.round(height)))
+  const counts = new Uint32Array(w * h)
+  const dx = bounds.xMax - bounds.xMin
+  const dy = bounds.yMax - bounds.yMin
 
-  let maxCount = 0;
+  let maxCount = 0
   if (dx > 0 && dy > 0) {
     for (const p of points) {
-      const u = (p.x - bounds.xMin) / dx;
-      const v = (bounds.yMax - p.y) / dy; // top row = yMax in UV space
-      if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
-      const col = Math.min(w - 1, Math.max(0, Math.floor(u * w)));
-      const row = Math.min(h - 1, Math.max(0, Math.floor(v * h)));
-      const idx = row * w + col;
-      const next = counts[idx] + 1;
-      counts[idx] = next;
-      if (next > maxCount) maxCount = next;
+      const u = (p.x - bounds.xMin) / dx
+      const v = (bounds.yMax - p.y) / dy // top row = yMax in UV space
+      if (u < 0 || u >= 1 || v < 0 || v >= 1) continue
+      const col = Math.min(w - 1, Math.max(0, Math.floor(u * w)))
+      const row = Math.min(h - 1, Math.max(0, Math.floor(v * h)))
+      const idx = row * w + col
+      const next = counts[idx] + 1
+      counts[idx] = next
+      if (next > maxCount) maxCount = next
     }
   }
 
-  const data = new Uint8Array(w * h * 4);
-  const clampedOpacity = Math.max(0.05, Math.min(1, opacity));
-  let nonZeroCells = 0;
-  const logDenom = Math.log1p(Math.max(1, maxCount));
+  const data = new Uint8Array(w * h * 4)
+  const clampedOpacity = Math.max(0.05, Math.min(1, opacity))
+  let nonZeroCells = 0
+  const logDenom = Math.log1p(Math.max(1, maxCount))
 
   if (maxCount > 0) {
-    const ramp = makeRamp(getRampDef(rampId));
+    const ramp = makeRamp(getRampDef(rampId))
     for (let i = 0; i < counts.length; i++) {
-      const c = counts[i];
-      if (c === 0) continue;
-      nonZeroCells++;
-      const t = Math.max(0.06, Math.min(1, Math.log1p(c) / logDenom));
-      const [r, g, b] = ramp(t);
+      const c = counts[i]
+      if (c === 0) continue
+      nonZeroCells++
+      const t = Math.max(0.06, Math.min(1, Math.log1p(c) / logDenom))
+      const [r, g, b] = ramp(t)
       const alpha = Math.round(
         255 * clampedOpacity * (0.45 + 0.55 * Math.sqrt(t)),
-      );
-      const o = i * 4;
-      data[o] = r;
-      data[o + 1] = g;
-      data[o + 2] = b;
-      data[o + 3] = Math.max(1, Math.min(255, alpha));
+      )
+      const o = i * 4
+      data[o] = r
+      data[o + 1] = g
+      data[o + 2] = b
+      data[o + 3] = Math.max(1, Math.min(255, alpha))
     }
   }
 
@@ -771,7 +757,7 @@ export function buildAttractorDensityHeatmap(
     max: Math.max(1, maxCount),
     nonZeroCells,
     bounds: { ...bounds },
-  };
+  }
 }
 
 /**
@@ -787,11 +773,7 @@ export function computeDiscreteLyapunov(
   sampleSteps: number,
   escapeRadius: number,
 ): DiscreteLyapunovResult {
-  if (
-    !Number.isFinite(x0) ||
-    !Number.isFinite(y0) ||
-    isEscaped(x0, y0, escapeRadius)
-  ) {
+  if (!Number.isFinite(x0) || !Number.isFinite(y0) || isEscaped(x0, y0, escapeRadius)) {
     return {
       valid: false,
       lambda1: null,
@@ -800,20 +782,16 @@ export function computeDiscreteLyapunov(
       stepsUsed: 0,
       regime: "divergent",
       note: "Initial point escaped",
-    };
+    }
   }
 
-  let x = x0;
-  let y = y0;
-  const burn = Math.max(20, Math.min(2000, Math.floor(transient)));
+  let x = x0
+  let y = y0
+  const burn = Math.max(20, Math.min(2000, Math.floor(transient)))
   for (let i = 0; i < burn; i++) {
-    const nx = f(x, y);
-    const ny = g(x, y);
-    if (
-      !Number.isFinite(nx) ||
-      !Number.isFinite(ny) ||
-      isEscaped(nx, ny, escapeRadius)
-    ) {
+    const nx = f(x, y)
+    const ny = g(x, y)
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || isEscaped(nx, ny, escapeRadius)) {
       return {
         valid: false,
         lambda1: null,
@@ -822,67 +800,63 @@ export function computeDiscreteLyapunov(
         stepsUsed: 0,
         regime: "divergent",
         note: "Escaped during transient",
-      };
+      }
     }
-    x = nx;
-    y = ny;
+    x = nx
+    y = ny
   }
 
-  const N = Math.max(120, Math.min(2500, Math.floor(sampleSteps)));
-  let q1x = 1;
-  let q1y = 0;
-  let q2x = 0;
-  let q2y = 1;
-  let sumLog1 = 0;
-  let sumLog2 = 0;
-  let validSteps = 0;
+  const N = Math.max(120, Math.min(2500, Math.floor(sampleSteps)))
+  let q1x = 1
+  let q1y = 0
+  let q2x = 0
+  let q2y = 1
+  let sumLog1 = 0
+  let sumLog2 = 0
+  let validSteps = 0
 
   for (let i = 0; i < N; i++) {
-    const J = computeMapJacobian(f, g, x, y);
-    if (!J) break;
+    const J = computeMapJacobian(f, g, x, y)
+    if (!J) break
 
-    const z1x = J[0][0] * q1x + J[0][1] * q1y;
-    const z1y = J[1][0] * q1x + J[1][1] * q1y;
-    const z2x = J[0][0] * q2x + J[0][1] * q2y;
-    const z2y = J[1][0] * q2x + J[1][1] * q2y;
+    const z1x = J[0][0] * q1x + J[0][1] * q1y
+    const z1y = J[1][0] * q1x + J[1][1] * q1y
+    const z2x = J[0][0] * q2x + J[0][1] * q2y
+    const z2y = J[1][0] * q2x + J[1][1] * q2y
 
-    const r11 = Math.hypot(z1x, z1y);
-    if (!Number.isFinite(r11)) break;
-    const safeR1 = Math.max(1e-30, r11);
-    const u1x = r11 > 1e-30 ? z1x / r11 : 1;
-    const u1y = r11 > 1e-30 ? z1y / r11 : 0;
+    const r11 = Math.hypot(z1x, z1y)
+    if (!Number.isFinite(r11)) break
+    const safeR1 = Math.max(1e-30, r11)
+    const u1x = r11 > 1e-30 ? z1x / r11 : 1
+    const u1y = r11 > 1e-30 ? z1y / r11 : 0
 
-    const proj = z2x * u1x + z2y * u1y;
-    const v2x = z2x - proj * u1x;
-    const v2y = z2y - proj * u1y;
-    const r22 = Math.hypot(v2x, v2y);
-    if (!Number.isFinite(r22)) break;
-    const safeR2 = Math.max(1e-30, r22);
-    let u2x = r22 > 1e-30 ? v2x / r22 : -u1y;
-    let u2y = r22 > 1e-30 ? v2y / r22 : u1x;
+    const proj = z2x * u1x + z2y * u1y
+    const v2x = z2x - proj * u1x
+    const v2y = z2y - proj * u1y
+    const r22 = Math.hypot(v2x, v2y)
+    if (!Number.isFinite(r22)) break
+    const safeR2 = Math.max(1e-30, r22)
+    let u2x = r22 > 1e-30 ? v2x / r22 : -u1y
+    let u2y = r22 > 1e-30 ? v2y / r22 : u1x
 
     // Re-normalize defensively to keep frame orthogonal over thousands of steps
-    const u2Norm = Math.hypot(u2x, u2y);
+    const u2Norm = Math.hypot(u2x, u2y)
     if (u2Norm > 0) {
-      u2x /= u2Norm;
-      u2y /= u2Norm;
+      u2x /= u2Norm
+      u2y /= u2Norm
     }
 
-    sumLog1 += Math.log(safeR1);
-    sumLog2 += Math.log(safeR2);
-    q1x = u1x;
-    q1y = u1y;
-    q2x = u2x;
-    q2y = u2y;
-    validSteps++;
+    sumLog1 += Math.log(safeR1)
+    sumLog2 += Math.log(safeR2)
+    q1x = u1x
+    q1y = u1y
+    q2x = u2x
+    q2y = u2y
+    validSteps++
 
-    const nx = f(x, y);
-    const ny = g(x, y);
-    if (
-      !Number.isFinite(nx) ||
-      !Number.isFinite(ny) ||
-      isEscaped(nx, ny, escapeRadius)
-    ) {
+    const nx = f(x, y)
+    const ny = g(x, y)
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || isEscaped(nx, ny, escapeRadius)) {
       return {
         valid: false,
         lambda1: null,
@@ -891,10 +865,10 @@ export function computeDiscreteLyapunov(
         stepsUsed: validSteps,
         regime: "divergent",
         note: `Escaped at step ${burn + i + 1}`,
-      };
+      }
     }
-    x = nx;
-    y = ny;
+    x = nx
+    y = ny
   }
 
   if (validSteps < 20) {
@@ -906,32 +880,32 @@ export function computeDiscreteLyapunov(
       stepsUsed: validSteps,
       regime: "unknown",
       note: "Insufficient valid steps",
-    };
+    }
   }
 
-  let l1 = sumLog1 / validSteps;
-  let l2 = sumLog2 / validSteps;
+  let l1 = sumLog1 / validSteps
+  let l2 = sumLog2 / validSteps
   if (l2 > l1) {
-    const tmp = l1;
-    l1 = l2;
-    l2 = tmp;
+    const tmp = l1
+    l1 = l2
+    l2 = tmp
   }
 
-  let kaplanYorkeDim = 0;
+  let kaplanYorkeDim = 0
   if (l1 > 0) {
     if (l1 + l2 >= 0) {
-      kaplanYorkeDim = 2;
+      kaplanYorkeDim = 2
     } else if (l2 < 0) {
-      kaplanYorkeDim = 1 + l1 / Math.abs(l2);
+      kaplanYorkeDim = 1 + l1 / Math.abs(l2)
     } else {
-      kaplanYorkeDim = 1;
+      kaplanYorkeDim = 1
     }
   } else if (Math.abs(l1) <= 5e-3) {
-    kaplanYorkeDim = 1;
+    kaplanYorkeDim = 1
   }
 
   const regime: LyapunovRegime =
-    l1 > 5e-3 ? "chaotic" : l1 < -5e-3 ? "periodic" : "marginal";
+    l1 > 5e-3 ? "chaotic" : l1 < -5e-3 ? "periodic" : "marginal"
 
   return {
     valid: true,
@@ -941,7 +915,7 @@ export function computeDiscreteLyapunov(
     stepsUsed: validSteps,
     regime,
     note: null,
-  };
+  }
 }
 
 /**
@@ -950,49 +924,49 @@ export function computeDiscreteLyapunov(
 export function classifyDiscreteMultipliers(
   J: [[number, number], [number, number]],
 ): {
-  multipliers: [ComplexMultiplier, ComplexMultiplier];
-  category: DiscreteStabilityCategory;
-  subtype: DiscreteStabilitySubtype;
+  multipliers: [ComplexMultiplier, ComplexMultiplier]
+  category: DiscreteStabilityCategory
+  subtype: DiscreteStabilitySubtype
 } {
-  const tr = J[0][0] + J[1][1];
-  const det = J[0][0] * J[1][1] - J[0][1] * J[1][0];
-  const disc = tr * tr - 4 * det;
+  const tr = J[0][0] + J[1][1]
+  const det = J[0][0] * J[1][1] - J[0][1] * J[1][0]
+  const disc = tr * tr - 4 * det
 
-  let m1: ComplexMultiplier;
-  let m2: ComplexMultiplier;
-  let isComplex = false;
+  let m1: ComplexMultiplier
+  let m2: ComplexMultiplier
+  let isComplex = false
 
   if (disc < -1e-12) {
-    isComplex = true;
-    const re = 0.5 * tr;
-    const im = 0.5 * Math.sqrt(-disc);
-    const abs = Math.hypot(re, im);
-    m1 = { re, im, abs };
-    m2 = { re, im: -im, abs };
+    isComplex = true
+    const re = 0.5 * tr
+    const im = 0.5 * Math.sqrt(-disc)
+    const abs = Math.hypot(re, im)
+    m1 = { re, im, abs }
+    m2 = { re, im: -im, abs }
   } else {
-    const s = Math.sqrt(Math.max(0, disc));
-    const r1 = 0.5 * (tr + s);
-    const r2 = 0.5 * (tr - s);
-    const a1 = Math.abs(r1);
-    const a2 = Math.abs(r2);
+    const s = Math.sqrt(Math.max(0, disc))
+    const r1 = 0.5 * (tr + s)
+    const r2 = 0.5 * (tr - s)
+    const a1 = Math.abs(r1)
+    const a2 = Math.abs(r2)
     if (a1 >= a2) {
-      m1 = { re: r1, im: 0, abs: a1 };
-      m2 = { re: r2, im: 0, abs: a2 };
+      m1 = { re: r1, im: 0, abs: a1 }
+      m2 = { re: r2, im: 0, abs: a2 }
     } else {
-      m1 = { re: r2, im: 0, abs: a2 };
-      m2 = { re: r1, im: 0, abs: a1 };
+      m1 = { re: r2, im: 0, abs: a2 }
+      m2 = { re: r1, im: 0, abs: a1 }
     }
   }
 
-  const tol = 1e-3;
-  const abs1 = m1.abs;
-  const abs2 = m2.abs;
+  const tol = 1e-3
+  const abs1 = m1.abs
+  const abs2 = m2.abs
 
   if (Math.abs(abs1 - 1) <= tol || Math.abs(abs2 - 1) <= tol) {
     const subtype: DiscreteStabilitySubtype = isComplex
       ? "Neimark-Sacker"
-      : "fold / unit";
-    return { multipliers: [m1, m2], category: "nonhyperbolic", subtype };
+      : "fold / unit"
+    return { multipliers: [m1, m2], category: "nonhyperbolic", subtype }
   }
 
   if (abs1 < 1 && abs2 < 1) {
@@ -1000,8 +974,8 @@ export function classifyDiscreteMultipliers(
       ? "attracting spiral"
       : m1.re < 0 || m2.re < 0
         ? "attracting flip"
-        : "attracting node";
-    return { multipliers: [m1, m2], category: "sink", subtype };
+        : "attracting node"
+    return { multipliers: [m1, m2], category: "sink", subtype }
   }
 
   if (abs1 > 1 && abs2 > 1) {
@@ -1009,14 +983,14 @@ export function classifyDiscreteMultipliers(
       ? "repelling spiral"
       : m1.re < 0 || m2.re < 0
         ? "repelling flip"
-        : "repelling node";
-    return { multipliers: [m1, m2], category: "source", subtype };
+        : "repelling node"
+    return { multipliers: [m1, m2], category: "source", subtype }
   }
 
   // One inside and one outside unit circle => saddle
   const subtype: DiscreteStabilitySubtype =
-    m1.re < 0 || m2.re < 0 ? "flip saddle" : "saddle";
-  return { multipliers: [m1, m2], category: "saddle", subtype };
+    m1.re < 0 || m2.re < 0 ? "flip saddle" : "saddle"
+  return { multipliers: [m1, m2], category: "saddle", subtype }
 }
 
 /**
@@ -1030,42 +1004,34 @@ export function evaluateIteratedMapWithJacobian(
   period: number,
   escapeRadius: number,
 ): {
-  points: Array<{ x: number; y: number }>;
-  end: { x: number; y: number };
-  jacobian: [[number, number], [number, number]];
+  points: Array<{ x: number; y: number }>
+  end: { x: number; y: number }
+  jacobian: [[number, number], [number, number]]
 } | null {
-  let x = x0;
-  let y = y0;
-  if (
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
-    isEscaped(x, y, escapeRadius)
-  ) {
-    return null;
+  let x = x0
+  let y = y0
+  if (!Number.isFinite(x) || !Number.isFinite(y) || isEscaped(x, y, escapeRadius)) {
+    return null
   }
-  const points: Array<{ x: number; y: number }> = [{ x, y }];
+  const points: Array<{ x: number; y: number }> = [{ x, y }]
   let Jprod: [[number, number], [number, number]] = [
     [1, 0],
     [0, 1],
-  ];
+  ]
 
   for (let k = 0; k < period; k++) {
-    const Jk = computeMapJacobian(f, g, x, y);
-    if (!Jk) return null;
-    Jprod = mulMat2(Jk, Jprod);
-    const nx = f(x, y);
-    const ny = g(x, y);
-    if (
-      !Number.isFinite(nx) ||
-      !Number.isFinite(ny) ||
-      isEscaped(nx, ny, escapeRadius)
-    ) {
-      return null;
+    const Jk = computeMapJacobian(f, g, x, y)
+    if (!Jk) return null
+    Jprod = mulMat2(Jk, Jprod)
+    const nx = f(x, y)
+    const ny = g(x, y)
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || isEscaped(nx, ny, escapeRadius)) {
+      return null
     }
-    x = nx;
-    y = ny;
+    x = nx
+    y = ny
     if (k + 1 < period) {
-      points.push({ x, y });
+      points.push({ x, y })
     }
   }
 
@@ -1073,7 +1039,7 @@ export function evaluateIteratedMapWithJacobian(
     points,
     end: { x, y },
     jacobian: Jprod,
-  };
+  }
 }
 
 function makeSubscript(num: number): string {
@@ -1088,11 +1054,11 @@ function makeSubscript(num: number): string {
     "7": "₇",
     "8": "₈",
     "9": "₉",
-  };
+  }
   return String(num)
     .split("")
     .map((ch) => digits[ch] ?? ch)
-    .join("");
+    .join("")
 }
 
 /**
@@ -1108,42 +1074,42 @@ export function findPeriodicOrbits(
   escapeRadius = 100,
   extraSeeds: Array<{ x: number; y: number }> = [],
 ): PeriodicOrbitAnalysis[] {
-  const pCap = Math.max(1, Math.min(6, Math.round(maxPeriod)));
-  const spanX = Math.max(1e-3, bounds.xMax - bounds.xMin);
-  const spanY = Math.max(1e-3, bounds.yMax - bounds.yMin);
-  const xMin = bounds.xMin - spanX * 0.12;
-  const xMax = bounds.xMax + spanX * 0.12;
-  const yMin = bounds.yMin - spanY * 0.12;
-  const yMax = bounds.yMax + spanY * 0.12;
+  const pCap = Math.max(1, Math.min(6, Math.round(maxPeriod)))
+  const spanX = Math.max(1e-3, bounds.xMax - bounds.xMin)
+  const spanY = Math.max(1e-3, bounds.yMax - bounds.yMin)
+  const xMin = bounds.xMin - spanX * 0.12
+  const xMax = bounds.xMax + spanX * 0.12
+  const yMin = bounds.yMin - spanY * 0.12
+  const yMax = bounds.yMax + spanY * 0.12
 
-  const accepted: PeriodicOrbitAnalysis[] = [];
-  const acceptedAllPoints: Array<{ x: number; y: number; period: number }> = [];
-  const dedupeTol = Math.max(1e-4, 4e-4 * Math.min(spanX, spanY));
-  const residualTol = 1e-6;
+  const accepted: PeriodicOrbitAnalysis[] = []
+  const acceptedAllPoints: Array<{ x: number; y: number; period: number }> = []
+  const dedupeTol = Math.max(1e-4, 4e-4 * Math.min(spanX, spanY))
+  const residualTol = 1e-6
 
   const hasNearbyPoint = (px: number, py: number, tol: number): boolean => {
     for (const pt of acceptedAllPoints) {
-      if (Math.hypot(pt.x - px, pt.y - py) < tol) return true;
+      if (Math.hypot(pt.x - px, pt.y - py) < tol) return true
     }
-    return false;
-  };
+    return false
+  }
 
   for (let p = 1; p <= pCap; p++) {
-    const gridN = p === 1 ? 13 : p <= 3 ? 10 : 8;
-    const candidates: Array<{ x: number; y: number }> = [...extraSeeds];
+    const gridN = p === 1 ? 13 : p <= 3 ? 10 : 8
+    const candidates: Array<{ x: number; y: number }> = [...extraSeeds]
     for (let iy = 0; iy < gridN; iy++) {
-      const y = yMin + ((iy + 0.5) / gridN) * (yMax - yMin);
+      const y = yMin + ((iy + 0.5) / gridN) * (yMax - yMin)
       for (let ix = 0; ix < gridN; ix++) {
-        const x = xMin + ((ix + 0.5) / gridN) * (xMax - xMin);
-        candidates.push({ x, y });
+        const x = xMin + ((ix + 0.5) / gridN) * (xMax - xMin)
+        candidates.push({ x, y })
       }
     }
 
     for (const seed of candidates) {
-      if (accepted.length >= 24) break;
-      let x = seed.x;
-      let y = seed.y;
-      let converged = false;
+      if (accepted.length >= 24) break
+      let x = seed.x
+      let y = seed.y
+      let converged = false
 
       for (let iter = 0; iter < 16; iter++) {
         const ev = evaluateIteratedMapWithJacobian(
@@ -1153,38 +1119,38 @@ export function findPeriodicOrbits(
           y,
           p,
           Math.max(escapeRadius, 20),
-        );
-        if (!ev) break;
-        const rx = ev.end.x - x;
-        const ry = ev.end.y - y;
-        const norm = Math.hypot(rx, ry);
+        )
+        if (!ev) break
+        const rx = ev.end.x - x
+        const ry = ev.end.y - y
+        const norm = Math.hypot(rx, ry)
         if (norm < 1e-9) {
-          converged = true;
-          break;
+          converged = true
+          break
         }
 
         // Solve (DF^p - I) * delta = -R
-        const a11 = ev.jacobian[0][0] - 1;
-        const a12 = ev.jacobian[0][1];
-        const a21 = ev.jacobian[1][0];
-        const a22 = ev.jacobian[1][1] - 1;
-        const det = a11 * a22 - a12 * a21;
-        if (!Number.isFinite(det) || Math.abs(det) < 1e-12) break;
+        const a11 = ev.jacobian[0][0] - 1
+        const a12 = ev.jacobian[0][1]
+        const a21 = ev.jacobian[1][0]
+        const a22 = ev.jacobian[1][1] - 1
+        const det = a11 * a22 - a12 * a21
+        if (!Number.isFinite(det) || Math.abs(det) < 1e-12) break
 
-        const dx = (-rx * a22 + ry * a12) / det;
-        const dy = (-a11 * ry + a21 * rx) / det;
-        const stepLen = Math.hypot(dx, dy);
-        if (!Number.isFinite(stepLen)) break;
+        const dx = (-rx * a22 + ry * a12) / det
+        const dy = (-a11 * ry + a21 * rx) / det
+        const stepLen = Math.hypot(dx, dy)
+        if (!Number.isFinite(stepLen)) break
 
         // Limit giant jumps so Newton remains local
-        const maxStep = 0.35 * Math.max(spanX, spanY);
-        const clampScale = stepLen > maxStep ? maxStep / stepLen : 1;
+        const maxStep = 0.35 * Math.max(spanX, spanY)
+        const clampScale = stepLen > maxStep ? maxStep / stepLen : 1
 
-        let alpha = clampScale;
-        let acceptedStep = false;
+        let alpha = clampScale
+        let acceptedStep = false
         for (let ls = 0; ls < 5; ls++) {
-          const nx = x + alpha * dx;
-          const ny = y + alpha * dy;
+          const nx = x + alpha * dx
+          const ny = y + alpha * dy
           const evNext = evaluateIteratedMapWithJacobian(
             f,
             g,
@@ -1192,21 +1158,21 @@ export function findPeriodicOrbits(
             ny,
             p,
             Math.max(escapeRadius, 20),
-          );
+          )
           if (evNext) {
-            const nextNorm = Math.hypot(evNext.end.x - nx, evNext.end.y - ny);
+            const nextNorm = Math.hypot(evNext.end.x - nx, evNext.end.y - ny)
             if (nextNorm < norm * 0.99 || nextNorm < 1e-9) {
-              x = nx;
-              y = ny;
-              acceptedStep = true;
-              if (nextNorm < 1e-9) converged = true;
-              break;
+              x = nx
+              y = ny
+              acceptedStep = true
+              if (nextNorm < 1e-9) converged = true
+              break
             }
           }
-          alpha *= 0.5;
+          alpha *= 0.5
         }
-        if (converged) break;
-        if (!acceptedStep) break;
+        if (converged) break
+        if (!acceptedStep) break
       }
 
       if (!converged) {
@@ -1217,12 +1183,12 @@ export function findPeriodicOrbits(
           y,
           p,
           Math.max(escapeRadius, 20),
-        );
+        )
         if (
           !finalCheck ||
           Math.hypot(finalCheck.end.x - x, finalCheck.end.y - y) > residualTol
         ) {
-          continue;
+          continue
         }
       }
 
@@ -1233,10 +1199,10 @@ export function findPeriodicOrbits(
         y < bounds.yMin - spanY * 0.45 ||
         y > bounds.yMax + spanY * 0.45
       ) {
-        continue;
+        continue
       }
 
-      if (hasNearbyPoint(x, y, dedupeTol)) continue;
+      if (hasNearbyPoint(x, y, dedupeTol)) continue
 
       const verified = evaluateIteratedMapWithJacobian(
         f,
@@ -1245,44 +1211,38 @@ export function findPeriodicOrbits(
         y,
         p,
         Math.max(escapeRadius, 20),
-      );
-      if (!verified) continue;
-      if (Math.hypot(verified.end.x - x, verified.end.y - y) > residualTol)
-        continue;
+      )
+      if (!verified) continue
+      if (Math.hypot(verified.end.x - x, verified.end.y - y) > residualTol) continue
 
       // Check primitive period: ensure F^d(x, y) != (x, y) for proper divisors d < p
-      let isSubPeriod = false;
+      let isSubPeriod = false
       for (let d = 1; d < p; d++) {
-        if (p % d !== 0) continue;
-        const subPt = verified.points[d];
-        if (
-          subPt &&
-          Math.hypot(subPt.x - x, subPt.y - y) < Math.max(5e-4, dedupeTol * 0.6)
-        ) {
-          isSubPeriod = true;
-          break;
+        if (p % d !== 0) continue
+        const subPt = verified.points[d]
+        if (subPt && Math.hypot(subPt.x - x, subPt.y - y) < Math.max(5e-4, dedupeTol * 0.6)) {
+          isSubPeriod = true
+          break
         }
       }
-      if (isSubPeriod) continue;
+      if (isSubPeriod) continue
 
       // Also guard against distinct points inside the candidate cycle colliding
-      let collidesExisting = false;
+      let collidesExisting = false
       for (const cyclePt of verified.points) {
         if (hasNearbyPoint(cyclePt.x, cyclePt.y, dedupeTol)) {
-          collidesExisting = true;
-          break;
+          collidesExisting = true
+          break
         }
       }
-      if (collidesExisting) continue;
+      if (collidesExisting) continue
 
       const { multipliers, category, subtype } = classifyDiscreteMultipliers(
         verified.jacobian,
-      );
-      const orbitIdx = accepted.length + 1;
+      )
+      const orbitIdx = accepted.length + 1
       const label =
-        p === 1
-          ? `FP${makeSubscript(orbitIdx)}`
-          : `O${makeSubscript(orbitIdx)}`;
+        p === 1 ? `FP${makeSubscript(orbitIdx)}` : `O${makeSubscript(orbitIdx)}`
 
       accepted.push({
         id: `po-${p}-${orbitIdx}`,
@@ -1293,36 +1253,33 @@ export function findPeriodicOrbits(
         multipliers,
         category,
         subtype,
-      });
+      })
       for (const cyclePt of verified.points) {
-        acceptedAllPoints.push({ x: cyclePt.x, y: cyclePt.y, period: p });
+        acceptedAllPoints.push({ x: cyclePt.x, y: cyclePt.y, period: p })
       }
     }
   }
 
-  return accepted;
+  return accepted
 }
 
 export function formatDiscreteMultiplierReadout(
   orbit: PeriodicOrbitAnalysis,
 ): string {
-  const [m1, m2] = orbit.multipliers;
-  const pTag = orbit.period === 1 ? "p=1" : `p=${orbit.period}`;
-  return `${orbit.label} (${pTag}, ${orbit.subtype}) · |μ|=${m1.abs.toFixed(3)}, ${m2.abs.toFixed(3)}`;
+  const [m1, m2] = orbit.multipliers
+  const pTag = orbit.period === 1 ? "p=1" : `p=${orbit.period}`
+  return `${orbit.label} (${pTag}, ${orbit.subtype}) · |μ|=${m1.abs.toFixed(3)}, ${m2.abs.toFixed(3)}`
 }
 
-export function formatDiscreteLyapunovReadout(
-  res: DiscreteLyapunovResult,
-): string {
+export function formatDiscreteLyapunovReadout(res: DiscreteLyapunovResult): string {
   if (!res.valid || res.lambda1 === null || res.lambda2 === null) {
-    return res.note ?? "Unavailable";
+    return res.note ?? "Unavailable"
   }
-  const f1 =
-    res.lambda1 >= 0 ? `+${res.lambda1.toFixed(3)}` : res.lambda1.toFixed(3);
-  const f2 =
-    res.lambda2 >= 0 ? `+${res.lambda2.toFixed(3)}` : res.lambda2.toFixed(3);
-  const dky = res.kaplanYorkeDim !== null ? res.kaplanYorkeDim.toFixed(2) : "—";
-  return `λ₁=${f1}, λ₂=${f2} · D_KY=${dky} · ${res.regime}`;
+  const f1 = res.lambda1 >= 0 ? `+${res.lambda1.toFixed(3)}` : res.lambda1.toFixed(3)
+  const f2 = res.lambda2 >= 0 ? `+${res.lambda2.toFixed(3)}` : res.lambda2.toFixed(3)
+  const dky =
+    res.kaplanYorkeDim !== null ? res.kaplanYorkeDim.toFixed(2) : "—"
+  return `λ₁=${f1}, λ₂=${f2} · D_KY=${dky} · ${res.regime}`
 }
 
 /**
@@ -1344,161 +1301,148 @@ export function buildBasinTexture(
   opacity: number,
   attractorReferencePoints: Array<{ x: number; y: number }> = [],
 ): DiscreteBasinResult {
-  const w = Math.max(24, Math.min(280, Math.round(width)));
-  const h = Math.max(24, Math.min(280, Math.round(height)));
-  const maxIter = Math.max(12, Math.min(300, Math.floor(maxIterations)));
-  const rEsc = Math.max(1, escapeRadius);
-  const rEscSq = rEsc * rEsc;
-  const spanX = bounds.xMax - bounds.xMin;
-  const spanY = bounds.yMax - bounds.yMin;
-  const minSpan = Math.max(1e-3, Math.min(spanX, spanY));
-  const sinkTol = Math.max(1e-3, Math.min(0.08, minSpan * 0.012));
-  const sinkTolSq = sinkTol * sinkTol;
-  const refTolSq = Math.max(sinkTolSq * 4, Math.pow(minSpan * 0.035, 2));
+  const w = Math.max(24, Math.min(280, Math.round(width)))
+  const h = Math.max(24, Math.min(280, Math.round(height)))
+  const maxIter = Math.max(12, Math.min(300, Math.floor(maxIterations)))
+  const rEsc = Math.max(1, escapeRadius)
+  const rEscSq = rEsc * rEsc
+  const spanX = bounds.xMax - bounds.xMin
+  const spanY = bounds.yMax - bounds.yMin
+  const minSpan = Math.max(1e-3, Math.min(spanX, spanY))
+  const sinkTol = Math.max(1e-3, Math.min(0.08, minSpan * 0.012))
+  const sinkTolSq = sinkTol * sinkTol
+  const refTolSq = Math.max(sinkTolSq * 4, Math.pow(minSpan * 0.035, 2))
 
-  const sinks = periodicOrbits.filter((o) => o.category === "sink");
+  const sinks = periodicOrbits.filter((o) => o.category === "sink")
   const sinkRgb = sinks.map((_, i) =>
     hexToRgbBytes(BASIN_ATTRACTOR_PALETTE[i % BASIN_ATTRACTOR_PALETTE.length]),
-  );
-  const boundedRgb = hexToRgbBytes(BASIN_BOUNDED_COLOR);
-  const escapeRgb = hexToRgbBytes(BASIN_ESCAPE_COLOR);
-  const unresolvedRgb = hexToRgbBytes(BASIN_UNRESOLVED_COLOR);
+  )
+  const boundedRgb = hexToRgbBytes(BASIN_BOUNDED_COLOR)
+  const escapeRgb = hexToRgbBytes(BASIN_ESCAPE_COLOR)
+  const unresolvedRgb = hexToRgbBytes(BASIN_UNRESOLVED_COLOR)
 
   // Downsampled spatial reference points (if strange attractor was sampled)
-  const refPts: Array<{ x: number; y: number }> = [];
+  const refPts: Array<{ x: number; y: number }> = []
   if (attractorReferencePoints.length > 0) {
-    const stride = Math.max(
-      1,
-      Math.floor(attractorReferencePoints.length / 220),
-    );
+    const stride = Math.max(1, Math.floor(attractorReferencePoints.length / 220))
     for (let i = 0; i < attractorReferencePoints.length; i += stride) {
-      refPts.push(attractorReferencePoints[i]);
+      refPts.push(attractorReferencePoints[i])
     }
   }
 
-  const data = new Uint8Array(w * h * 4);
-  const clampedOpacity = Math.max(0.08, Math.min(0.95, opacity));
-  const baseAlpha = Math.round(255 * clampedOpacity);
+  const data = new Uint8Array(w * h * 4)
+  const clampedOpacity = Math.max(0.08, Math.min(0.95, opacity))
+  const baseAlpha = Math.round(255 * clampedOpacity)
 
-  const sinkCounts = new Uint32Array(sinks.length);
-  let boundedCount = 0;
-  let escapedCount = 0;
-  let unresolvedCount = 0;
+  const sinkCounts = new Uint32Array(sinks.length)
+  let boundedCount = 0
+  let escapedCount = 0
+  let unresolvedCount = 0
 
   for (let row = 0; row < h; row++) {
     // UV v=0 is top (yMax), row=0 -> top
-    const wy = bounds.yMax - ((row + 0.5) / h) * spanY;
+    const wy = bounds.yMax - ((row + 0.5) / h) * spanY
     for (let col = 0; col < w; col++) {
-      const wx = bounds.xMin + ((col + 0.5) / w) * spanX;
-      let x = wx;
-      let y = wy;
-      let escapeStep = -1;
-      let matchedSink = -1;
-      let prevX = x;
-      let prevY = y;
+      const wx = bounds.xMin + ((col + 0.5) / w) * spanX
+      let x = wx
+      let y = wy
+      let escapeStep = -1
+      let matchedSink = -1
+      let prevX = x
+      let prevY = y
 
-      if (
-        !Number.isFinite(x) ||
-        !Number.isFinite(y) ||
-        x * x + y * y > rEscSq
-      ) {
-        escapeStep = 0;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || x * x + y * y > rEscSq) {
+        escapeStep = 0
       } else {
         for (let k = 1; k <= maxIter; k++) {
-          const nx = f(x, y);
-          const ny = g(x, y);
-          if (
-            !Number.isFinite(nx) ||
-            !Number.isFinite(ny) ||
-            nx * nx + ny * ny > rEscSq
-          ) {
-            escapeStep = k;
-            break;
+          const nx = f(x, y)
+          const ny = g(x, y)
+          if (!Number.isFinite(nx) || !Number.isFinite(ny) || nx * nx + ny * ny > rEscSq) {
+            escapeStep = k
+            break
           }
-          prevX = x;
-          prevY = y;
-          x = nx;
-          y = ny;
+          prevX = x
+          prevY = y
+          x = nx
+          y = ny
 
           if (sinks.length > 0 && k >= 4) {
             for (let sIdx = 0; sIdx < sinks.length; sIdx++) {
-              const cycle = sinks[sIdx].points;
+              const cycle = sinks[sIdx].points
               for (let cIdx = 0; cIdx < cycle.length; cIdx++) {
-                const dx = x - cycle[cIdx].x;
-                const dy = y - cycle[cIdx].y;
+                const dx = x - cycle[cIdx].x
+                const dy = y - cycle[cIdx].y
                 if (dx * dx + dy * dy <= sinkTolSq) {
-                  matchedSink = sIdx;
-                  break;
+                  matchedSink = sIdx
+                  break
                 }
               }
-              if (matchedSink >= 0) break;
+              if (matchedSink >= 0) break
             }
-            if (matchedSink >= 0) break;
+            if (matchedSink >= 0) break
           }
         }
       }
 
-      const o = (row * w + col) * 4;
+      const o = (row * w + col) * 4
       if (escapeStep >= 0) {
-        escapedCount++;
+        escapedCount++
         // Subtle escape-speed modulation for readability
-        const speedShade =
-          0.72 + 0.28 * (1 - Math.min(1, escapeStep / maxIter));
-        data[o] = Math.round(escapeRgb[0] * speedShade);
-        data[o + 1] = Math.round(escapeRgb[1] * speedShade);
-        data[o + 2] = Math.round(escapeRgb[2] * speedShade);
-        data[o + 3] = Math.round(baseAlpha * 0.42);
+        const speedShade = 0.72 + 0.28 * (1 - Math.min(1, escapeStep / maxIter))
+        data[o] = Math.round(escapeRgb[0] * speedShade)
+        data[o + 1] = Math.round(escapeRgb[1] * speedShade)
+        data[o + 2] = Math.round(escapeRgb[2] * speedShade)
+        data[o + 3] = Math.round(baseAlpha * 0.42)
       } else if (matchedSink >= 0) {
-        sinkCounts[matchedSink]++;
-        const rgb = sinkRgb[matchedSink];
-        data[o] = rgb[0];
-        data[o + 1] = rgb[1];
-        data[o + 2] = rgb[2];
-        data[o + 3] = baseAlpha;
+        sinkCounts[matchedSink]++
+        const rgb = sinkRgb[matchedSink]
+        data[o] = rgb[0]
+        data[o + 1] = rgb[1]
+        data[o + 2] = rgb[2]
+        data[o + 3] = baseAlpha
       } else {
         // Bounded for all maxIter: test whether settled near bounded attractor or converged step
-        const stepDeltaSq =
-          (x - prevX) * (x - prevX) + (y - prevY) * (y - prevY);
-        let nearAttractor = stepDeltaSq < sinkTolSq * 0.5;
+        const stepDeltaSq = (x - prevX) * (x - prevX) + (y - prevY) * (y - prevY)
+        let nearAttractor = stepDeltaSq < sinkTolSq * 0.5
         if (!nearAttractor && refPts.length > 0) {
           for (let r = 0; r < refPts.length; r++) {
-            const dx = x - refPts[r].x;
-            const dy = y - refPts[r].y;
+            const dx = x - refPts[r].x
+            const dy = y - refPts[r].y
             if (dx * dx + dy * dy <= refTolSq) {
-              nearAttractor = true;
-              break;
+              nearAttractor = true
+              break
             }
           }
         }
         // If no sinks exist and no ref points exist yet, bounded long-lived trajectory still belongs to bounded attractor
         if (nearAttractor || (sinks.length === 0 && refPts.length === 0)) {
-          boundedCount++;
-          data[o] = boundedRgb[0];
-          data[o + 1] = boundedRgb[1];
-          data[o + 2] = boundedRgb[2];
-          data[o + 3] = baseAlpha;
+          boundedCount++
+          data[o] = boundedRgb[0]
+          data[o + 1] = boundedRgb[1]
+          data[o + 2] = boundedRgb[2]
+          data[o + 3] = baseAlpha
         } else {
-          unresolvedCount++;
-          data[o] = unresolvedRgb[0];
-          data[o + 1] = unresolvedRgb[1];
-          data[o + 2] = unresolvedRgb[2];
-          data[o + 3] = Math.round(baseAlpha * 0.65);
+          unresolvedCount++
+          data[o] = unresolvedRgb[0]
+          data[o + 1] = unresolvedRgb[1]
+          data[o + 2] = unresolvedRgb[2]
+          data[o + 3] = Math.round(baseAlpha * 0.65)
         }
       }
     }
   }
 
-  const total = Math.max(1, w * h);
-  const legend: BasinLegendEntry[] = [];
+  const total = Math.max(1, w * h)
+  const legend: BasinLegendEntry[] = []
   for (let i = 0; i < sinks.length; i++) {
-    if (sinkCounts[i] === 0) continue;
+    if (sinkCounts[i] === 0) continue
     legend.push({
       key: sinks[i].id,
       label: `${sinks[i].label} (p=${sinks[i].period})`,
       color: BASIN_ATTRACTOR_PALETTE[i % BASIN_ATTRACTOR_PALETTE.length],
       fraction: sinkCounts[i] / total,
       kind: "attractor",
-    });
+    })
   }
   if (boundedCount > 0) {
     legend.push({
@@ -1507,7 +1451,7 @@ export function buildBasinTexture(
       color: BASIN_BOUNDED_COLOR,
       fraction: boundedCount / total,
       kind: "bounded",
-    });
+    })
   }
   if (escapedCount > 0) {
     legend.push({
@@ -1516,7 +1460,7 @@ export function buildBasinTexture(
       color: BASIN_ESCAPE_COLOR,
       fraction: escapedCount / total,
       kind: "escaped",
-    });
+    })
   }
   if (unresolvedCount > 0) {
     legend.push({
@@ -1525,7 +1469,7 @@ export function buildBasinTexture(
       color: BASIN_UNRESOLVED_COLOR,
       fraction: unresolvedCount / total,
       kind: "unresolved",
-    });
+    })
   }
 
   return {
@@ -1535,7 +1479,7 @@ export function buildBasinTexture(
     opacity: clampedOpacity,
     legend,
     bounds: { ...bounds },
-  };
+  }
 }
 
 /** Helper projecting discrete iterate points to screen coordinates for rendering. */
@@ -1543,7 +1487,7 @@ export function discretePointsToScreen(
   points: Array<{ x: number; y: number }>,
   transform: ViewTransform,
 ): Array<{ x: number; y: number }> {
-  return points.map((p) => worldToScreen(p.x, p.y, transform));
+  return points.map((p) => worldToScreen(p.x, p.y, transform))
 }
 
 export function buildDiscreteMapCsvReport(
@@ -1557,22 +1501,22 @@ export function buildDiscreteMapCsvReport(
     `# x_{n+1} = ${item.xExpr}`,
     `# y_{n+1} = ${item.yExpr}`,
     `# Periodic orbits detected: ${periodic.length}`,
-  ];
+  ]
   for (const po of periodic) {
     lines.push(
       `# ${po.label},p=${po.period},${po.subtype},|mu1|=${po.multipliers[0].abs.toFixed(6)},|mu2|=${po.multipliers[1].abs.toFixed(6)},x0=${po.points[0].x.toFixed(6)},y0=${po.points[0].y.toFixed(6)}`,
-    );
+    )
   }
-  lines.push("ic_label,n,x,y,lyapunov_1,lyapunov_2,d_ky,regime");
+  lines.push("ic_label,n,x,y,lyapunov_1,lyapunov_2,d_ky,regime")
   for (const ic of item.initialConditions) {
-    const res = orbits.get(`${item.id}:${ic.id}`);
-    const ly = lyapunovs.get(`${item.id}:${ic.id}`);
-    if (!res) continue;
+    const res = orbits.get(`${item.id}:${ic.id}`)
+    const ly = lyapunovs.get(`${item.id}:${ic.id}`)
+    if (!res) continue
     for (const pt of res.points) {
       lines.push(
         `${ic.label},${pt.n},${pt.x},${pt.y},${ly?.lambda1 ?? ""},${ly?.lambda2 ?? ""},${ly?.kaplanYorkeDim ?? ""},${ly?.regime ?? ""}`,
-      );
+      )
     }
   }
-  return lines.join("\n");
+  return lines.join("\n")
 }

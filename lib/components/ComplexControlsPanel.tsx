@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import ComplexNumbersPanel from "lib/components/ComplexNumbersPanel";
 import CanvasMathInput from "lib/components/math/CanvasMathInput";
 import InlineParameterSliders from "lib/components/math/InlineParameterSliders";
 import RampSelect from "lib/components/RampSelect";
@@ -57,10 +58,15 @@ import {
   type ComplexInspectionConfig,
   type ComplexIntegrationConfig,
   type ComplexModulusMode,
+  type ComplexNumberObject,
+  type ComplexNumbersGuideConfig,
+  type ComplexOperationConfig,
+  type ComplexOperationEvaluation,
   type ComplexPinPoint,
   type ComplexRenderConfig,
   type ComplexTransformedPattern,
   type ComplexWorkspaceMode,
+  type ResolvedComplexNumber,
 } from "lib/graphing/complexTypes";
 import {
   DEFAULT_BOUNDS_3D,
@@ -125,6 +131,27 @@ interface ComplexControlsPanelProps {
   onUpdateFractal?: (patch: Partial<ComplexFractalConfig>) => void;
   onSelectFractalPreset?: (presetId: string) => void;
   onResetFractalView?: () => void;
+  complexNumbers?: ComplexNumberObject[];
+  resolvedComplexNumbers?: ResolvedComplexNumber[];
+  resolvedComplexMap?: Map<string, ResolvedComplexNumber>;
+  selectedComplexNumberId?: string | null;
+  complexOpConfig?: ComplexOperationConfig;
+  complexOpEval?: ComplexOperationEvaluation | null;
+  complexNumbersGuides?: ComplexNumbersGuideConfig;
+  onSelectComplexNumber?: (id: string | null) => void;
+  onAddComplexNumber?: (initial?: Partial<ComplexNumberObject>) => void;
+  onUpdateComplexNumber?: (
+    id: string,
+    patch: Partial<ComplexNumberObject>,
+  ) => void;
+  onRemoveComplexNumber?: (id: string) => void;
+  onUnlinkComplexNumber?: (id: string) => void;
+  onUpdateComplexOpConfig?: (patch: Partial<ComplexOperationConfig>) => void;
+  onUpdateComplexNumbersGuides?: (
+    patch: Partial<ComplexNumbersGuideConfig>,
+  ) => void;
+  onSaveComplexOpIndependent?: () => void;
+  onSaveComplexOpLinked?: () => void;
 }
 
 function Section({
@@ -313,6 +340,22 @@ export default function ComplexControlsPanel({
   onUpdateFractal,
   onSelectFractalPreset,
   onResetFractalView,
+  complexNumbers,
+  resolvedComplexNumbers,
+  resolvedComplexMap,
+  selectedComplexNumberId,
+  complexOpConfig,
+  complexOpEval,
+  complexNumbersGuides,
+  onSelectComplexNumber,
+  onAddComplexNumber,
+  onUpdateComplexNumber,
+  onRemoveComplexNumber,
+  onUnlinkComplexNumber,
+  onUpdateComplexOpConfig,
+  onUpdateComplexNumbersGuides,
+  onSaveComplexOpIndependent,
+  onSaveComplexOpLinked,
 }: ComplexControlsPanelProps) {
   const [exprInputMode, setExprInputMode] = useState<"canvas" | "raw">(
     "canvas",
@@ -355,14 +398,24 @@ export default function ComplexControlsPanel({
   const isFractal =
     complexMode === "fractal" &&
     Boolean(fractalConfig && compiledFractal && onUpdateFractal);
+  const isNumbers =
+    complexMode === "numbers" &&
+    Boolean(
+      complexNumbers &&
+      resolvedComplexNumbers &&
+      resolvedComplexMap &&
+      complexOpConfig &&
+      complexOpEval &&
+      complexNumbersGuides,
+    );
 
   return (
     <div className="divide-y-0 text-text">
       {/* Top-level Complex Workspace Mode Toggle */}
       {onChangeComplexMode && (
         <div className="border-b border-text/12 dark:border-white/12 px-3.5 py-2.5 flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-text/70">
-            Complex Mode
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-text/70 whitespace-nowrap">
+            Mode
           </span>
           <PlotSegmented<ComplexWorkspaceMode>
             size="xs"
@@ -373,7 +426,7 @@ export default function ComplexControlsPanel({
             options={[
               {
                 value: "domain",
-                label: "Domain Coloring",
+                label: "Domain",
                 title: "Phase/modulus domain coloring of f(z)",
               },
               {
@@ -382,12 +435,54 @@ export default function ComplexControlsPanel({
                 title:
                   "Escape-time and root-finding fractals in the complex plane",
               },
+              {
+                value: "numbers",
+                label: "Numbers",
+                title: "Interactive complex numbers and geometric arithmetic",
+              },
             ]}
           />
         </div>
       )}
 
-      {isFractal && fractalConfig && compiledFractal && onUpdateFractal ? (
+      {isNumbers &&
+      complexNumbers &&
+      resolvedComplexNumbers &&
+      resolvedComplexMap &&
+      complexOpConfig &&
+      complexOpEval &&
+      complexNumbersGuides &&
+      onSelectComplexNumber &&
+      onAddComplexNumber &&
+      onUpdateComplexNumber &&
+      onRemoveComplexNumber &&
+      onUnlinkComplexNumber &&
+      onUpdateComplexOpConfig &&
+      onUpdateComplexNumbersGuides &&
+      onSaveComplexOpIndependent &&
+      onSaveComplexOpLinked ? (
+        <ComplexNumbersPanel
+          numbers={complexNumbers}
+          resolvedNumbers={resolvedComplexNumbers}
+          resolvedMap={resolvedComplexMap}
+          selectedId={selectedComplexNumberId ?? null}
+          opConfig={complexOpConfig}
+          opEval={complexOpEval}
+          guides={complexNumbersGuides}
+          angleUnit={angleUnit}
+          precision={prec}
+          onSelectNumber={onSelectComplexNumber}
+          onAddNumber={onAddComplexNumber}
+          onUpdateNumber={onUpdateComplexNumber}
+          onRemoveNumber={onRemoveComplexNumber}
+          onUnlinkNumber={onUnlinkComplexNumber}
+          onUpdateOpConfig={onUpdateComplexOpConfig}
+          onUpdateGuides={onUpdateComplexNumbersGuides}
+          onSaveResultAsIndependent={onSaveComplexOpIndependent}
+          onSaveResultAsLinked={onSaveComplexOpLinked}
+          onUpdatePrecision={(p) => onUpdateInspectionConfig({ precision: p })}
+        />
+      ) : isFractal && fractalConfig && compiledFractal && onUpdateFractal ? (
         <>
           {/* 1F. Collapsible Fractal Presets */}
           <Section
@@ -1168,205 +1263,208 @@ export default function ComplexControlsPanel({
       )}
 
       {/* 1b. 3D Complex Surface Relief Controls */}
-      {complexDim === "3d" && complex3dConfig && onUpdateComplex3d && (
-        <Section
-          title="3D Height & Surface"
-          defaultOpen={true}
-          summary={
-            isFractal && fractalConfig
-              ? fractalConfig.heightMode
-              : complex3dConfig.heightMode === "abs"
-                ? "|f(z)|"
-                : complex3dConfig.heightMode === "logAbs"
-                  ? "log|f|"
-                  : complex3dConfig.heightMode === "re"
-                    ? "Re(f)"
-                    : "Im(f)"
-          }
-        >
-          {isFractal && fractalConfig && onUpdateFractal ? (
+      {!isNumbers &&
+        complexDim === "3d" &&
+        complex3dConfig &&
+        onUpdateComplex3d && (
+          <Section
+            title="3D Height & Surface"
+            defaultOpen={true}
+            summary={
+              isFractal && fractalConfig
+                ? fractalConfig.heightMode
+                : complex3dConfig.heightMode === "abs"
+                  ? "|f(z)|"
+                  : complex3dConfig.heightMode === "logAbs"
+                    ? "log|f|"
+                    : complex3dConfig.heightMode === "re"
+                      ? "Re(f)"
+                      : "Im(f)"
+            }
+          >
+            {isFractal && fractalConfig && onUpdateFractal ? (
+              <div
+                role="group"
+                aria-label="Fractal 3D height mapping"
+                className="grid grid-cols-2 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden"
+              >
+                {(fractalConfig.method === "escapeTime"
+                  ? ([
+                      { id: "smoothEscape", label: "Smooth escape N" },
+                      { id: "logEscape", label: "log(1 + N)" },
+                    ] as Array<{ id: ComplexFractalHeightMode; label: string }>)
+                  : ([
+                      { id: "convergence", label: "Convergence speed" },
+                      { id: "basin", label: "Root basin height" },
+                    ] as Array<{ id: ComplexFractalHeightMode; label: string }>)
+                ).map((opt) => {
+                  const active = fractalConfig.heightMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onUpdateFractal({ heightMode: opt.id })}
+                      className={`px-1.5 py-1 text-[11px] font-mono whitespace-nowrap transition-colors ${
+                        active
+                          ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                          : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div
+                role="group"
+                aria-label="3D height mapping"
+                className="grid grid-cols-4 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden"
+              >
+                {(
+                  [
+                    { id: "logAbs", label: "log|f|" },
+                    { id: "abs", label: "|f(z)|" },
+                    { id: "re", label: "Re(f)" },
+                    { id: "im", label: "Im(f)" },
+                  ] as Array<{ id: ComplexHeightMode; label: string }>
+                ).map((opt) => {
+                  const active = complex3dConfig.heightMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onUpdateComplex3d({ heightMode: opt.id })}
+                      className={`px-1.5 py-1 text-[11px] font-mono whitespace-nowrap transition-colors ${
+                        active
+                          ? "bg-text text-primary dark:bg-white dark:text-stone-900"
+                          : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <SliderRow
+              label="Height scale"
+              value={complex3dConfig.heightScale}
+              defaultValue={DEFAULT_COMPLEX_3D_CONFIG.heightScale}
+              min={0.1}
+              max={2.5}
+              step={0.05}
+              format={(v) => `${v.toFixed(2)}×`}
+              onChange={(v) => onUpdateComplex3d({ heightScale: v })}
+            />
+            <SliderRow
+              label="Pole clamp ceiling"
+              value={complex3dConfig.clampMax}
+              defaultValue={DEFAULT_COMPLEX_3D_CONFIG.clampMax}
+              min={1.0}
+              max={8.0}
+              step={0.25}
+              format={(v) => `±${v.toFixed(2)}`}
+              onChange={(v) => onUpdateComplex3d({ clampMax: v })}
+            />
+            {(() => {
+              const resRange = getMeshResolutionRange3D(activeBounds3d);
+              const expValue = snapPowerOf2Exp3D(
+                complex3dConfig.resolution,
+                resRange.minExp,
+                resRange.maxExp,
+              );
+              const defaultExp = snapPowerOf2Exp3D(
+                resRange.recommended,
+                resRange.minExp,
+                resRange.maxExp,
+              );
+              return (
+                <SliderRow
+                  label="Mesh resolution"
+                  value={expValue}
+                  defaultValue={defaultExp}
+                  min={resRange.minExp}
+                  max={resRange.maxExp}
+                  step={1}
+                  format={(exp) => {
+                    const n = 1 << Math.round(exp);
+                    return `${n}×${n}`;
+                  }}
+                  onChange={(exp) =>
+                    onUpdateComplex3d({ resolution: 1 << Math.round(exp) })
+                  }
+                />
+              );
+            })()}
+            <SliderRow
+              label="Surface opacity"
+              value={complex3dConfig.opacity}
+              defaultValue={DEFAULT_COMPLEX_3D_CONFIG.opacity}
+              min={0.2}
+              max={1}
+              step={0.02}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(v) => onUpdateComplex3d({ opacity: v })}
+            />
+
             <div
               role="group"
-              aria-label="Fractal 3D height mapping"
+              aria-label="Complex 3D render style"
               className="grid grid-cols-2 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden"
-            >
-              {(fractalConfig.method === "escapeTime"
-                ? ([
-                    { id: "smoothEscape", label: "Smooth escape N" },
-                    { id: "logEscape", label: "log(1 + N)" },
-                  ] as Array<{ id: ComplexFractalHeightMode; label: string }>)
-                : ([
-                    { id: "convergence", label: "Convergence speed" },
-                    { id: "basin", label: "Root basin height" },
-                  ] as Array<{ id: ComplexFractalHeightMode; label: string }>)
-              ).map((opt) => {
-                const active = fractalConfig.heightMode === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => onUpdateFractal({ heightMode: opt.id })}
-                    className={`px-1.5 py-1 text-[11px] font-mono whitespace-nowrap transition-colors ${
-                      active
-                        ? "bg-text text-primary dark:bg-white dark:text-stone-900"
-                        : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div
-              role="group"
-              aria-label="3D height mapping"
-              className="grid grid-cols-4 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden"
             >
               {(
                 [
-                  { id: "logAbs", label: "log|f|" },
-                  { id: "abs", label: "|f(z)|" },
-                  { id: "re", label: "Re(f)" },
-                  { id: "im", label: "Im(f)" },
-                ] as Array<{ id: ComplexHeightMode; label: string }>
-              ).map((opt) => {
-                const active = complex3dConfig.heightMode === opt.id;
+                  { id: "colormap", label: "Shaded color" },
+                  { id: "wireframe", label: "Wireframe overlay" },
+                ] as Array<{ id: "colormap" | "wireframe"; label: string }>
+              ).map((st) => {
+                const active = complex3dConfig.renderStyle === st.id;
                 return (
                   <button
-                    key={opt.id}
+                    key={st.id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => onUpdateComplex3d({ heightMode: opt.id })}
-                    className={`px-1.5 py-1 text-[11px] font-mono whitespace-nowrap transition-colors ${
+                    onClick={() => onUpdateComplex3d({ renderStyle: st.id })}
+                    className={`px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
                       active
                         ? "bg-text text-primary dark:bg-white dark:text-stone-900"
                         : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
                     }`}
                   >
-                    {opt.label}
+                    {st.label}
                   </button>
                 );
               })}
             </div>
-          )}
 
-          <SliderRow
-            label="Height scale"
-            value={complex3dConfig.heightScale}
-            defaultValue={DEFAULT_COMPLEX_3D_CONFIG.heightScale}
-            min={0.1}
-            max={2.5}
-            step={0.05}
-            format={(v) => `${v.toFixed(2)}×`}
-            onChange={(v) => onUpdateComplex3d({ heightScale: v })}
-          />
-          <SliderRow
-            label="Pole clamp ceiling"
-            value={complex3dConfig.clampMax}
-            defaultValue={DEFAULT_COMPLEX_3D_CONFIG.clampMax}
-            min={1.0}
-            max={8.0}
-            step={0.25}
-            format={(v) => `±${v.toFixed(2)}`}
-            onChange={(v) => onUpdateComplex3d({ clampMax: v })}
-          />
-          {(() => {
-            const resRange = getMeshResolutionRange3D(activeBounds3d);
-            const expValue = snapPowerOf2Exp3D(
-              complex3dConfig.resolution,
-              resRange.minExp,
-              resRange.maxExp,
-            );
-            const defaultExp = snapPowerOf2Exp3D(
-              resRange.recommended,
-              resRange.minExp,
-              resRange.maxExp,
-            );
-            return (
-              <SliderRow
-                label="Mesh resolution"
-                value={expValue}
-                defaultValue={defaultExp}
-                min={resRange.minExp}
-                max={resRange.maxExp}
-                step={1}
-                format={(exp) => {
-                  const n = 1 << Math.round(exp);
-                  return `${n}×${n}`;
-                }}
-                onChange={(exp) =>
-                  onUpdateComplex3d({ resolution: 1 << Math.round(exp) })
-                }
-              />
-            );
-          })()}
-          <SliderRow
-            label="Surface opacity"
-            value={complex3dConfig.opacity}
-            defaultValue={DEFAULT_COMPLEX_3D_CONFIG.opacity}
-            min={0.2}
-            max={1}
-            step={0.02}
-            format={(v) => `${Math.round(v * 100)}%`}
-            onChange={(v) => onUpdateComplex3d({ opacity: v })}
-          />
-
-          <div
-            role="group"
-            aria-label="Complex 3D render style"
-            className="grid grid-cols-2 border border-text/20 dark:border-white/20 rounded-sm overflow-hidden"
-          >
-            {(
-              [
-                { id: "colormap", label: "Shaded color" },
-                { id: "wireframe", label: "Wireframe overlay" },
-              ] as Array<{ id: "colormap" | "wireframe"; label: string }>
-            ).map((st) => {
-              const active = complex3dConfig.renderStyle === st.id;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => onUpdateComplex3d({ renderStyle: st.id })}
-                  className={`px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                    active
-                      ? "bg-text text-primary dark:bg-white dark:text-stone-900"
-                      : "text-text/75 hover:bg-text/5 dark:hover:bg-white/10"
-                  }`}
-                >
-                  {st.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <ToggleRow
-            label="Surface height contours"
-            checked={complex3dConfig.surfaceContours}
-            onChange={(v) => onUpdateComplex3d({ surfaceContours: v })}
-          />
-          <ToggleRow
-            label="Projected XY contours"
-            checked={complex3dConfig.projectedContoursXY}
-            onChange={(v) => onUpdateComplex3d({ projectedContoursXY: v })}
-          />
-          {(complex3dConfig.surfaceContours ||
-            complex3dConfig.projectedContoursXY) && (
-            <SliderRow
-              label="Contour interval"
-              value={complex3dConfig.contourInterval}
-              defaultValue={DEFAULT_COMPLEX_3D_CONFIG.contourInterval}
-              min={0.15}
-              max={2.0}
-              step={0.05}
-              onChange={(v) => onUpdateComplex3d({ contourInterval: v })}
+            <ToggleRow
+              label="Surface height contours"
+              checked={complex3dConfig.surfaceContours}
+              onChange={(v) => onUpdateComplex3d({ surfaceContours: v })}
             />
-          )}
-        </Section>
-      )}
+            <ToggleRow
+              label="Projected XY contours"
+              checked={complex3dConfig.projectedContoursXY}
+              onChange={(v) => onUpdateComplex3d({ projectedContoursXY: v })}
+            />
+            {(complex3dConfig.surfaceContours ||
+              complex3dConfig.projectedContoursXY) && (
+              <SliderRow
+                label="Contour interval"
+                value={complex3dConfig.contourInterval}
+                defaultValue={DEFAULT_COMPLEX_3D_CONFIG.contourInterval}
+                min={0.15}
+                max={2.0}
+                step={0.05}
+                onChange={(v) => onUpdateComplex3d({ contourInterval: v })}
+              />
+            )}
+          </Section>
+        )}
 
       {complexDim === "3d" && onChangeDomainMode3d && onUpdateBounds3d && (
         <Section
@@ -1503,7 +1601,7 @@ export default function ComplexControlsPanel({
       )}
 
       {/* 2. Domain Coloring & Color Space (Domain Mode Only) */}
-      {!isFractal && (
+      {!isFractal && !isNumbers && (
         <>
           <Section
             title="Color Mapping"

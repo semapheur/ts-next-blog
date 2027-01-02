@@ -1,4 +1,11 @@
 import {
+  computeScaledAxisTicks,
+  isAnyAxisNonlinear3D,
+  mathBoundsToDisplayBounds3D,
+  mathToDisplay,
+  type AxisScaling3D,
+} from "./axisScaling";
+import {
   cAbs,
   cArg,
   cIsFinite,
@@ -2132,6 +2139,7 @@ export function buildAxesAndGrid3D(
   angleUnit: AngleUnit,
   theme: ThemePalette,
   eye?: Vec3,
+  axisScaling?: AxisScaling3D,
 ): {
   lines: Float32Array;
   gridLines: Float32Array;
@@ -2178,6 +2186,337 @@ export function buildAxesAndGrid3D(
   const axZ: RGBA = [0.22, 0.48, 0.96, 0.96];
   const tickCol = theme.labelText;
   const tickBg = theme.labelBg;
+
+  const nonlinear =
+    coordSystem === "cartesian" &&
+    axisScaling !== undefined &&
+    isAnyAxisNonlinear3D(axisScaling);
+
+  if (nonlinear && axisScaling) {
+    const db = mathBoundsToDisplayBounds3D(bounds, axisScaling);
+    const dSpanX = Math.max(0.5, db.xMax - db.xMin);
+    const dSpanY = Math.max(0.5, db.yMax - db.yMin);
+    const dSpanZ = Math.max(0.5, db.zMax - db.zMin);
+    const labelPad = Math.max(
+      0.18,
+      Math.min(0.45, Math.max(dSpanX, dSpanY) * 0.04),
+    );
+    const tickHalf = Math.max(
+      0.05,
+      Math.min(0.14, Math.max(dSpanX, dSpanY) * 0.015),
+    );
+    const walls = selectBackWalls3D(db, eye);
+    const xOpp = walls.xWall === db.xMin ? db.xMax : db.xMin;
+    const yOpp = walls.yWall === db.yMin ? db.yMax : db.yMin;
+    const zOpp = walls.zWall === db.zMin ? db.zMax : db.zMin;
+
+    const xTicks = computeScaledAxisTicks(
+      db.xMin,
+      db.xMax,
+      420,
+      axisScaling.x,
+      72,
+    );
+    const yTicks = computeScaledAxisTicks(
+      db.yMin,
+      db.yMax,
+      420,
+      axisScaling.y,
+      72,
+    );
+    const zTicks = computeScaledAxisTicks(
+      db.zMin,
+      db.zMax,
+      340,
+      axisScaling.z,
+      72,
+    );
+
+    const wallMajorCol = axisLayout === "cross" ? minorCol : gridCol;
+    const wallMinorCol: RGBA = [
+      minorCol[0],
+      minorCol[1],
+      minorCol[2],
+      minorCol[3] * 0.55,
+    ];
+
+    for (const tk of xTicks) {
+      const col = tk.major ? wallMajorCol : wallMinorCol;
+      const x = tk.displayValue;
+      gridLb.pushLine(
+        { x, y: db.yMin, z: walls.zWall },
+        { x, y: db.yMax, z: walls.zWall },
+        col,
+      );
+      gridLb.pushLine(
+        { x, y: walls.yWall, z: db.zMin },
+        { x, y: walls.yWall, z: db.zMax },
+        col,
+      );
+    }
+    for (const tk of yTicks) {
+      const col = tk.major ? wallMajorCol : wallMinorCol;
+      const y = tk.displayValue;
+      gridLb.pushLine(
+        { x: db.xMin, y, z: walls.zWall },
+        { x: db.xMax, y, z: walls.zWall },
+        col,
+      );
+      gridLb.pushLine(
+        { x: walls.xWall, y, z: db.zMin },
+        { x: walls.xWall, y, z: db.zMax },
+        col,
+      );
+    }
+    for (const tk of zTicks) {
+      const col = tk.major ? wallMajorCol : wallMinorCol;
+      const z = tk.displayValue;
+      gridLb.pushLine(
+        { x: db.xMin, y: walls.yWall, z },
+        { x: db.xMax, y: walls.yWall, z },
+        col,
+      );
+      gridLb.pushLine(
+        { x: walls.xWall, y: db.yMin, z },
+        { x: walls.xWall, y: db.yMax, z },
+        col,
+      );
+    }
+
+    frameLb.pushQuadOutline(
+      { x: db.xMin, y: db.yMin, z: walls.zWall },
+      { x: db.xMax, y: db.yMin, z: walls.zWall },
+      { x: db.xMax, y: db.yMax, z: walls.zWall },
+      { x: db.xMin, y: db.yMax, z: walls.zWall },
+      boxCol,
+    );
+    frameLb.pushQuadOutline(
+      { x: db.xMin, y: walls.yWall, z: db.zMin },
+      { x: db.xMax, y: walls.yWall, z: db.zMin },
+      { x: db.xMax, y: walls.yWall, z: db.zMax },
+      { x: db.xMin, y: walls.yWall, z: db.zMax },
+      boxCol,
+    );
+    frameLb.pushQuadOutline(
+      { x: walls.xWall, y: db.yMin, z: db.zMin },
+      { x: walls.xWall, y: db.yMax, z: db.zMin },
+      { x: walls.xWall, y: db.yMax, z: db.zMax },
+      { x: walls.xWall, y: db.yMin, z: db.zMax },
+      boxCol,
+    );
+
+    if (axisLayout === "border") {
+      const b000 = { x: db.xMin, y: db.yMin, z: db.zMin };
+      const b100 = { x: db.xMax, y: db.yMin, z: db.zMin };
+      const b110 = { x: db.xMax, y: db.yMax, z: db.zMin };
+      const b010 = { x: db.xMin, y: db.yMax, z: db.zMin };
+      const b001 = { x: db.xMin, y: db.yMin, z: db.zMax };
+      const b101 = { x: db.xMax, y: db.yMin, z: db.zMax };
+      const b111 = { x: db.xMax, y: db.yMax, z: db.zMax };
+      const b011 = { x: db.xMin, y: db.yMax, z: db.zMax };
+      frameLb.pushQuadOutline(b000, b100, b110, b010, boxCol);
+      frameLb.pushQuadOutline(b001, b101, b111, b011, boxCol);
+      frameLb.pushLine(b000, b001, boxCol);
+      frameLb.pushLine(b100, b101, boxCol);
+      frameLb.pushLine(b110, b111, boxCol);
+      frameLb.pushLine(b010, b011, boxCol);
+
+      axisLb.pushLine(
+        { x: db.xMin, y: yOpp, z: walls.zWall },
+        { x: db.xMax, y: yOpp, z: walls.zWall },
+        axX,
+      );
+      axisLb.pushLine(
+        { x: xOpp, y: db.yMin, z: walls.zWall },
+        { x: xOpp, y: db.yMax, z: walls.zWall },
+        axY,
+      );
+      axisLb.pushLine(
+        { x: walls.xWall, y: yOpp, z: db.zMin },
+        { x: walls.xWall, y: yOpp, z: db.zMax },
+        axZ,
+      );
+
+      const yPadDir = yOpp === db.yMax ? 1 : -1;
+      const xPadDir = xOpp === db.xMax ? 1 : -1;
+      for (const tk of xTicks) {
+        if (!tk.major) continue;
+        labels.push({
+          text: tk.label,
+          world: {
+            x: tk.displayValue,
+            y: yOpp + yPadDir * labelPad,
+            z: walls.zWall,
+          },
+          color: tickCol,
+          bg: tickBg,
+          fontSizePx: 10,
+        });
+      }
+      for (const tk of yTicks) {
+        if (!tk.major) continue;
+        labels.push({
+          text: tk.label,
+          world: {
+            x: xOpp + xPadDir * labelPad,
+            y: tk.displayValue,
+            z: walls.zWall,
+          },
+          color: tickCol,
+          bg: tickBg,
+          fontSizePx: 10,
+        });
+      }
+      for (const tk of zTicks) {
+        if (!tk.major) continue;
+        labels.push({
+          text: tk.label,
+          world: {
+            x: walls.xWall - xPadDir * labelPad * 0.8,
+            y: yOpp + yPadDir * labelPad * 0.5,
+            z: tk.displayValue,
+          },
+          color: tickCol,
+          bg: tickBg,
+          fontSizePx: 10,
+        });
+      }
+
+      labels.push({
+        text: "x",
+        world: { x: db.xMax + labelPad, y: yOpp, z: walls.zWall },
+        color: axX,
+        bg: tickBg,
+        fontSizePx: 12,
+      });
+      labels.push({
+        text: "y",
+        world: { x: xOpp, y: db.yMax + labelPad, z: walls.zWall },
+        color: axY,
+        bg: tickBg,
+        fontSizePx: 12,
+      });
+      labels.push({
+        text: "z",
+        world: {
+          x: walls.xWall,
+          y: yOpp,
+          z: zOpp + (zOpp === db.zMax ? labelPad : -labelPad),
+        },
+        color: axZ,
+        bg: tickBg,
+        fontSizePx: 12,
+      });
+    } else {
+      const dzx = mathToDisplay(0, axisScaling.x);
+      const dzy = mathToDisplay(0, axisScaling.y);
+      const dzz = mathToDisplay(0, axisScaling.z);
+      const xRef = Number.isFinite(dzx)
+        ? Math.max(db.xMin, Math.min(db.xMax, dzx))
+        : walls.xWall;
+      const yRef = Number.isFinite(dzy)
+        ? Math.max(db.yMin, Math.min(db.yMax, dzy))
+        : walls.yWall;
+      const zRef = Number.isFinite(dzz)
+        ? Math.max(db.zMin, Math.min(db.zMax, dzz))
+        : walls.zWall;
+
+      axisLb.pushLine(
+        { x: db.xMin, y: yRef, z: zRef },
+        { x: db.xMax, y: yRef, z: zRef },
+        axX,
+      );
+      axisLb.pushLine(
+        { x: xRef, y: db.yMin, z: zRef },
+        { x: xRef, y: db.yMax, z: zRef },
+        axY,
+      );
+      axisLb.pushLine(
+        { x: xRef, y: yRef, z: db.zMin },
+        { x: xRef, y: yRef, z: db.zMax },
+        axZ,
+      );
+
+      for (const tk of xTicks) {
+        if (!tk.major || Math.abs(tk.mathValue) < 1e-12) continue;
+        axisLb.pushLine(
+          { x: tk.displayValue, y: yRef - tickHalf, z: zRef },
+          { x: tk.displayValue, y: yRef + tickHalf, z: zRef },
+          axX,
+        );
+        labels.push({
+          text: tk.label,
+          world: { x: tk.displayValue, y: yRef, z: zRef },
+          color: tickCol,
+          bg: tickBg,
+          fontSizePx: 10,
+        });
+      }
+      for (const tk of yTicks) {
+        if (!tk.major || Math.abs(tk.mathValue) < 1e-12) continue;
+        axisLb.pushLine(
+          { x: xRef - tickHalf, y: tk.displayValue, z: zRef },
+          { x: xRef + tickHalf, y: tk.displayValue, z: zRef },
+          axY,
+        );
+        labels.push({
+          text: tk.label,
+          world: { x: xRef, y: tk.displayValue, z: zRef },
+          color: tickCol,
+          bg: tickBg,
+          fontSizePx: 10,
+        });
+      }
+      for (const tk of zTicks) {
+        if (!tk.major || Math.abs(tk.mathValue) < 1e-12) continue;
+        axisLb.pushLine(
+          { x: xRef - tickHalf, y: yRef, z: tk.displayValue },
+          { x: xRef + tickHalf, y: yRef, z: tk.displayValue },
+          axZ,
+        );
+        labels.push({
+          text: tk.label,
+          world: { x: xRef + labelPad * 0.65, y: yRef, z: tk.displayValue },
+          color: tickCol,
+          bg: tickBg,
+          fontSizePx: 10,
+        });
+      }
+
+      labels.push({
+        text: "x",
+        world: { x: db.xMax + labelPad, y: yRef, z: zRef },
+        color: axX,
+        bg: tickBg,
+        fontSizePx: 12,
+      });
+      labels.push({
+        text: "y",
+        world: { x: xRef, y: db.yMax + labelPad, z: zRef },
+        color: axY,
+        bg: tickBg,
+        fontSizePx: 12,
+      });
+      labels.push({
+        text: "z",
+        world: { x: xRef, y: yRef, z: db.zMax + labelPad },
+        color: axZ,
+        bg: tickBg,
+        fontSizePx: 12,
+      });
+    }
+
+    const gridLines = gridLb.toArray();
+    const frameLines = frameLb.toArray();
+    const axisLines = axisLb.toArray();
+    const lines = new Float32Array(
+      gridLines.length + frameLines.length + axisLines.length,
+    );
+    lines.set(gridLines, 0);
+    lines.set(frameLines, gridLines.length);
+    lines.set(axisLines, gridLines.length + frameLines.length);
+    return { lines, gridLines, frameLines, axisLines, labels };
+  }
 
   const spanX = Math.max(0.5, bounds.xMax - bounds.xMin);
   const spanY = Math.max(0.5, bounds.yMax - bounds.yMin);

@@ -42,14 +42,16 @@ export interface ColormapLegendEntry {
 export type RGBA = [number, number, number, number];
 
 export interface ViewTransform {
-  /** Pixels per world unit along X (positive). */
+  /** Pixels per display-space unit along X (positive). */
   scaleX: number;
-  /** Pixels per world unit along Y (positive). */
+  /** Pixels per display-space unit along Y (positive). */
   scaleY: number;
-  /** Screen X pixel coordinate of world origin (0, 0). */
+  /** Screen X pixel coordinate of display-space origin (0, 0). */
   offsetX: number;
-  /** Screen Y pixel coordinate of world origin (0, 0). */
+  /** Screen Y pixel coordinate of display-space origin (0, 0). */
   offsetY: number;
+  /** Optional independent nonlinear axis scaling (defaults to linear when omitted). */
+  axisScaling?: import("./axisScaling").AxisScaling2D;
 }
 
 export interface WorldBounds {

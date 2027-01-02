@@ -280,9 +280,7 @@ interface PlotExpressionsSectionProps {
   onRemoveHigherOrderOdeIC?: (itemId: string, icId: string) => void;
   integrationResults?: Map<string, BivariateIntegrationResult>;
   selectedIntegrationHandle?: BivariateIntegrationHandle | null;
-  onSelectIntegrationHandle?: (
-    handle: BivariateIntegrationHandle | null,
-  ) => void;
+  onSelectIntegrationHandle?: (handle: BivariateIntegrationHandle | null) => void;
   getDefaultIntegrationBounds?: () => BivariateIntegrationBounds;
   vectorSystem?: ResolvedVectorSystem;
   nonlinearResults?: Map<string, NonlinearSystemResult>;
@@ -870,18 +868,14 @@ function RealFunctionCalculusControls({
                         inline
                         value={intItem.a}
                         step={0.1}
-                        onChange={(a) =>
-                          calc.onUpdateIntegral(intItem.id, { a })
-                        }
+                        onChange={(a) => calc.onUpdateIntegral(intItem.id, { a })}
                       />
                       <PlotNumField
                         label="b ="
                         inline
                         value={intItem.b}
                         step={0.1}
-                        onChange={(b) =>
-                          calc.onUpdateIntegral(intItem.id, { b })
-                        }
+                        onChange={(b) => calc.onUpdateIntegral(intItem.id, { b })}
                       />
                     </div>
                     {res?.valid ? (
@@ -1045,10 +1039,7 @@ function RealFunctionCalculusControls({
                     ) : (
                       <ul className="space-y-0.5 pl-4 font-mono text-[10.5px] tabular-nums text-text/80 max-h-36 overflow-y-auto">
                         {extPts.map((pt, idx) => (
-                          <li
-                            key={`${extItem.id}-${idx}`}
-                            className="leading-snug"
-                          >
+                          <li key={`${extItem.id}-${idx}`} className="leading-snug">
                             <span
                               className={
                                 pt.kind === "max"
@@ -1142,10 +1133,7 @@ function RealFunctionCalculusControls({
                     ) : (
                       <ul className="space-y-0.5 pl-4 font-mono text-[10.5px] tabular-nums text-text/80 max-h-36 overflow-y-auto">
                         {infPts.map((pt, idx) => (
-                          <li
-                            key={`${infItem.id}-${idx}`}
-                            className="leading-snug"
-                          >
+                          <li key={`${infItem.id}-${idx}`} className="leading-snug">
                             <span className="text-violet-600 dark:text-violet-400">
                               ✕ inflect
                             </span>{" "}
@@ -1350,9 +1338,8 @@ function SingleCurveRow({
   const isPolar = item.kind === "polar";
   const isOde = !isPolar && Boolean(item.ode?.enabled);
   const effectiveCompiled = isOde ? scalarCompiled : compiled;
-  const odeConfig: RealFunctionOdeConfig | null = !isPolar
-    ? resolveRealFunctionOde(item.ode)
-    : null;
+  const odeConfig: RealFunctionOdeConfig | null =
+    !isPolar ? resolveRealFunctionOde(item.ode) : null;
   const argLabel = isPolar ? "θ" : "x";
   const rowParams = actions.params
     ? extractParametersFromExpression(
@@ -1360,8 +1347,7 @@ function SingleCurveRow({
         isPolar ? "polar2d" : isOde ? "scalar2d" : "real2d",
       )
     : [];
-  const showTex =
-    actions.inputMode === "raw" && Boolean(effectiveCompiled?.tex);
+  const showTex = actions.inputMode === "raw" && Boolean(effectiveCompiled?.tex);
   const showQuickActions = !isOde && Boolean(onAddTangent || onAddIntegral);
 
   let calcBadgeCount = 0;
@@ -1497,12 +1483,9 @@ function SingleCurveRow({
         indented={true}
       />
 
-      {!effectiveCompiled?.error &&
-        isOde &&
-        effectiveCompiled?.tex &&
-        !actions.open && (
-          <TexPreview math={`\\frac{dy}{dx} = ${effectiveCompiled.tex}`} />
-        )}
+      {!effectiveCompiled?.error && isOde && effectiveCompiled?.tex && !actions.open && (
+        <TexPreview math={`\\frac{dy}{dx} = ${effectiveCompiled.tex}`} />
+      )}
 
       {!effectiveCompiled?.error && (showTex || showQuickActions) && (
         <div className="flex items-center justify-between gap-2 pl-6 text-xs text-text/80">
@@ -1597,113 +1580,107 @@ function SingleCurveRow({
         </div>
       )}
 
-      {!isPolar &&
-        item.kind === "function" &&
-        isOde &&
-        odeConfig &&
-        actions.open && (
-          <div className="flex flex-col gap-2 pl-6">
-            <div className="flex flex-col gap-1.5 pt-1 border-t border-text/10 dark:border-white/10">
-              <div className="flex items-center justify-between gap-2">
-                <CheckboxControl
-                  label="Slope field"
-                  checked={odeConfig.showSlopeField}
-                  onChange={(showSlopeField) => updateOde({ showSlopeField })}
-                />
-                {odeConfig.showSlopeField && (
-                  <PlotColorSwatch
-                    color={odeConfig.slopeColor}
-                    label={`Slope field color for ${item.name}`}
-                    onChange={(slopeColor) => updateOde({ slopeColor })}
-                  />
-                )}
-              </div>
-              {odeConfig.showSlopeField && (
-                <div className="flex flex-col gap-1.5 pl-5">
-                  <SliderControl
-                    label="Density"
-                    valueText={`${Math.round(odeConfig.slopeDensity)}`}
-                    min={8}
-                    max={34}
-                    step={1}
-                    value={odeConfig.slopeDensity}
-                    defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeDensity}
-                    onChange={(slopeDensity) => updateOde({ slopeDensity })}
-                  />
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <SliderControl
-                      label="Length"
-                      valueText={`${Math.round(odeConfig.slopeLength * 100)}%`}
-                      min={0.3}
-                      max={1}
-                      step={0.05}
-                      value={odeConfig.slopeLength}
-                      defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeLength}
-                      onChange={(slopeLength) => updateOde({ slopeLength })}
-                    />
-                    <SliderControl
-                      label="Width"
-                      valueText={`${odeConfig.slopeLineWidth.toFixed(1)}px`}
-                      min={0.6}
-                      max={3}
-                      step={0.1}
-                      value={odeConfig.slopeLineWidth}
-                      defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeLineWidth}
-                      onChange={(slopeLineWidth) =>
-                        updateOde({ slopeLineWidth })
-                      }
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-col gap-1.5">
+      {!isPolar && item.kind === "function" && isOde && odeConfig && actions.open && (
+        <div className="flex flex-col gap-2 pl-6">
+          <div className="flex flex-col gap-1.5 pt-1 border-t border-text/10 dark:border-white/10">
+            <div className="flex items-center justify-between gap-2">
               <CheckboxControl
-                label="Solution curves"
-                checked={odeConfig.showSolutions}
-                onChange={(showSolutions) => updateOde({ showSolutions })}
+                label="Slope field"
+                checked={odeConfig.showSlopeField}
+                onChange={(showSlopeField) => updateOde({ showSlopeField })}
               />
-              {odeConfig.showSolutions && (
-                <div className="pl-5">
-                  <SliderControl
-                    label="Curve width"
-                    valueText={`${odeConfig.solutionLineWidth.toFixed(1)}px`}
-                    min={1}
-                    max={4.5}
-                    step={0.1}
-                    value={odeConfig.solutionLineWidth}
-                    defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.solutionLineWidth}
-                    onChange={(solutionLineWidth) =>
-                      updateOde({ solutionLineWidth })
-                    }
-                  />
-                </div>
+              {odeConfig.showSlopeField && (
+                <PlotColorSwatch
+                  color={odeConfig.slopeColor}
+                  label={`Slope field color for ${item.name}`}
+                  onChange={(slopeColor) => updateOde({ slopeColor })}
+                />
               )}
             </div>
-
-            <OdeInitialConditionsSection
-              itemId={item.id}
-              initialConditions={odeConfig.initialConditions}
-              defaultDirection={odeConfig.solver.direction}
-              coordLabels={["x₀", "y₀"]}
-              results={odeResults}
-              selectedIC={selectedOdeIC}
-              onSelectIC={onSelectOdeIC}
-              onAddIC={onAddOdeIC}
-              onUpdateIC={onUpdateOdeIC}
-              onRemoveIC={onRemoveOdeIC}
-            />
-
-            <OdeSolverSection
-              solver={odeConfig.solver}
-              isScalar={true}
-              onChange={(patch) =>
-                updateOde({ solver: { ...odeConfig.solver, ...patch } })
-              }
-            />
+            {odeConfig.showSlopeField && (
+              <div className="flex flex-col gap-1.5 pl-5">
+                <SliderControl
+                  label="Density"
+                  valueText={`${Math.round(odeConfig.slopeDensity)}`}
+                  min={8}
+                  max={34}
+                  step={1}
+                  value={odeConfig.slopeDensity}
+                  defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeDensity}
+                  onChange={(slopeDensity) => updateOde({ slopeDensity })}
+                />
+                <div className="grid grid-cols-2 gap-1.5">
+                  <SliderControl
+                    label="Length"
+                    valueText={`${Math.round(odeConfig.slopeLength * 100)}%`}
+                    min={0.3}
+                    max={1}
+                    step={0.05}
+                    value={odeConfig.slopeLength}
+                    defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeLength}
+                    onChange={(slopeLength) => updateOde({ slopeLength })}
+                  />
+                  <SliderControl
+                    label="Width"
+                    valueText={`${odeConfig.slopeLineWidth.toFixed(1)}px`}
+                    min={0.6}
+                    max={3}
+                    step={0.1}
+                    value={odeConfig.slopeLineWidth}
+                    defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.slopeLineWidth}
+                    onChange={(slopeLineWidth) => updateOde({ slopeLineWidth })}
+                  />
+                </div>
+              </div>
+            )}
           </div>
-        )}
+
+          <div className="flex flex-col gap-1.5">
+            <CheckboxControl
+              label="Solution curves"
+              checked={odeConfig.showSolutions}
+              onChange={(showSolutions) => updateOde({ showSolutions })}
+            />
+            {odeConfig.showSolutions && (
+              <div className="pl-5">
+                <SliderControl
+                  label="Curve width"
+                  valueText={`${odeConfig.solutionLineWidth.toFixed(1)}px`}
+                  min={1}
+                  max={4.5}
+                  step={0.1}
+                  value={odeConfig.solutionLineWidth}
+                  defaultValue={DEFAULT_SCALAR_ODE_SETTINGS.solutionLineWidth}
+                  onChange={(solutionLineWidth) =>
+                    updateOde({ solutionLineWidth })
+                  }
+                />
+              </div>
+            )}
+          </div>
+
+          <OdeInitialConditionsSection
+            itemId={item.id}
+            initialConditions={odeConfig.initialConditions}
+            defaultDirection={odeConfig.solver.direction}
+            coordLabels={["x₀", "y₀"]}
+            results={odeResults}
+            selectedIC={selectedOdeIC}
+            onSelectIC={onSelectOdeIC}
+            onAddIC={onAddOdeIC}
+            onUpdateIC={onUpdateOdeIC}
+            onRemoveIC={onRemoveOdeIC}
+          />
+
+          <OdeSolverSection
+            solver={odeConfig.solver}
+            isScalar={true}
+            onChange={(patch) =>
+              updateOde({ solver: { ...odeConfig.solver, ...patch } })
+            }
+          />
+        </div>
+      )}
 
       {!isPolar &&
         !isOde &&
@@ -1786,7 +1763,10 @@ function ParametricRow({
             value={item.yExpr}
             onChange={(yExpr) => actions.onUpdate({ yExpr })}
           />
-          <RowParameterSliders paramNames={rowParams} params={actions.params} />
+          <RowParameterSliders
+            paramNames={rowParams}
+            params={actions.params}
+          />
           <div className="flex gap-2">
             <PlotNumField
               label="t min"
@@ -2099,9 +2079,7 @@ function BivariateFunctionRow({
   onHoverCriticalPoint?: (cp: HoveredCriticalPoint | null) => void;
   integrationResult?: BivariateIntegrationResult;
   selectedIntegrationHandle?: BivariateIntegrationHandle | null;
-  onSelectIntegrationHandle?: (
-    handle: BivariateIntegrationHandle | null,
-  ) => void;
+  onSelectIntegrationHandle?: (handle: BivariateIntegrationHandle | null) => void;
   defaultIntegrationBounds?: BivariateIntegrationBounds;
 }) {
   const showContours = item.showContours !== false;
@@ -2164,7 +2142,10 @@ function BivariateFunctionRow({
             onChange={(expression) => actions.onUpdate({ expression })}
             hasError={Boolean(compiled?.error)}
           />
-          <RowParameterSliders paramNames={rowParams} params={actions.params} />
+          <RowParameterSliders
+            paramNames={rowParams}
+            params={actions.params}
+          />
 
           {/* Visualization layers */}
           <div className="flex flex-col gap-1.5 pt-1 border-t border-text/10 dark:border-white/10">
@@ -2667,8 +2648,8 @@ function VectorFieldInspectionSection({
 
       {inspectionPoints.length === 0 ? (
         <p className="text-[10.5px] text-text/55 leading-snug">
-          Use Inspect mode on the canvas or + Add point to evaluate F, ‖F‖, ∇·F,
-          and (∇×F)z.
+          Use Inspect mode on the canvas or + Add point to evaluate F, ‖F‖,
+          ∇·F, and (∇×F)z.
         </p>
       ) : (
         <div className="flex flex-col gap-1.5">
@@ -2676,7 +2657,9 @@ function VectorFieldInspectionSection({
             const isSel =
               selectedInspectionPoint?.functionId === itemId &&
               selectedInspectionPoint?.pointId === pt.id;
-            const res = vectorFieldInspectionResults?.get(`${itemId}:${pt.id}`);
+            const res = vectorFieldInspectionResults?.get(
+              `${itemId}:${pt.id}`,
+            );
             const divHint =
               res?.divergence === null || res?.divergence === undefined
                 ? null
@@ -2788,8 +2771,7 @@ function VectorFieldInspectionSection({
                         <div className="flex justify-between gap-2">
                           <span className="text-text/55">F = (P, Q)</span>
                           <span className="text-text/95">
-                            ({formatDiffNum(res.p, 3)},{" "}
-                            {formatDiffNum(res.q, 3)})
+                            ({formatDiffNum(res.p, 3)}, {formatDiffNum(res.q, 3)})
                           </span>
                         </div>
                         <div className="flex justify-between gap-2">
@@ -3104,7 +3086,10 @@ function VectorFieldRow({
             />
           </div>
 
-          <RowParameterSliders paramNames={rowParams} params={actions.params} />
+          <RowParameterSliders
+            paramNames={rowParams}
+            params={actions.params}
+          />
 
           {dynSysActive ? (
             <div className="flex flex-col gap-1.5 pt-1 border-t border-text/10 dark:border-white/10">
@@ -3122,9 +3107,7 @@ function VectorFieldRow({
                     mode={vfMode}
                     density={item.density}
                     scale={item.scale}
-                    normalize={
-                      item.normalize ?? DEFAULT_QUIVER_SETTINGS.normalize
-                    }
+                    normalize={item.normalize ?? DEFAULT_QUIVER_SETTINGS.normalize}
                     headSize={item.headSize ?? DEFAULT_QUIVER_SETTINGS.headSize}
                     colorByMagnitude={item.colorByMagnitude}
                     rampId={rampId}
@@ -3185,8 +3168,7 @@ function VectorFieldRow({
                 DEFAULT_STREAMLINE_SETTINGS.streamMaxLength
               }
               streamStepSize={
-                item.streamStepSize ??
-                DEFAULT_STREAMLINE_SETTINGS.streamStepSize
+                item.streamStepSize ?? DEFAULT_STREAMLINE_SETTINGS.streamStepSize
               }
               streamDirection={
                 item.streamDirection ??
@@ -3481,7 +3463,9 @@ function HigherOrderOdeRow({
         indented={true}
       />
 
-      {!parsed?.error && parsed?.tex && <TexPreview math={parsed.tex} />}
+      {!parsed?.error && parsed?.tex && (
+        <TexPreview math={parsed.tex} />
+      )}
 
       {actions.open && (
         <HigherOrderOdeControlsBody
@@ -3585,14 +3569,11 @@ function DiscreteMapRow({
       actions={actions}
       error={compiled?.error}
     >
-      {!compiled?.error &&
-        !actions.open &&
-        compiled?.pTex &&
-        compiled?.qTex && (
-          <TexPreview
-            math={`x_{n+1} = ${compiled.pTex},\\; y_{n+1} = ${compiled.qTex}`}
-          />
-        )}
+      {!compiled?.error && !actions.open && compiled?.pTex && compiled?.qTex && (
+        <TexPreview
+          math={`x_{n+1} = ${compiled.pTex},\\; y_{n+1} = ${compiled.qTex}`}
+        />
+      )}
 
       {!actions.open && (
         <RowParameterSliders
@@ -3625,7 +3606,10 @@ function DiscreteMapRow({
             hasError={Boolean(compiled?.error)}
           />
 
-          <RowParameterSliders paramNames={rowParams} params={actions.params} />
+          <RowParameterSliders
+            paramNames={rowParams}
+            params={actions.params}
+          />
 
           {onApplyPreset && (
             <div className="flex flex-col border-t border-text/10 dark:border-white/10 pt-1.5">
@@ -3939,10 +3923,7 @@ function DiscreteMapRow({
                     actions.onUpdate({
                       periodic: {
                         ...periodicCfg,
-                        maxPeriod: Math.max(
-                          1,
-                          Math.min(6, Math.round(maxPeriod)),
-                        ),
+                        maxPeriod: Math.max(1, Math.min(6, Math.round(maxPeriod))),
                       },
                     })
                   }
@@ -4025,38 +4006,34 @@ function DiscreteMapRow({
                       }
                     />
                   </div>
-                  {basinStatus &&
-                    (basinStatus.running ||
-                      basinStatus.error ||
-                      basinStatus.backend) && (
-                      <div className="flex flex-col gap-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-mono text-[10px] tabular-nums text-text/55">
-                            {basinStatus.running
-                              ? basinStatus.label ||
-                                `${Math.round(basinStatus.fraction * 100)}%`
-                              : basinStatus.backend
-                                ? `Compute: ${basinStatus.backend === "gpu" ? "WebGPU" : "Worker"}`
-                                : ""}
-                          </span>
-                        </div>
-                        {basinStatus.running && (
-                          <div className="h-1 w-full overflow-hidden rounded-sm bg-text/10 dark:bg-white/10">
-                            <div
-                              className="h-full bg-secondary transition-all duration-150"
-                              style={{
-                                width: `${Math.max(5, Math.min(100, Math.round(basinStatus.fraction * 100)))}%`,
-                              }}
-                            />
-                          </div>
-                        )}
-                        {basinStatus.error && (
-                          <p className="text-[10px] text-rose-600 dark:text-rose-400 leading-snug">
-                            {basinStatus.error}
-                          </p>
-                        )}
+                  {basinStatus && (basinStatus.running || basinStatus.error || basinStatus.backend) && (
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono text-[10px] tabular-nums text-text/55">
+                          {basinStatus.running
+                            ? basinStatus.label || `${Math.round(basinStatus.fraction * 100)}%`
+                            : basinStatus.backend
+                              ? `Compute: ${basinStatus.backend === "gpu" ? "WebGPU" : "Worker"}`
+                              : ""}
+                        </span>
                       </div>
-                    )}
+                      {basinStatus.running && (
+                        <div className="h-1 w-full overflow-hidden rounded-sm bg-text/10 dark:bg-white/10">
+                          <div
+                            className="h-full bg-secondary transition-all duration-150"
+                            style={{
+                              width: `${Math.max(5, Math.min(100, Math.round(basinStatus.fraction * 100)))}%`,
+                            }}
+                          />
+                        </div>
+                      )}
+                      {basinStatus.error && (
+                        <p className="text-[10px] text-rose-600 dark:text-rose-400 leading-snug">
+                          {basinStatus.error}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   <DiscreteMapBasinLegend
                     entries={basinLegend ?? []}
                     isObscured={isHeatmapObscured}
@@ -4091,6 +4068,7 @@ function DiscreteMapRow({
     </ExpressionRowShell>
   );
 }
+
 
 function HeatmapRow({
   item,
@@ -4159,7 +4137,10 @@ function HeatmapRow({
             onChange={(expression) => actions.onUpdate({ expression })}
             hasError={Boolean(compiled?.error)}
           />
-          <RowParameterSliders paramNames={rowParams} params={actions.params} />
+          <RowParameterSliders
+            paramNames={rowParams}
+            params={actions.params}
+          />
           <RampSelect
             label="Colormap"
             value={heatmapRampId}
@@ -4253,12 +4234,9 @@ export default function PlotExpressionsSection({
 }: PlotExpressionsSectionProps) {
   const [inputMode, setInputMode] = useState<ExprInputMode>("canvas");
   const angleStep = angleUnit === "deg" ? 15 : 0.25;
-  const vectorItems = items.filter(
-    (it): it is Vector2DItem => it.kind === "vector",
-  );
+  const vectorItems = items.filter((it): it is Vector2DItem => it.kind === "vector");
   const effectiveVectorSystem =
-    vectorSystem ??
-    (vectorItems.length > 0 ? resolveVectorSystem(vectorItems) : undefined);
+    vectorSystem ?? (vectorItems.length > 0 ? resolveVectorSystem(vectorItems) : undefined);
 
   const addOptions: Array<{ kind: Plot2dAddKind; label: string }> = [
     coordMode === "polar"
@@ -4502,8 +4480,7 @@ export default function PlotExpressionsSection({
           case "discreteMap": {
             const hmKey = item.basins?.enabled
               ? `${item.id}:basins`
-              : item.attractor?.enabled &&
-                  item.attractor?.renderMode === "density"
+              : item.attractor?.enabled && item.attractor?.renderMode === "density"
                 ? `${item.id}:density`
                 : null;
             return (
@@ -4545,8 +4522,7 @@ export default function PlotExpressionsSection({
           case "vector": {
             const expanded = expandedIds.has(item.id);
             const mag = vectorMagnitude(item.vx, item.vy);
-            const sys =
-              effectiveVectorSystem ?? resolveVectorSystem(vectorItems);
+            const sys = effectiveVectorSystem ?? resolveVectorSystem(vectorItems);
             return (
               <div
                 key={item.id}
@@ -4575,9 +4551,7 @@ export default function PlotExpressionsSection({
                         {item.name}
                       </span>
                       <span className="truncate font-mono text-[10.5px] tabular-nums text-text/55">
-                        ({Number(item.vx.toFixed(2))},{" "}
-                        {Number(item.vy.toFixed(2))}) · |{item.name}|=
-                        {Number(mag.toFixed(2))}
+                        ({Number(item.vx.toFixed(2))}, {Number(item.vy.toFixed(2))}) · |{item.name}|={Number(mag.toFixed(2))}
                       </span>
                     </button>
                   </div>
@@ -4620,9 +4594,7 @@ export default function PlotExpressionsSection({
             const sysRes = nonlinearResults?.get(item.id);
             const activeCount = item.equations.filter((e) => e.enabled).length;
             const exactCount = sysRes
-              ? sysRes.solutions.filter(
-                  (s) => s.classification !== "near-minimum",
-                ).length
+              ? sysRes.solutions.filter((s) => s.classification !== "near-minimum").length
               : 0;
             const statusSummary = !sysRes
               ? `${activeCount} eq`
@@ -4635,12 +4607,9 @@ export default function PlotExpressionsSection({
               ? extractParametersFromExpressions(
                   item.equations.flatMap((eq) => {
                     const split = splitImplicitEquation(eq.rawExpr);
-                    const out: Array<{ expr: string; context: "scalar2d" }> =
-                      [];
-                    if (split.lhs)
-                      out.push({ expr: split.lhs, context: "scalar2d" });
-                    if (split.rhs)
-                      out.push({ expr: split.rhs, context: "scalar2d" });
+                    const out: Array<{ expr: string; context: "scalar2d" }> = [];
+                    if (split.lhs) out.push({ expr: split.lhs, context: "scalar2d" });
+                    if (split.rhs) out.push({ expr: split.rhs, context: "scalar2d" });
                     return out;
                   }),
                 )
